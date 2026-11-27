@@ -234,6 +234,7 @@ pub fn exempt_path(path: &str) -> bool {
     matches!(path, "/health" | "/openapi.json" | "/auth/token")
         || (path.starts_with("/cloud/tasks/") && path.ends_with("/events"))
         || (path.starts_with("/workflow/run/") && path.ends_with("/events"))
+        || (path.starts_with("/flows/run/") && path.ends_with("/events"))
         || (path.starts_with("/teams/") && path.ends_with("/events"))
         || (path.starts_with("/fleet/tasks/") && path.ends_with("/events"))
         || path == "/events/stream"

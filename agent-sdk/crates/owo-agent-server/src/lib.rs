@@ -56,6 +56,10 @@ pub mod event_stream;
 mod expression_api;
 mod expression_origin;
 mod fleet_api;
+// Flow Studio（M2）：/flows 路由 + 流文档存储 + 服务端运行器（input/model/code/output）。
+mod flow_api;
+mod flow_runners;
+mod flow_store;
 mod fs_api;
 mod goal_api;
 mod idempotency;

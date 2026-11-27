@@ -944,6 +944,9 @@
       </div>
       <div class="workspace-page-actions">
         <button id="taskStatusPill" class="task-status-pill" type="button" aria-label="查看当前任务状态"><span class="task-status-dot" aria-hidden="true"></span><span class="task-status-owner">Agent</span><span class="task-status-separator" aria-hidden="true"></span><span id="taskStatusText">空闲</span></button>
+        <button id="flowDockToggle" class="codex-inspector-toggle" type="button" title="打开 Flow Studio 节点画布：中间继续对话，右侧实时亮灯" aria-label="打开流程画布" aria-expanded="false" aria-controls="flowDock">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="9.6" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="5.9" y="10" width="4.2" height="3.6" rx="1"/><path d="M4.3 6.2v2.1h7.4V6.2M8 8.3v1.7"/></svg><span>流程画布</span>
+        </button>
         <button id="inspectorToggle" class="codex-inspector-toggle" type="button" title="查看执行步骤、文件变化与结果来源" aria-label="打开运行详情" aria-expanded="false" aria-controls="right">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><path d="M9.6 2.8v10.4"/></svg><span>运行详情</span>
         </button>
@@ -1006,6 +1009,9 @@
             <svg class="prompt-polish-glyph" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M8.7 2.8c.5 3.3 1.3 4.6 4.6 5.2-3.3.6-4.1 1.9-4.6 5.2-.5-3.3-1.3-4.6-4.6-5.2 3.3-.6 4.1-1.9 4.6-5.2z"/><path d="M15.2 11.5c.25 1.5.6 2.1 2.1 2.4-1.5.3-1.85.9-2.1 2.4-.25-1.5-.6-2.1-2.1-2.4 1.5-.3 1.85-.9 2.1-2.4z"/></svg>
           </button>
           <button type="button" class="composer-plan-task" data-workbench-panel="project-launcher" data-tip="任务规划">任务规划</button>
+          <button type="button" id="flowDockComposerToggle" data-tip="打开流程画布：中间继续对话，右侧实时亮灯" aria-label="打开流程画布" aria-expanded="false" aria-controls="flowDock">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="9.6" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="5.9" y="10" width="4.2" height="3.6" rx="1"/><path d="M4.3 6.2v2.1h7.4V6.2M8 8.3v1.7"/></svg>
+          </button>
           <button type="button" id="accessChip" class="codex-access-chip" data-tip="审批方式：每次询问">
             <svg class="codex-access-dot" id="accessDot" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13 3.7v3.5c0 3.1-2 5.8-5 7-3-1.2-5-3.9-5-7V3.7z"/><path d="m5.6 8 1.6 1.6 3.2-3.2"/></svg>
             <span id="accessChipText">每次询问</span>
@@ -1091,6 +1097,7 @@
   </main>
   <div id="rightResize" class="resize-handle" role="separator" aria-label="调整检查器宽度"></div>
 
+  <aside id="flowDock" class="flow-dock" aria-label="Flow Studio 流程画布"></aside>
   <aside id="right" class="task-details" aria-labelledby="taskDetailsTitle">
     <div class="task-details-head"><div><span class="detail-eyebrow">当前会话</span><h2 id="taskDetailsTitle">运行详情</h2></div><button id="taskDetailsClose" type="button" aria-label="关闭运行详情">×</button></div>
     <div class="task-inspector-tabs" role="tablist" aria-label="任务详情分类">
@@ -1190,6 +1197,7 @@
   <script src="panels/workflows.panel.js"></script>
   <script src="panels/playbook.panel.js"></script>
   <script src="panels/sharedcore.panel.js"></script>
+  <script src="panels/flow-studio.panel.js"></script>
   <script src="panels/action-center.panel.js"></script>
   <script src="panels/project-history.panel.js"></script>
   <script src="panels/project-launcher.panel.js"></script>

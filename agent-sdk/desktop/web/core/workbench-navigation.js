@@ -16,6 +16,7 @@
     { label: "任务编排", items: [
       ["playbook", "任务剧本", "按剧本推进并记录每一步的进度"],
       ["sharedcore", "SharedCore", "多 Agent 共享上下文：任务 DAG、并行批次与事件"],
+      ["flow-studio", "Flow Studio", "ComfyUI 式节点画布：自定义端口、模型/代码节点、实时运行亮灯"],
     ] },
     { label: "工具与权限", items: [
       ["agent-tasks", "运行详情", "查看任务状态、检查点与验证记录"],

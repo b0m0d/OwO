@@ -410,6 +410,10 @@ fn sample_body(path: &str) -> Option<&'static str> {
         "/session/{id}/mode" => Some(r#"{"mode":"chat"}"#),
         // 逐 hunk 审阅的应用：缺 accept/reject 会 422，可达性测试只要求路由存在与请求体可解析。
         "/session/{id}/hunks/apply" => Some(r#"{"path":"fixture.txt","accept":[0]}"#),
+        // Flow Studio（M2）：合法最小流文档（单 input 节点）——保存应 200。
+        "/flows" => Some(
+            r#"{"flow_id":"contract-flow","name":"契约测试流","nodes":[{"id":"src","kind":"input","outputs":[{"name":"v","type":"text"}],"params":{"values":{"v":{"type":"text","text":"hi"}}}}]}"#,
+        ),
         // 用户自定义工作流：非法配置会 422（可达性测试接受 4xx，这里给"能解析"的最小体）。
         "/workflows/user" => Some(
             r#"{"template_id":"contract-test","name":"契约测试","mode":"team","roles":[],"applicability":"契约","created_at":""}"#,
@@ -610,6 +614,11 @@ fn resource_404_ok(path: &str) -> bool {
             | "/goal/{id}/runs"
             | "/workflow/{name}"
             | "/workflow/{name}/run"
+            // Flow Studio（M2）：占位 id/flow 不存在 → 404 由资源缺失产生，非路由缺失。
+            | "/flows/{id}"
+            | "/flows/{id}/run"
+            | "/flows/run/{run_id}"
+            | "/flows/run/{run_id}/events"
             // 用户自定义工作流：删除不存在的模板按契约 404。
             | "/workflows/user/{id}"
             | "/workflows/user/{id}/revisions"

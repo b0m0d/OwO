@@ -4207,3 +4207,115 @@ body #messages .session-view > .msg.assistant { font-size: 15px; line-height: 1.
   border-radius: 0;
   background: transparent;
 }
+
+/* ==========================================================================
+   Flow Studio（ComfyUI 式节点画布）—— 2026-11-20 M3
+   ========================================================================== */
+.fs-root { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.fs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--owo-border, #e4e4de); }
+.fs-toolbar .fs-label { font-size: 11px; color: var(--owo-sub, #6b7280); }
+.fs-toolbar select, .fs-toolbar input { font: inherit; font-size: 12px; padding: 4px 8px; border: 1px solid var(--owo-border, #e4e4de); border-radius: 6px; background: var(--owo-surface, #fff); color: inherit; }
+.fs-id-box { display: inline-flex; align-items: center; gap: 6px; }
+.fs-id-box input { width: 120px; }
+.fs-palette { display: inline-flex; gap: 6px; margin-left: 4px; }
+.fs-palette button { font-size: 12px; }
+#fs-status { flex: 1; min-width: 120px; text-align: right; }
+
+.fs-body { display: flex; flex: 1; min-height: 0; }
+.fs-canvas { position: relative; flex: 1; min-width: 0; overflow: hidden;
+  background: var(--owo-bg, #f7f7f4);
+  background-image: radial-gradient(color-mix(in oklab, var(--owo-sub, #9aa0a6) 26%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px; cursor: grab; touch-action: none; }
+.fs-canvas.fs-grabbing { cursor: grabbing; }
+.fs-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 0; height: 0; }
+.fs-wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.fs-wire-line { fill: none; stroke: var(--fs-wire, #85B7EB); stroke-width: 2; }
+.fs-wire-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.fs-wire:hover .fs-wire-line { stroke: #d33; stroke-width: 2.5; }
+.fs-wire-tmp { fill: none; stroke: var(--fs-wire, #85B7EB); stroke-width: 2; stroke-dasharray: 5 4; opacity: 0.8; }
+.fs-hint { position: absolute; left: 12px; bottom: 10px; font-size: 11px; color: var(--owo-sub, #9aa0a6); background: color-mix(in oklab, var(--owo-surface, #fff) 82%, transparent); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+.fs-canvas-empty { position: absolute; left: 40px; top: 30px; color: var(--owo-sub, #9aa0a6); font-size: 13px; max-width: 320px; line-height: 1.6; }
+
+.fs-node { position: absolute; width: 210px; background: var(--owo-surface, #fff); border: 1px solid var(--owo-border, #e0e0da); border-radius: 10px;
+  box-shadow: 0 1px 3px color-mix(in oklab, #000 10%, transparent); font-size: 12px; user-select: none; }
+.fs-node.fs-selected { outline: 2px solid var(--accent, #146c50); outline-offset: 1px; }
+.fs-node-head { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--owo-border, #eee); cursor: grab; }
+.fs-node-head b { flex: 1; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-kind-badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; flex: none; }
+.fs-badge-input  { background: #B5D4F4; color: #0C447C; }
+.fs-badge-model  { background: #FAC775; color: #633806; }
+.fs-badge-code   { background: #CECBF6; color: #3C3489; }
+.fs-badge-output { background: #9FE1CB; color: #085041; }
+.fs-state-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: transparent; border: 1px solid var(--owo-border, #ccc); }
+.fs-node.fs-state-running .fs-state-dot { background: var(--accent, #146c50); border-color: var(--accent, #146c50); animation: fs-pulse 1.1s ease-in-out infinite; }
+.fs-node.fs-state-running { border-color: var(--accent, #146c50); }
+.fs-node.fs-state-succeeded .fs-state-dot { background: #14934f; border-color: #14934f; }
+.fs-node.fs-state-failed .fs-state-dot { background: #c73434; border-color: #c73434; }
+.fs-node.fs-state-failed { border-color: #c73434; }
+.fs-node.fs-state-skipped { opacity: 0.55; border-style: dashed; }
+.fs-node.fs-state-pending .fs-state-dot { background: var(--owo-sub, #d1d5db); border-color: var(--owo-sub, #d1d5db); }
+@keyframes fs-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent, #146c50) 45%, transparent); } 50% { box-shadow: 0 0 0 6px transparent; } }
+
+.fs-ports { position: relative; padding: 5px 10px; display: flex; flex-direction: column; gap: 3px; }
+.fs-ports-in { border-bottom: 1px dashed var(--owo-border, #eee); }
+.fs-port { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+.fs-port em { margin-left: auto; font-style: normal; font-size: 10px; color: var(--owo-sub, #9aa0a6); font-family: var(--owo-mono, ui-monospace, monospace); }
+.fs-port.fs-in em { margin-left: auto; }
+.fs-port.fs-out span { margin-left: auto; }
+.fs-port.fs-out em { margin-left: 0; }
+.fs-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--owo-surface, #fff); border: 2px solid var(--fs-wire, #85B7EB); flex: none; cursor: crosshair; }
+.fs-port.fs-in .fs-dot { margin-left: -15px; }
+.fs-port.fs-out .fs-dot { margin-right: -15px; }
+.fs-port .fs-dot:hover { transform: scale(1.35); box-shadow: 0 0 0 3px color-mix(in oklab, var(--fs-wire, #85B7EB) 25%, transparent); }
+.fs-port-empty { color: var(--owo-sub, #b6bcc2); font-size: 10.5px; padding: 1px 0; }
+
+.fs-inspector { width: 300px; flex: none; border-left: 1px solid var(--owo-border, #e4e4de); padding: 12px 14px; overflow-y: auto; background: var(--owo-surface, #fff); }
+.fs-insp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; }
+.fs-inspector .fs-label { display: block; margin: 12px 0 4px; font-size: 11px; color: var(--owo-sub, #6b7280); }
+.fs-inspector input, .fs-inspector textarea { width: 100%; font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--owo-border, #e4e4de); border-radius: 6px; background: var(--owo-bg, #fbfbfa); color: inherit; box-sizing: border-box; }
+.fs-inspector textarea { font-family: var(--owo-mono, ui-monospace, monospace); font-size: 11.5px; line-height: 1.5; }
+.fs-params-hint { margin: 4px 0 0; font-size: 11px; color: var(--owo-sub, #6b7280); }
+.fs-params-hint.bad { color: #c73434; }
+.fs-params-hint.ok { color: #14934f; }
+.fs-port-edit { display: flex; gap: 4px; margin-bottom: 4px; }
+.fs-port-edit .fs-port-name { width: 46%; }
+.fs-port-edit .fs-port-type { width: 38%; }
+.fs-port-edit .fs-port-del { flex: none; padding: 2px 7px; }
+.fs-port-add { margin-top: 2px; font-size: 11.5px; }
+.fsi-delete, .fs-danger { margin-top: 16px; color: #c73434; }
+
+.fs-log { max-height: 132px; overflow-y: auto; border-top: 1px solid var(--owo-border, #e4e4de); padding: 6px 14px; background: var(--owo-bg, #fbfbfa); }
+.fs-log-row { display: flex; gap: 8px; font-size: 11px; padding: 1px 0; font-family: var(--owo-mono, ui-monospace, monospace); }
+.fs-log-row time { color: var(--owo-sub, #9aa0a6); flex: none; }
+.fs-log-row strong { flex: none; min-width: 86px; color: var(--accent, #146c50); }
+.fs-log-row.fs-log-flow_error strong, .fs-log-row.fs-log-node_failed strong, .fs-log-row.fs-log-validate strong, .fs-log-row.fs-log-save-reject strong { color: #c73434; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fs-node.fs-state-running .fs-state-dot { animation: none; }
+}
+
+/* ---- Flow Studio 右侧画布 dock（M4：中间对话 + 右侧实时亮灯） ---- */
+#flowDock.flow-dock { position: fixed; top: 72px; bottom: 16px; right: 16px; width: min(880px, calc(100vw - 360px)); min-width: 420px; max-height: calc(100vh - 88px); padding: 0; border: 1px solid var(--border-strong, var(--border)); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-lg); z-index: 34; overflow: hidden; display: none !important; }
+body.flow-dock-open:not(.tools-open):not(.settings-open) #flowDock.flow-dock { display: flex !important; flex-direction: column; animation: owo-detail-enter 180ms var(--ease-ui) both; }
+#flowDock .flow-dock-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px 10px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+#flowDock .flow-dock-head-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+#flowDock .flow-dock-head strong { font-size: 14px; font-weight: 600; }
+#flowDock .flow-dock-head .sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#flowDock .flow-dock-close { flex: none; height: 28px; width: 28px; padding: 0; border: 0; background: transparent; border-radius: 6px; color: var(--text-2); font-size: 21px; cursor: pointer; }
+#flowDock .flow-dock-close:hover { background: var(--surface-2); }
+#flowDock .flow-dock-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#flowDockRoot { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.workspace-page-head #flowDockToggle { position: static; display: inline-flex !important; flex: 0 0 auto; align-items: center; gap: 9px; width: auto; min-width: 0; height: 32px; padding: 0 11px; border: 0; border-radius: 6px; color: var(--text-2); background: transparent; font-size: 12px; }
+.workspace-page-head #flowDockToggle:hover, .workspace-page-head #flowDockToggle[aria-expanded=true] { color: var(--text); background: var(--surface-2); }
+@media (max-width: 900px) { #flowDock.flow-dock { left: 16px; width: auto; min-width: 0; } }
+
+/* Flow Studio 检查器：结构化参数编辑器 */
+#fs-inspector .fs-val-edit { margin: 4px 0 10px; }
+#fs-inspector .fs-val-label { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--text-2, #6b7280); margin: 0 0 3px; }
+#fs-inspector .fs-val-label em { font-style: normal; font-size: 10px; color: var(--text-3, #9aa0a6); font-family: var(--font-mono, ui-monospace, monospace); }
+#fs-inspector .fs-val-text, #fs-inspector .fs-val-json, #fs-inspector #fsi-prompt, #fs-inspector #fsi-source { width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border, #e4e4de); border-radius: 6px; background: var(--bg, #fbfbfa); color: inherit; }
+#fs-inspector .fs-val-json, #fs-inspector #fsi-source { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; line-height: 1.5; }
+#fs-inspector .fs-val-current { font-size: 11px; color: var(--text-3, #9aa0a6); margin-bottom: 4px; }
+#fs-inspector .fs-val-image { width: 100%; font-size: 11.5px; }
+#fs-inspector details.fs-params-details { margin-top: 10px; border-top: 1px dashed var(--border, #e4e4de); padding-top: 8px; }
+#fs-inspector details.fs-params-details summary { cursor: pointer; font-size: 11px; color: var(--text-3, #9aa0a6); margin-bottom: 6px; }

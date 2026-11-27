@@ -4257,6 +4257,71 @@ function mountPanel(id, writeHash = true) {
   }
 }
 
+/// Flow Studio 右侧画布 dock（M4「中间对话 + 右侧节点画布」）：
+/// 与「运行详情」同一套固定浮层模式；面板模块态单实例——若工作台正挂着
+/// flow-studio，先卸载再挂进 dock（面板 scope 状态跨重挂载保留）。
+let flowDockMountedId = null;
+function setFlowDockVisible(open) {
+  const dock = $("flowDock");
+  if (!dock) return;
+  document.body.classList.toggle("flow-dock-open", open);
+  for (const toggle of document.querySelectorAll("#flowDockToggle, #flowDockComposerToggle")) {
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-label", open ? "关闭流程画布" : "打开流程画布");
+  }
+  const panel = window.OwoPanels && window.OwoPanels["flow-studio"];
+  if (open && panel) {
+    if (flowDockMountedId !== "flow-studio") {
+      // 同一面板不能同时挂两处：工作台侧先卸载。
+      if (currentPanel === "flow-studio") unmountActivePanel();
+      if (flowDockMountedId) {
+        const stale = window.OwoPanels[flowDockMountedId];
+        if (stale && typeof stale.dispose === "function") { try { stale.dispose(); } catch { /* 忽略 */ } }
+      }
+      dock.replaceChildren();
+      const head = document.createElement("div");
+      head.className = "flow-dock-head";
+      const title = document.createElement("strong");
+      title.textContent = "Flow Studio · 节点画布";
+      const hint = document.createElement("span");
+      hint.className = "sub";
+      hint.textContent = "中间继续对话，右侧实时亮灯";
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "flow-dock-close";
+      close.setAttribute("aria-label", "关闭流程画布");
+      close.textContent = "✕";
+      close.addEventListener("click", () => setFlowDockVisible(false));
+      const headText = document.createElement("div");
+      headText.className = "flow-dock-head-text";
+      headText.append(title, hint);
+      head.append(headText, close);
+      const body = document.createElement("div");
+      body.className = "flow-dock-body";
+      const root = document.createElement("div");
+      root.id = "flowDockRoot";
+      body.appendChild(root);
+      dock.append(head, body);
+      window.OwoPanelRuntime.mount(panel, root, panelHelpers(), (error) => {
+        if (flowDockMountedId === "flow-studio") { dock.replaceChildren(); flowDockMountedId = null; }
+        console.error("[flow-dock] mount failed:", error && error.message ? error.message : "unknown");
+      });
+      flowDockMountedId = "flow-studio";
+    }
+  } else if (!open && flowDockMountedId) {
+    const mounted = window.OwoPanels[flowDockMountedId];
+    if (mounted && typeof mounted.dispose === "function") { try { mounted.dispose(); } catch { /* 忽略 */ } }
+    flowDockMountedId = null;
+    dock.replaceChildren();
+  }
+}
+// 注意：$ 定义在 app.js（本文件先于其加载），顶层求值期不可用 → 用原生查询。
+for (const dockButton of document.querySelectorAll("#flowDockToggle, #flowDockComposerToggle")) {
+  dockButton.addEventListener("click", () =>
+    setFlowDockVisible(!document.body.classList.contains("flow-dock-open"))
+  );
+}
+
 /// 扩展面板统一排版：把面板根容器的"卡片型"子元素排成响应式两列网格，
 /// 宽内容（表格/编辑区/表单/代码块）整行跨列。各面板根容器类名不一
 /// （`.stack` / 自有类 / 直接挂在 section 下），因此在挂载后按 DOM 结构判定，

@@ -441,6 +441,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         ))
         // 用户自定义工作流（团队模板的用户/社区通道：校验 + CRUD）。
         .merge(user_workflows_api::user_workflows_router(state.clone()))
+        // Flow Studio（M2）：ComfyUI 式节点流（/flows CRUD + 运行 + run 级 SSE）。
+        // run SSE（/flows/run/{run_id}/events）自含在 flow_api::router 内。
+        .merge(flow_api::router(state.clone()))
         // AI 生成工作流草稿（自然语言 → 候选配置 → 校验 → 人工采纳）。
         .merge(workflow_draft_api::workflow_draft_router(state.clone()))
         // 工作流社区共享（导出/导入前评审/导入门禁）。

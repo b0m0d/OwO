@@ -136,6 +136,29 @@ pub(crate) fn validate_tool_arguments(arguments: &Value, spec: &ToolSpec) -> Res
         .map_err(|error| format!("工具 {} 参数不符合公开 schema：{error}", spec.name))
 }
 
+/// OpenCode Go/Zen 网关（`https://opencode.ai/...`）按官方契约要求客户端为每个会话
+/// 附带稳定的 `x-opencode-session` 请求头用于路由；缺失时返回 400 MissingSessionID
+/// （实测 2026-11-19，Go 套餐端点 `/zen/go/v1/chat/completions`）。这里按 host 识别
+/// OpenCode 端点，并为 provider 生命周期生成一个稳定会话值。
+fn wants_opencode_session(base_url: &str) -> bool {
+    let lowered = base_url.trim().to_ascii_lowercase();
+    let without_scheme = lowered
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let host = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    host == "opencode.ai" || host.ends_with(".opencode.ai")
+}
+
+fn opencode_session_id() -> String {
+    format!("ses_{}", uuid::Uuid::new_v4().simple())
+}
+
 /// OpenAI-compatible `/chat/completions` 客户端（覆盖 OpenAI、DeepSeek、Ollama、多数代理）。
 pub struct OpenAiCompatibleProvider {
     pub(super) client: reqwest::Client,
@@ -143,6 +166,8 @@ pub struct OpenAiCompatibleProvider {
     config: OpenAiCompatibleConfig,
     connection_options: Option<owo_agent_protocol::CustomModelConnection>,
     usage: std::sync::Mutex<TokenUsage>,
+    /// OpenCode Go/Zen 端点要求的稳定路由头值；非 OpenCode 端点为 None（不发送）。
+    opencode_session: Option<String>,
 }
 
 impl OpenAiCompatibleProvider {
@@ -190,12 +215,18 @@ impl OpenAiCompatibleProvider {
         } else {
             None
         };
+        let opencode_session = if wants_opencode_session(&config.base_url) {
+            Some(opencode_session_id())
+        } else {
+            None
+        };
         Ok(Self {
             client,
             direct_client,
             config,
             connection_options: None,
             usage: std::sync::Mutex::new(TokenUsage::default()),
+            opencode_session,
         })
     }
 
@@ -312,6 +343,12 @@ impl OpenAiCompatibleProvider {
                 request
             } else {
                 request.bearer_auth(&self.config.api_key)
+            };
+            // OpenCode Go/Zen 官方要求 x-opencode-session 稳定路由头（缺失返回 400
+            // MissingSessionID）；仅对 opencode.ai 端点发送，其余端点零改动。
+            let request = match &self.opencode_session {
+                Some(session) => request.header("x-opencode-session", session),
+                None => request,
             };
             // 联调诊断（RUST_LOG=owo_gateway=debug 可见）：请求画像不落任何凭据。
             tracing::debug!(
@@ -1012,6 +1049,38 @@ impl OpenAiCompatibleProvider {
                 latency_ms: None,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod opencode_session_tests {
+    use super::*;
+
+    #[test]
+    fn opencode_endpoints_are_detected_by_host_only() {
+        assert!(wants_opencode_session("https://opencode.ai/zen/go/v1"));
+        assert!(wants_opencode_session("https://opencode.ai/zen/v1"));
+        assert!(wants_opencode_session("HTTP://OPENCODE.AI/zen/go/v1"));
+        assert!(wants_opencode_session("https://opencode.ai:443/zen/go/v1"));
+        assert!(wants_opencode_session("https://go.opencode.ai/v1"));
+        assert!(!wants_opencode_session("https://api.openai.com/v1"));
+        assert!(!wants_opencode_session(
+            "https://open.bigmodel.cn/api/paas/v4"
+        ));
+        assert!(!wants_opencode_session("http://127.0.0.1:11434/v1"));
+        assert!(!wants_opencode_session(
+            "https://my-opencode.example.com/v1"
+        ));
+        assert!(!wants_opencode_session(""));
+    }
+
+    #[test]
+    fn opencode_session_id_is_stable_shaped_and_nonempty() {
+        let value = opencode_session_id();
+        assert!(value.starts_with("ses_"));
+        assert!(value.len() > 16, "会话值应含足够熵用于路由");
+        let again = opencode_session_id();
+        assert_ne!(value, again, "不同 provider 实例应得到不同会话值");
     }
 }
 

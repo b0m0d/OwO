@@ -1,0 +1,17 @@
+[package]
+name = "owo-agent-flow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Flow Studio 流引擎内核（ComfyUI 式节点数据流，2026-11-20 重构）。
+#
+# 边界（docs/goal/flow-studio-plan.md）：
+#   * 本 crate 是**纯模型与调度内核**：文档模型、静态校验、拓扑执行、事件流。
+#     不做 IO/网络/进程/模型调用——运行器由 server 侧实现（FlowExecutor trait 注入）。
+#   * 只依赖 serde/serde_json：编译轻、无原生依赖、无倒置风险。
+#   * 取代旧「角色→建队」工作流形态的执行底座；workswarm 团队引擎保留但不在此 crate。
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

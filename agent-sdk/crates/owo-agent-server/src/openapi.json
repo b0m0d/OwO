@@ -14092,6 +14092,186 @@
         }
       }
     },
+    "/flows": {
+      "get": {
+        "operationId": "listFlows",
+        "summary": "Flow Studio: list saved node-graph flows",
+        "responses": {
+          "200": {
+            "description": "{count, flows:[{flow_id,name,version,nodes,edges}], broken:[{file,error}]}; broken files are reported, never silently dropped."
+          }
+        }
+      },
+      "post": {
+        "operationId": "upsertFlow",
+        "summary": "Flow Studio: create or update a flow document; validation runs before persistence and version is server-assigned",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Node ports are fully node-defined ({name,type}); edges are typed wires {from,from_port,to,to_port}. Incoming version is ignored and re-assigned.",
+                "properties": {
+                  "flow_id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "version": { "type": "integer" },
+                  "nodes": { "type": "array", "items": { "type": "object" } },
+                  "edges": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["flow_id", "name", "nodes"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "saved: {ok:true, flow_id, version}"
+          },
+          "400": {
+            "description": "body is not a flow document"
+          },
+          "422": {
+            "description": "validation failed: {error, errors:[...]}; the flow is not persisted"
+          },
+          "500": {
+            "description": "storage failure"
+          }
+        }
+      }
+    },
+    "/flows/{id}": {
+      "get": {
+        "operationId": "getFlow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{flow, valid, errors}"
+          },
+          "404": {
+            "description": "flow not found"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteFlow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "deleted: {ok:true, flow_id}"
+          },
+          "400": {
+            "description": "invalid flow id"
+          },
+          "404": {
+            "description": "flow not found"
+          }
+        }
+      }
+    },
+    "/flows/{id}/run": {
+      "post": {
+        "operationId": "runFlow",
+        "summary": "Flow Studio: start a background run of a validated flow; per-node events stream on the run SSE endpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "optional model override for model nodes (defaults to the daemon model)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "run accepted: {run_id, flow_id}; poll the snapshot endpoint or subscribe to the run SSE."
+          },
+          "404": {
+            "description": "flow not found"
+          },
+          "422": {
+            "description": "flow no longer valid: {error, errors}; fix the document before running."
+          }
+        }
+      }
+    },
+    "/flows/run/{run_id}": {
+      "get": {
+        "operationId": "flowRunSnapshot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{run_id, flow_id, states:{node→pending|running|succeeded|failed|skipped}, summary:{ok,succeeded,failed,skipped,states}|null}; summary null while the run is in flight."
+          },
+          "404": {
+            "description": "run not found"
+          }
+        }
+      }
+    },
+    "/flows/run/{run_id}/events": {
+      "get": {
+        "operationId": "flowRunEvents",
+        "summary": "run-level SSE: history replay then live frames; each frame is a serialized FlowEvent (node_running/node_succeeded/node_failed/node_skipped/flow_finished).",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "404": {
+            "description": "run not found"
+          }
+        }
+      }
+    },
     "/workflows/user": {
       "get": {
         "operationId": "listUserWorkflows",
