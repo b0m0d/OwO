@@ -4918,6 +4918,7 @@ let flowDockMountedId = null;
 function setFlowDockVisible(open) {
   const dock = $("flowDock");
   if (!dock) return;
+  if (open && document.body.classList.contains("inspector-open")) setTaskDetailsVisible(false);
   document.body.classList.toggle("flow-dock-open", open);
   for (const toggle of document.querySelectorAll("#flowDockToggle, #flowDockComposerToggle")) {
     toggle.setAttribute("aria-expanded", String(open));
@@ -4936,20 +4937,14 @@ function setFlowDockVisible(open) {
       const head = document.createElement("div");
       head.className = "flow-dock-head";
       const title = document.createElement("strong");
-      title.textContent = "Flow Studio · 节点画布";
-      const hint = document.createElement("span");
-      hint.className = "sub";
-      hint.textContent = "中间继续对话，右侧实时亮灯";
+      title.textContent = "流程画布";
       const close = document.createElement("button");
       close.type = "button";
       close.className = "flow-dock-close";
       close.setAttribute("aria-label", "关闭流程画布");
       close.textContent = "✕";
       close.addEventListener("click", () => setFlowDockVisible(false));
-      const headText = document.createElement("div");
-      headText.className = "flow-dock-head-text";
-      headText.append(title, hint);
-      head.append(headText, close);
+      head.append(title, close);
       const body = document.createElement("div");
       body.className = "flow-dock-body";
       const root = document.createElement("div");

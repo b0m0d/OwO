@@ -2555,6 +2555,7 @@ for (const button of document.querySelectorAll("[data-inspector-tab]")) {
 }
 function setTaskDetailsVisible(open) {
   open = open && currentSessionMode() === "agent";
+  if (open && document.body.classList.contains("flow-dock-open")) setFlowDockVisible(false);
   document.body.classList.toggle("inspector-open", open);
   $("inspectorToggle").setAttribute("aria-expanded", String(open));
   $("inspectorToggle").setAttribute("aria-label", open ? "关闭运行详情" : "打开运行详情");

@@ -46,21 +46,33 @@
   // 视图骨架
   // ---------------------------------------------------------------------------
   function nav() {
-    return '<section data-panel="flow-studio" data-layout="custom" class="fs-root owo-insight">' +
+    return '<section data-panel="flow-studio" data-layout="custom" class="fs-root">' +
       '<div class="fs-toolbar">' +
-        '<label class="fs-label">流</label><select id="fs-flow-select" aria-label="选择流"></select>' +
-        '<button type="button" id="fs-new">新建</button>' +
-        '<span class="fs-id-box"><label class="fs-label">ID</label><input id="fs-flow-id" class="panel-mono" spellcheck="false"></span>' +
-        '<span class="fs-id-box"><label class="fs-label">名称</label><input id="fs-flow-name" spellcheck="false"></span>' +
-        '<button type="button" id="fs-save" class="primary" data-core-action>保存</button>' +
-        '<button type="button" id="fs-run" class="primary" data-core-action>运行</button>' +
-        '<span class="fs-palette" role="group" aria-label="添加节点">' +
-          '<button type="button" data-add="input">+输入</button>' +
-          '<button type="button" data-add="model">+模型</button>' +
-          '<button type="button" data-add="code">+代码</button>' +
-          '<button type="button" data-add="output">+输出</button>' +
-        '</span>' +
-        '<span id="fs-status" class="sub" role="status" aria-live="polite"></span>' +
+        '<div class="fs-flow-bar">' +
+          '<div class="fs-picker">' +
+            '<label class="fs-label" for="fs-flow-select">工作流</label>' +
+            '<select id="fs-flow-select"></select>' +
+            '<button type="button" id="fs-new">新建</button>' +
+          '</div>' +
+          '<div class="fs-meta">' +
+            '<label class="fs-field" for="fs-flow-name">名称<input id="fs-flow-name" spellcheck="false"></label>' +
+            '<label class="fs-field" for="fs-flow-id">ID<input id="fs-flow-id" class="panel-mono" spellcheck="false"></label>' +
+          '</div>' +
+          '<div class="fs-actions">' +
+            '<button type="button" id="fs-save" data-core-action>保存</button>' +
+            '<button type="button" id="fs-run" class="primary" data-core-action>运行</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="fs-node-bar">' +
+          '<div class="fs-palette" role="group" aria-label="添加节点">' +
+            '<span class="fs-label">添加节点</span>' +
+            '<button type="button" class="fs-badge-input" data-add="input"><span>+ 输入</span></button>' +
+            '<button type="button" class="fs-badge-model" data-add="model"><span>+ 模型</span></button>' +
+            '<button type="button" class="fs-badge-code" data-add="code"><span>+ 代码</span></button>' +
+            '<button type="button" class="fs-badge-output" data-add="output"><span>+ 输出</span></button>' +
+          '</div>' +
+          '<span id="fs-status" class="fs-status" role="status" aria-live="polite"></span>' +
+        '</div>' +
       '</div>' +
       '<div class="fs-body">' +
         '<div class="fs-canvas" id="fs-canvas">' +
@@ -68,6 +80,7 @@
             '<svg class="fs-wires" id="fs-wires" width="6000" height="6000" viewBox="0 0 6000 6000" aria-hidden="true"></svg>' +
             '<div id="fs-nodes"></div>' +
           '</div>' +
+          '<div class="fs-canvas-empty" id="fs-canvas-empty"><strong>画布还没有节点</strong><p></p></div>' +
           '<div class="fs-hint">拖空白平移 · 滚轮缩放 · 从输出点拖到输入点连线 · 点击节点编辑 · 点击连线删除</div>' +
         '</div>' +
         '<aside class="fs-inspector" id="fs-inspector" aria-label="节点编辑"></aside>' +
@@ -94,7 +107,11 @@
     return kind + '-' + index;
   }
   function nodeState(id) { return S.runStates[id] || (S.runId ? 'pending' : ''); }
-  function status(value, bad) { var el = $('fs-status'); if (el) { el.textContent = value; el.className = bad ? 'owo-insight-error' : 'sub'; } }
+  function status(value, bad) {
+    var el = $('fs-status'); if (!el) return;
+    el.textContent = value;
+    el.classList.toggle('fs-status-error', !!bad);
+  }
   function logLine(event, text) {
     var el = $('fs-log'); if (!el) return;
     var row = document.createElement('div');
@@ -193,7 +210,14 @@
         '<div class="fs-ports fs-ports-in" data-side="in">' + portRows(n, 'in') + '</div>' +
         '<div class="fs-ports fs-ports-out" data-side="out">' + portRows(n, 'out') + '</div>' +
       '</div>';
-    }).join('') || '<div class="fs-canvas-empty">还没有节点：用上方「+输入 / +模型 / +代码 / +输出」开始搭建。</div>';
+    }).join('');
+    var empty = $('fs-canvas-empty');
+    if (empty) {
+      empty.hidden = S.doc.nodes.length > 0;
+      if (!empty.hidden) empty.querySelector('p').textContent = S.doc.flow_id
+        ? '从上方添加输入、模型、代码或输出节点。'
+        : '新建一个工作流，或从上方选择已保存的流程。';
+    }
   }
 
   function dotCenterWorld(nodeId, side, port) {
@@ -234,9 +258,7 @@
     var box = $('fs-inspector'); if (!box) return;
     var node = findNode(S.selected);
     if (!node) {
-      box.innerHTML = '<div class="fs-insp-head">未选中节点</div><p class="sub">点击画布上的节点编辑端口与参数。' +
-        '<br>端口类型自由定义（image/text/json 或任意标签；输入侧 any 接受任何类型）。</p>' +
-        '<p class="sub">kind 决定运行方式：<b>输入</b>产值 · <b>模型</b>调网关 · <b>代码</b>跑 Python · <b>输出</b>落工件。</p>';
+      box.innerHTML = '<div class="fs-insp-empty"><strong>节点设置</strong><p>选择画布中的节点，编辑它的参数和端口。</p></div>';
       return;
     }
     var paramsText = (function () {
@@ -339,10 +361,29 @@
   function addNode(kind) {
     mutateDoc(function (doc) {
       var canvas = $('fs-canvas');
-      var worldX = canvas ? (canvas.clientWidth / 2 - S.view.x) / S.view.s - 105 : 80;
-      var worldY = canvas ? (canvas.clientHeight / 2 - S.view.y) / S.view.s - 60 : 80;
-      var occupied = doc.nodes.map(function (n) { return (n.position || [0, 0]).join(','); });
-      while (occupied.indexOf(Math.round(worldX) + ',' + Math.round(worldY)) >= 0) worldX += 40, worldY += 40;
+      var scale = S.view.s;
+      var originX = (28 - S.view.x) / scale;
+      var originY = (28 - S.view.y) / scale;
+      var columnWidth = 242;
+      var columns = Math.max(1, Math.floor(((canvas ? canvas.clientWidth : 0) - 24) / scale / columnWidth));
+      var rowHeight = 104;
+      var holder = $('fs-nodes');
+      var occupied = doc.nodes.map(function (node) {
+        var card = holder.querySelector('.fs-node[data-id="' + cssEscape(node.id) + '"]');
+        var pos = node.position || [0, 0];
+        var height = card ? card.offsetHeight : 80;
+        rowHeight = Math.max(rowHeight, height + 26);
+        return { x: pos[0], y: pos[1], height: height };
+      });
+      var slot = 0, worldX, worldY;
+      do {
+        worldX = originX + (slot % columns) * columnWidth;
+        worldY = originY + Math.floor(slot / columns) * rowHeight;
+        slot += 1;
+      } while (occupied.some(function (node) {
+        return Math.abs(worldX - node.x) < columnWidth - 10 &&
+          worldY < node.y + node.height + 16 && worldY + 98 > node.y;
+      }));
       var ports = NEW_FLOW_PORTS[kind] || NEW_FLOW_PORTS.code;
       var params = kind === 'input' ? { values: { value: { type: 'text', text: '输入内容' } } }
         : kind === 'model' ? { prompt: '处理输入，按输出端口契约返回 JSON。' }
@@ -817,7 +858,7 @@
       S.flowId = ''; S.runId = ''; S.runStates = Object.create(null);
       S.doc = { flow_id: 'flow-' + String(Date.now()).slice(-6), name: '新流', version: 0, nodes: [], edges: [] };
       S.selected = '';
-      renderAll(); status('新流：设置 ID/名称后搭节点，保存后运行');
+      renderAll(); status('草稿未保存');
     });
     bind('fs-save', 'click', saveFlow);
     bind('fs-run', 'click', runFlow);
@@ -833,7 +874,7 @@
     $('fs-flow-name').addEventListener('input', metaGuard);
 
     renderAll();
-    status(S.doc.flowId ? '已恢复编辑中的流' : '选择或新建一个流');
+    status(S.doc.flow_id ? '已恢复当前画布' : '');
     loadFlows();
     if (S.doc.flowId && S.flows.length) { /* 列表回来后由下拉选择 */ }
   }

@@ -6,6 +6,7 @@
 
 /* ---------- Token bridge: document 02 -> existing theme variables ---------- */
 #panelRoot#panelRoot,
+#flowDock.flow-dock,
 body.tools-open.panel-open #workbenchPanelSection,
 body.settings-open .settings-section,
 #menuPopover.menu-popover,
@@ -77,6 +78,7 @@ body.settings-open .settings-section,
 }
 
 body.dark-theme #panelRoot#panelRoot,
+body.dark-theme #flowDock.flow-dock,
 body.dark-theme.tools-open.panel-open #workbenchPanelSection,
 body.dark-theme.settings-open .settings-section,
 body.dark-theme #menuPopover.menu-popover,
@@ -3988,117 +3990,265 @@ body.agent-mode #messages .msg-to-task { display: none; }
   background: transparent;
 }
 
-/* ==========================================================================
-   Flow Studio（ComfyUI 式节点画布）—— 2026-11-20 M3
-   ========================================================================== */
-.fs-root { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.fs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--owo-border, #e4e4de); }
-.fs-toolbar .fs-label { font-size: 11px; color: var(--owo-sub, #6b7280); }
-.fs-toolbar select, .fs-toolbar input { font: inherit; font-size: 12px; padding: 4px 8px; border: 1px solid var(--owo-border, #e4e4de); border-radius: 6px; background: var(--owo-surface, #fff); color: inherit; }
-.fs-id-box { display: inline-flex; align-items: center; gap: 6px; }
-.fs-id-box input { width: 120px; }
-.fs-palette { display: inline-flex; gap: 6px; margin-left: 4px; }
-.fs-palette button { font-size: 12px; }
-#fs-status { flex: 1; min-width: 120px; text-align: right; }
+/* ---------- Flow Studio ---------- */
+.fs-root {
+  --fs-wire: light-dark(#386ca7, #95c5ff);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+  color: var(--text);
+  font: 13px/1.5 var(--font-ui);
+}
+body.tools-open.panel-open #panelRoot:has(> .fs-root) { padding-bottom: 18px !important; }
+#panelRoot > section.fs-root[data-panel] {
+  width: 100%;
+  height: max(380px, calc(100dvh - 194px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.fs-toolbar { flex: none; padding: 12px 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.fs-flow-bar,
+.fs-node-bar,
+.fs-picker,
+.fs-meta,
+.fs-actions,
+.fs-palette {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fs-flow-bar, .fs-node-bar, .fs-palette { flex-wrap: wrap; }
+.fs-picker { flex: 1 1 240px; }
+.fs-meta { flex: 1 1 282px; }
+.fs-actions { margin-inline-start: auto; }
+.fs-field { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
+.fs-label, .fs-field { color: var(--text-2); font-weight: 500; white-space: nowrap; }
+.fs-picker select, .fs-meta input { flex: 1; min-width: 0; }
+.fs-toolbar :is(select, input), .fs-inspector :is(input, textarea) {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.fs-root button { white-space: nowrap; }
+.fs-toolbar button { flex: none; min-height: 32px; padding: 5px 10px; font-size: 12px; }
+.fs-node-bar { margin-top: 12px; }
+.fs-status { margin-inline-start: auto; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.fs-status:empty { display: none; }
+.fs-status.fs-status-error { color: var(--red); }
 
 .fs-body { display: flex; flex: 1; min-height: 0; }
-.fs-canvas { position: relative; flex: 1; min-width: 0; overflow: hidden;
-  background: var(--owo-bg, #f7f7f4);
-  background-image: radial-gradient(color-mix(in oklab, var(--owo-sub, #9aa0a6) 26%, transparent) 1px, transparent 1px);
-  background-size: 22px 22px; cursor: grab; touch-action: none; }
+.fs-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+  background-image: radial-gradient(color-mix(in srgb, var(--text-2) 25%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
+  cursor: grab;
+  touch-action: none;
+}
 .fs-canvas.fs-grabbing { cursor: grabbing; }
 .fs-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 0; height: 0; }
 .fs-wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.fs-wire-line { fill: none; stroke: var(--fs-wire, #85B7EB); stroke-width: 2; }
+.fs-wire-line, .fs-wire-tmp { fill: none; stroke: var(--fs-wire); stroke-width: 2; }
 .fs-wire-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
-.fs-wire:hover .fs-wire-line { stroke: #d33; stroke-width: 2.5; }
-.fs-wire-tmp { fill: none; stroke: var(--fs-wire, #85B7EB); stroke-width: 2; stroke-dasharray: 5 4; opacity: 0.8; }
-.fs-hint { position: absolute; left: 12px; bottom: 10px; font-size: 11px; color: var(--owo-sub, #9aa0a6); background: color-mix(in oklab, var(--owo-surface, #fff) 82%, transparent); padding: 3px 8px; border-radius: 6px; pointer-events: none; }
-.fs-canvas-empty { position: absolute; left: 40px; top: 30px; color: var(--owo-sub, #9aa0a6); font-size: 13px; max-width: 320px; line-height: 1.6; }
+.fs-wire:hover .fs-wire-line { stroke: var(--red); stroke-width: 2.5; }
+.fs-wire-tmp { stroke-dasharray: 5 4; opacity: .8; }
+.fs-canvas-empty {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 16px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+  text-align: center;
+  pointer-events: none;
+}
+.fs-canvas-empty strong { font-size: 15px; font-weight: 600; }
+.fs-canvas-empty p, .fs-insp-empty p { margin: 4px 0 0; color: var(--text-2); }
+.fs-hint {
+  position: absolute;
+  inset: auto 12px 12px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 11px;
+  pointer-events: none;
+}
+.fs-canvas:has(.fs-canvas-empty:not([hidden])) .fs-hint { display: none; }
 
-.fs-node { position: absolute; width: 210px; background: var(--owo-surface, #fff); border: 1px solid var(--owo-border, #e0e0da); border-radius: 10px;
-  box-shadow: 0 1px 3px color-mix(in oklab, #000 10%, transparent); font-size: 12px; user-select: none; }
-.fs-node.fs-selected { outline: 2px solid var(--accent, #146c50); outline-offset: 1px; }
-.fs-node-head { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--owo-border, #eee); cursor: grab; }
-.fs-node-head b { flex: 1; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fs-kind-badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; flex: none; }
-.fs-badge-input  { background: #B5D4F4; color: #0C447C; }
-.fs-badge-model  { background: #FAC775; color: #633806; }
-.fs-badge-code   { background: #CECBF6; color: #3C3489; }
-.fs-badge-output { background: #9FE1CB; color: #085041; }
-.fs-state-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: transparent; border: 1px solid var(--owo-border, #ccc); }
-.fs-node.fs-state-running .fs-state-dot { background: var(--accent, #146c50); border-color: var(--accent, #146c50); animation: fs-pulse 1.1s ease-in-out infinite; }
-.fs-node.fs-state-running { border-color: var(--accent, #146c50); }
-.fs-node.fs-state-succeeded .fs-state-dot { background: #14934f; border-color: #14934f; }
-.fs-node.fs-state-failed .fs-state-dot { background: #c73434; border-color: #c73434; }
-.fs-node.fs-state-failed { border-color: #c73434; }
-.fs-node.fs-state-skipped { opacity: 0.55; border-style: dashed; }
-.fs-node.fs-state-pending .fs-state-dot { background: var(--owo-sub, #d1d5db); border-color: var(--owo-sub, #d1d5db); }
-@keyframes fs-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent, #146c50) 45%, transparent); } 50% { box-shadow: 0 0 0 6px transparent; } }
-
-.fs-ports { position: relative; padding: 5px 10px; display: flex; flex-direction: column; gap: 3px; }
-.fs-ports-in { border-bottom: 1px dashed var(--owo-border, #eee); }
-.fs-port { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
-.fs-port em { margin-left: auto; font-style: normal; font-size: 10px; color: var(--owo-sub, #9aa0a6); font-family: var(--owo-mono, ui-monospace, monospace); }
-.fs-port.fs-in em { margin-left: auto; }
-.fs-port.fs-out span { margin-left: auto; }
-.fs-port.fs-out em { margin-left: 0; }
-.fs-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--owo-surface, #fff); border: 2px solid var(--fs-wire, #85B7EB); flex: none; cursor: crosshair; }
-.fs-port.fs-in .fs-dot { margin-left: -15px; }
-.fs-port.fs-out .fs-dot { margin-right: -15px; }
-.fs-port .fs-dot:hover { transform: scale(1.35); box-shadow: 0 0 0 3px color-mix(in oklab, var(--fs-wire, #85B7EB) 25%, transparent); }
-.fs-port-empty { color: var(--owo-sub, #b6bcc2); font-size: 10.5px; padding: 1px 0; }
-
-.fs-inspector { width: 300px; flex: none; border-left: 1px solid var(--owo-border, #e4e4de); padding: 12px 14px; overflow-y: auto; background: var(--owo-surface, #fff); }
-.fs-insp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; }
-.fs-inspector .fs-label { display: block; margin: 12px 0 4px; font-size: 11px; color: var(--owo-sub, #6b7280); }
-.fs-inspector input, .fs-inspector textarea { width: 100%; font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--owo-border, #e4e4de); border-radius: 6px; background: var(--owo-bg, #fbfbfa); color: inherit; box-sizing: border-box; }
-.fs-inspector textarea { font-family: var(--owo-mono, ui-monospace, monospace); font-size: 11.5px; line-height: 1.5; }
-.fs-params-hint { margin: 4px 0 0; font-size: 11px; color: var(--owo-sub, #6b7280); }
-.fs-params-hint.bad { color: #c73434; }
-.fs-params-hint.ok { color: #14934f; }
-.fs-port-edit { display: flex; gap: 4px; margin-bottom: 4px; }
-.fs-port-edit .fs-port-name { width: 46%; }
-.fs-port-edit .fs-port-type { width: 38%; }
-.fs-port-edit .fs-port-del { flex: none; padding: 2px 7px; }
-.fs-port-add { margin-top: 2px; font-size: 11.5px; }
-.fsi-delete, .fs-danger { margin-top: 16px; color: #c73434; }
-
-.fs-log { max-height: 132px; overflow-y: auto; border-top: 1px solid var(--owo-border, #e4e4de); padding: 6px 14px; background: var(--owo-bg, #fbfbfa); }
-.fs-log-row { display: flex; gap: 8px; font-size: 11px; padding: 1px 0; font-family: var(--owo-mono, ui-monospace, monospace); }
-.fs-log-row time { color: var(--owo-sub, #9aa0a6); flex: none; }
-.fs-log-row strong { flex: none; min-width: 86px; color: var(--accent, #146c50); }
-.fs-log-row.fs-log-flow_error strong, .fs-log-row.fs-log-node_failed strong, .fs-log-row.fs-log-validate strong, .fs-log-row.fs-log-save-reject strong { color: #c73434; }
-
+.fs-node {
+  position: absolute;
+  width: 210px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  font-size: 12px;
+  user-select: none;
+}
+.fs-node.fs-selected { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px; }
+.fs-node-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 9px 9px 0 0;
+  background: color-mix(in srgb, var(--fs-node-color, var(--text-2)) 10%, var(--surface));
+  cursor: grab;
+}
+.fs-node-head b { flex: 1; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.fs-badge-input { --fs-node-color: light-dark(#225a99, #9cc9ff); }
+.fs-badge-model { --fs-node-color: light-dark(#824c06, #f3ca7f); }
+.fs-badge-code { --fs-node-color: light-dark(#6246a3, #c8b7ff); }
+.fs-badge-output { --fs-node-color: light-dark(#176949, #9addbd); }
+.fs-kind-badge {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--fs-node-color, var(--text-2)) 14%, var(--surface));
+  color: var(--fs-node-color, var(--text));
+  font-size: 11px;
+  font-weight: 600;
+}
+.fs-palette button span { color: var(--fs-node-color, var(--text)); }
+.fs-state-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--border-strong); }
+.fs-node.fs-state-running .fs-state-dot { background: var(--accent); border-color: var(--accent); animation: fs-pulse 1.1s ease-in-out infinite; }
+.fs-node.fs-state-running { border-color: var(--accent); }
+.fs-node.fs-state-succeeded .fs-state-dot { background: var(--green); border-color: var(--green); }
+.fs-node.fs-state-failed .fs-state-dot { background: var(--red); border-color: var(--red); }
+.fs-node.fs-state-failed { border-color: var(--red); }
+.fs-node.fs-state-skipped { opacity: .55; border-style: dashed; }
+.fs-node.fs-state-pending .fs-state-dot { background: var(--text-3); border-color: var(--text-3); }
+@keyframes fs-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  50% { box-shadow: 0 0 0 6px transparent; }
+}
 @media (prefers-reduced-motion: reduce) {
   .fs-node.fs-state-running .fs-state-dot { animation: none; }
 }
+.fs-ports { position: relative; padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; }
+.fs-ports-in { border-bottom: 1px dashed var(--border); }
+.fs-ports:has(> .fs-port-empty) { display: none; }
+.fs-port { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+.fs-port em { margin-inline-start: auto; color: var(--text-2); font: 11px var(--font-mono, monospace); }
+.fs-port.fs-out span { margin-inline-start: auto; }
+.fs-port.fs-out em { margin-inline-start: 0; }
+.fs-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--surface); border: 2px solid var(--fs-wire); cursor: crosshair; }
+.fs-port.fs-in .fs-dot { margin-inline-start: -16px; }
+.fs-port.fs-out .fs-dot { margin-inline-end: -16px; }
+.fs-port .fs-dot:hover { transform: scale(1.35); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fs-wire) 25%, transparent); }
+.fs-port-empty { color: var(--text-2); font-size: 12px; }
 
-/* ---- Flow Studio 右侧画布 dock（M4：中间对话 + 右侧实时亮灯） ---- */
-#flowDock.flow-dock { position: fixed; top: 72px; bottom: 16px; right: 16px; width: min(880px, calc(100vw - 360px)); min-width: 420px; max-height: calc(100vh - 88px); padding: 0; border: 1px solid var(--border-strong, var(--border)); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-lg); z-index: 34; overflow: hidden; display: none !important; }
-body.flow-dock-open:not(.tools-open):not(.settings-open) #flowDock.flow-dock { display: flex !important; flex-direction: column; animation: owo-detail-enter 180ms var(--ease-ui) both; }
-#flowDock .flow-dock-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px 10px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
-#flowDock .flow-dock-head-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-#flowDock .flow-dock-head strong { font-size: 14px; font-weight: 600; }
-#flowDock .flow-dock-head .sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#flowDock .flow-dock-close { flex: none; height: 28px; width: 28px; padding: 0; border: 0; background: transparent; border-radius: 6px; color: var(--text-2); font-size: 21px; cursor: pointer; }
+.fs-inspector {
+  flex: 0 0 264px;
+  min-width: 0;
+  padding: 14px;
+  overflow-y: auto;
+  background: var(--surface);
+  border-inline-start: 1px solid var(--border);
+}
+.fs-insp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.fs-inspector .sub { margin: 6px 0 10px; color: var(--text-2); font-size: 12px; }
+.fs-inspector .fs-label { display: block; margin: 12px 0 4px; font-size: 12px; }
+.fs-inspector :is(input, textarea) { min-width: 0; padding: 5px 8px; font-size: 12px; }
+.fs-inspector textarea { font-family: var(--font-mono, monospace); }
+.fs-params-hint { margin: 4px 0 0; color: var(--text-2); font-size: 12px; }
+.fs-params-hint.bad, .fs-root .fs-danger { color: var(--red); }
+.fs-params-hint.ok { color: var(--green); }
+.fs-port-edit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) auto; gap: 4px; margin-bottom: 4px; }
+.fs-port-edit .fs-port-del { padding-inline: 7px; }
+.fs-port-add { margin-top: 4px; font-size: 12px; }
+.fs-root .fs-danger { margin-top: 16px; }
+.fs-val-edit { margin: 4px 0 10px; }
+.fs-val-label { display: flex; align-items: baseline; gap: 6px; color: var(--text-2); font-size: 12px; }
+.fs-val-label em { font: 11px var(--font-mono, monospace); }
+.fs-val-current { font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+.fs-params-details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.fs-params-details summary { cursor: pointer; color: var(--text-2); font-size: 12px; margin-bottom: 6px; }
+
+.fs-log { flex: none; max-height: 104px; overflow-y: auto; border-top: 1px solid var(--border); padding: 6px 14px; background: var(--surface); }
+.fs-log:empty { display: none; }
+.fs-log-row { display: flex; gap: 8px; padding: 1px 0; font: 11px/1.5 var(--font-mono, monospace); overflow-wrap: anywhere; }
+.fs-log-row time { flex: none; color: var(--text-2); }
+.fs-log-row strong { flex: none; color: var(--accent); }
+.fs-log-row:is(.fs-log-flow_error, .fs-log-failed, .fs-log-validate, .fs-log-save-reject) strong { color: var(--red); }
+
+@container (max-width: 700px) {
+  .fs-toolbar { padding: 10px 12px; }
+  .fs-node-bar { margin-top: 8px; }
+  .fs-picker { flex-basis: 100%; }
+  .fs-meta { flex-basis: 215px; }
+  .fs-body { flex-direction: column; }
+  .fs-inspector {
+    flex: 0 1 42%;
+    min-height: min(104px, 36%);
+    max-height: 240px;
+    border-inline-start: 0;
+    border-top: 1px solid var(--border);
+  }
+  .fs-inspector:has(.fs-insp-empty) { display: none; }
+}
+
+/* Keep the chat and Flow Studio in adjacent areas. The active chat composer
+   is fixed to the window, so it needs the same right inset as the main area. */
+body.flow-dock-open {
+  --flow-dock-width: clamp(350px, 42vw, 680px);
+  --flow-dock-inset: calc(var(--flow-dock-width) + 22px);
+  --flow-chat-left: calc(var(--session-width) + 8px);
+}
+body.flow-dock-open.sidebar-collapsed { --flow-chat-left: 0px; }
+body.flow-dock-open:not(.tools-open, .settings-open, .owobot-mode) > main:not(#setupRoot) {
+  margin-inline-end: var(--flow-dock-inset) !important;
+}
+html body.flow-dock-open:not(.empty-conversation, .tools-open, .settings-open, .owobot-mode) #chatForm#chatForm {
+  left: var(--flow-chat-left) !important;
+  right: var(--flow-dock-inset) !important;
+  width: min(820px, calc(100vw - var(--flow-chat-left) - var(--flow-dock-inset) - 24px)) !important;
+}
+body.flow-dock-open:not(.tools-open, .settings-open) #chatForm .prompt-toolbar { flex-wrap: wrap; }
+#flowDock.flow-dock {
+  position: fixed;
+  inset: 58px 10px 12px auto;
+  width: var(--flow-dock-width);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  z-index: 34;
+  overflow: hidden;
+  display: none !important;
+}
+body.flow-dock-open:not(.tools-open, .settings-open, .owobot-mode) #flowDock.flow-dock { display: flex !important; flex-direction: column; }
+#flowDock .flow-dock-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px 8px 14px; border-bottom: 1px solid var(--border); }
+#flowDock .flow-dock-head strong { color: var(--text); font-size: 14px; font-weight: 600; }
+#flowDock .flow-dock-close { flex: none; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; border-radius: 6px; color: var(--text-2); font-size: 18px; cursor: pointer; }
 #flowDock .flow-dock-close:hover { background: var(--surface-2); }
-#flowDock .flow-dock-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#flowDockRoot { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+#flowDock .flow-dock-body, #flowDockRoot { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+#flowDock .fs-root { flex: 1; }
+#flowDock .fs-root :is(button, select, input, textarea) { border-color: var(--border-strong); }
+#flowDock .fs-root button:not(.primary) { background: var(--surface); }
+#flowDock .fs-root button:not(.primary):hover:not(:disabled) { background: var(--surface-2); }
 .workspace-page-head #flowDockToggle { position: static; display: inline-flex !important; flex: 0 0 auto; align-items: center; gap: 9px; width: auto; min-width: 0; height: 32px; padding: 0 11px; border: 0; border-radius: 6px; color: var(--text-2); background: transparent; font-size: 12px; }
 .workspace-page-head #flowDockToggle:hover, .workspace-page-head #flowDockToggle[aria-expanded=true] { color: var(--text); background: var(--surface-2); }
-@media (max-width: 900px) { #flowDock.flow-dock { left: 16px; width: auto; min-width: 0; } }
 
-/* Flow Studio 检查器：结构化参数编辑器 */
-#fs-inspector .fs-val-edit { margin: 4px 0 10px; }
-#fs-inspector .fs-val-label { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--text-2, #6b7280); margin: 0 0 3px; }
-#fs-inspector .fs-val-label em { font-style: normal; font-size: 10px; color: var(--text-3, #9aa0a6); font-family: var(--font-mono, ui-monospace, monospace); }
-#fs-inspector .fs-val-text, #fs-inspector .fs-val-json, #fs-inspector #fsi-prompt, #fs-inspector #fsi-source { width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border, #e4e4de); border-radius: 6px; background: var(--bg, #fbfbfa); color: inherit; }
-#fs-inspector .fs-val-json, #fs-inspector #fsi-source { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; line-height: 1.5; }
-#fs-inspector .fs-val-current { font-size: 11px; color: var(--text-3, #9aa0a6); margin-bottom: 4px; }
-#fs-inspector .fs-val-image { width: 100%; font-size: 11.5px; }
-#fs-inspector details.fs-params-details { margin-top: 10px; border-top: 1px dashed var(--border, #e4e4de); padding-top: 8px; }
-#fs-inspector details.fs-params-details summary { cursor: pointer; font-size: 11px; color: var(--text-3, #9aa0a6); margin-bottom: 6px; }
 /* Separate entry points share the shell and keep work controls in the workspace. */
 body.chat-mode :is([data-agent-only], #chatProjectAlias),
 html body.chat-mode #chatForm#chatForm #accessChip#accessChip,
