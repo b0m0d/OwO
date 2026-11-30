@@ -3668,7 +3668,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace."
+            "description": "Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery."
           },
           {
             "name": "thread",
@@ -3737,7 +3737,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace."
+            "description": "Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery."
           },
           {
             "name": "thread",
@@ -3807,7 +3807,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace."
+            "description": "Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery."
           },
           {
             "name": "path",
@@ -3860,7 +3860,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace."
+            "description": "Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery."
           },
           {
             "name": "path",
@@ -3896,15 +3896,11 @@
     "/owobot/worker-sessions": {
       "get": {
         "operationId": "owobotWorkerSessions",
-        "summary": "OwOBot worker session ownership index for sidebar task aggregation",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
+        "summary": "Saved OwOBot project tasks and worker session ownership",
+        "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": {
-            "description": "Worker session links and per-thread task aggregation",
+            "description": "Worker session links and saved project tasks, including tasks without a worker session yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -4003,7 +3999,7 @@
     "/owobot/open": {
       "post": {
         "operationId": "openOwobot",
-        "summary": "Open the OwOBot workbench for a selected project workspace",
+        "summary": "Open OwOBot chat, or collaboration when a workspace is explicitly supplied",
         "security": [
           {
             "bearerAuth": []
@@ -4026,7 +4022,8 @@
                   "type": "object",
                   "required": [
                     "url",
-                    "groupId"
+                    "groupId",
+                    "models"
                   ],
                   "properties": {
                     "url": {
@@ -4035,6 +4032,13 @@
                     },
                     "groupId": {
                       "type": "string"
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Model ids accepted for individual Bots in this group."
                     }
                   }
                 }
@@ -4060,7 +4064,7 @@
                 "properties": {
                   "workspace": {
                     "type": "string",
-                    "description": "Absolute path to an existing project directory. Defaults to the original Daemon workspace."
+                    "description": "Absolute path to an existing project directory. Omit for ordinary chat without a project."
                   },
                   "model": {
                     "type": [
@@ -4089,6 +4093,44 @@
                         }
                       },
                       "type": "object"
+                    }
+                  },
+                  "model_catalog": {
+                    "type": "array",
+                    "description": "Desktop-configured models eligible for per-Bot selection. Unavailable connections are omitted from the response.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "model"
+                      ],
+                      "properties": {
+                        "model": {
+                          "type": "string"
+                        },
+                        "connection": {
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/CustomModelConnection"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Desktop model connection. Credentials must use the bound environment reference; plaintext keys are refused.",
+                          "not": {
+                            "required": [
+                              "api_key"
+                            ],
+                            "properties": {
+                              "api_key": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        }
+                      }
                     }
                   }
                 }
@@ -11106,6 +11148,12 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "description": "Read a bounded preview of an attachment owned by this session.",
+            "schema": { "type": "string" }
           }
         ],
         "responses": {
@@ -11287,6 +11335,22 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["message_index"],
+                "properties": {
+                  "message_index": { "type": "integer", "minimum": 0 },
+                  "edit_input": { "type": "boolean", "description": "Return the selected user input as an unsent draft in the new branch." },
+                  "expected_prompt": { "type": "string", "description": "Original prompt text required when edit_input is true." }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "forked session"
@@ -15628,6 +15692,42 @@
         "responses": {
           "200": {
             "description": "任务产物列表"
+          }
+        }
+      }
+    },
+    "/agent-tasks/{id}/artifacts/{artifact}/preview": {
+      "get": {
+        "operationId": "agentTasksArtifactPreview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artifact",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "original",
+            "in": "query",
+            "description": "传入 1 以获取未经转换的文件内容；二进制使用 base64。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "读取任务限定的文本、二进制或 Office 正文快照"
           }
         }
       }

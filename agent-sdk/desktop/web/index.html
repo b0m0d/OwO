@@ -15,7 +15,7 @@
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OwO Agent 工作台</title>
-  <link rel="icon" type="image/png" href="assets/owo-logo-64.png?v=20261102-transparent">
+  <link rel="icon" type="image/png" href="assets/owo-logo-64.png?v=20261129">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="visual-polish.css">
   <link rel="stylesheet" href="product-shell.css">
@@ -33,7 +33,7 @@
   <link rel="stylesheet" href="owobot.css">
   <link rel="stylesheet" href="shell-compat.css?v=20261101-13">
   <link rel="stylesheet" href="task-details.css?v=20261101-restore">
-  <link rel="stylesheet" href="brand-logo.css?v=20261102-transparent">
+  <link rel="stylesheet" href="brand-logo.css?v=20261129">
   <link rel="stylesheet" href="ui-refine.css?v=20261102-1">
   <link rel="stylesheet" href="codex-align.css?v=20261114-1">
 </head>
@@ -47,12 +47,13 @@
       <button type="button" id="navBackBtn" class="menubar-nav-btn" title="后退（上一个会话）" aria-label="后退" disabled><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 3.6 5.4 8l4.4 4.4"/></svg></button>
       <button type="button" id="navForwardBtn" class="menubar-nav-btn" title="前进（下一个会话）" aria-label="前进" disabled><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 3.6 10.6 8l-4.4 4.4"/></svg></button>
       <button type="button" id="sidebarCollapseBtn" class="codex-icon-btn menubar-sidebar-toggle" title="隐藏会话栏（Ctrl+B）" aria-label="隐藏会话栏（Ctrl+B）"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h14M3 10h14M3 15.5h14"/><path d="M6.5 4.5v11"/></svg></button>
-      <span class="menubar-brand menubar-wordmark" aria-label="OwO Agent"><img class="menubar-wordmark-img" src="assets/owo-wordmark-clean.png?v=20261113-2" alt="" width="82" height="27" draggable="false"></span>
+      <span class="menubar-brand menubar-wordmark" aria-label="OwO Agent"><img class="owo-sidebar-app-icon" src="assets/owo-logo-64.png?v=20261129" alt="" width="27" height="27" draggable="false"><span>OwO Agent</span></span>
       <nav class="menubar-menus" aria-label="主菜单">
         <button type="button" class="menubar-menu-btn" data-menu="file">文件</button>
         <button type="button" class="menubar-menu-btn" data-menu="edit">编辑</button>
         <button type="button" class="menubar-menu-btn" data-menu="view">视图</button>
         <button type="button" class="menubar-menu-btn" data-menu="help">帮助</button>
+        <button type="button" class="menubar-menu-btn menubar-owobot-menu" data-menu="owobot">协作任务</button>
       </nav>
     </div>
     <div class="menubar-side menubar-right">
@@ -85,7 +86,7 @@
     <div class="codex-sidebar">
       <div class="codex-sidebar-top">
         <button id="sidebarBrandBtn" class="sidebar-product sidebar-brand" type="button" aria-label="OwO 品牌标识" tabindex="-1">
-          <span class="sidebar-product-mark" data-asset="owo-logo" aria-hidden="true"><img class="sidebar-logo-img" src="assets/owo-logo.png?v=20261102-transparent" alt="" width="26" height="26" draggable="false"></span>
+          <span class="sidebar-product-mark" data-asset="owo-brand" aria-hidden="true"><img class="sidebar-logo-img" src="assets/owo-logo-64.png?v=20261129" alt="" width="26" height="26" draggable="false"></span>
           <span class="sidebar-product-name"><strong>O<span class="owo-w">w</span>O</strong><span>AGENT</span></span>
         </button>
         <span class="codex-sidebar-spacer"></span>
@@ -94,18 +95,18 @@
         </button>
       </div>
       <div id="sidebarWorkspaceBtn" class="codex-workspace-switcher codex-workspace-brand" role="img" aria-label="OwO">
-        <span class="codex-workspace-wordmark" aria-hidden="true"><img class="codex-workspace-wordmark-img" src="assets/owo-wordmark-clean.png?v=20261113-2" alt="" width="96" height="32" draggable="false"></span>
+        <span class="codex-workspace-wordmark" aria-hidden="true"><img class="owo-sidebar-app-icon" src="assets/owo-logo-64.png?v=20261129" alt="" width="31" height="31" draggable="false"><span>OwO Agent</span></span>
         <span class="codex-workspace-meta"><strong id="sidebarWorkspaceTitle" class="sr-only">连接工作区</strong><span id="sidebarWorkspaceName" hidden>未选择项目</span></span>
       </div>
       <button type="button" id="sidebarNewChat" class="primary workbench-create-task" title="新建对话（Ctrl+N）" aria-label="新建对话"><svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8.6v3.6c0 .7-.6 1.3-1.3 1.3H3.8c-.7 0-1.3-.6-1.3-1.3V4.1c0-.7.6-1.3 1.3-1.3h3.6"/><path d="M11.4 2.3a1.3 1.3 0 0 1 1.8 1.8L8.4 8.9l-2.4.6.6-2.4z"/></svg><span>新建对话</span><kbd class="sidebar-kbd" aria-hidden="true">Ctrl N</kbd></button>
       <div class="sidebar-section-label">工作空间</div>
       <nav class="workbench-shortcuts" aria-label="主要工作入口">
-        <button type="button" id="sidebarHome" title="首页" aria-label="首页"><svg class="nav-icon" viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.2 7.2 5.8-4.8 5.8 4.8"/><path d="M3.7 6.4v6.3c0 .7.5 1.2 1.2 1.2h6.2c.7 0 1.2-.5 1.2-1.2V6.4"/><path d="M6.4 13.9V9.8h3.2v4.1"/></svg><span>首页</span></button>
-        <button type="button" data-workbench-panel="home" aria-label="工作台"><svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><rect x="2.3" y="2.3" width="4.7" height="5.6" rx="1.3"/><rect x="9" y="2.3" width="4.7" height="3.4" rx="1.3"/><rect x="9" y="7.8" width="4.7" height="5.9" rx="1.3"/><rect x="2.3" y="10" width="4.7" height="3.7" rx="1.3"/></svg><span>工作台</span></button>
-        <button type="button" data-workbench-panel="owobot" aria-label="OwOBot"><svg class="nav-icon owo-robot-icon" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.3v2.1"/><circle cx="10" cy="1.6" r=".8" fill="currentColor" stroke="none"/><rect x="4.1" y="4.5" width="11.8" height="8.7" rx="2.4"/><path d="M7.3 13.2v2.4M12.7 13.2v2.4M4.1 8.8H2.8M17.2 8.8h-1.3"/><circle cx="8" cy="8.7" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="8.7" r="1" fill="currentColor" stroke="none"/><path d="M7.7 11h4.6"/></svg><span>OwOBot</span></button>
+        <button type="button" id="sidebarHome" title="首页" aria-label="首页" data-tip="首页"><svg class="nav-icon" viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.2 7.2 5.8-4.8 5.8 4.8"/><path d="M3.7 6.4v6.3c0 .7.5 1.2 1.2 1.2h6.2c.7 0 1.2-.5 1.2-1.2V6.4"/><path d="M6.4 13.9V9.8h3.2v4.1"/></svg><span>首页</span></button>
+        <button type="button" data-workbench-panel="task-center" aria-label="任务中心" data-tip="任务中心" title="任务中心"><svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.3 9.1 3.8 3.9a1.4 1.4 0 0 1 1.35-1h5.7a1.4 1.4 0 0 1 1.35 1l1.5 5.2"/><path d="M2.3 9.1v2.9c0 .8.6 1.4 1.4 1.4h8.6c.8 0 1.4-.6 1.4-1.4V9.1h-3.1l-.9 1.6H6.3l-.9-1.6z"/></svg><span>任务中心</span><small id="taskCenterBadge" class="rail-badge" aria-hidden="true" hidden></small></button>
+        <button type="button" data-workbench-panel="owobot" aria-label="OwOBot" data-tip="OwOBot"><svg class="nav-icon owo-robot-icon" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.3v2.1"/><circle cx="10" cy="1.6" r=".8" fill="currentColor" stroke="none"/><rect x="4.1" y="4.5" width="11.8" height="8.7" rx="2.4"/><path d="M7.3 13.2v2.4M12.7 13.2v2.4M4.1 8.8H2.8M17.2 8.8h-1.3"/><circle cx="8" cy="8.7" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="8.7" r="1" fill="currentColor" stroke="none"/><path d="M7.7 11h4.6"/></svg><span>OwOBot</span></button>
         <span class="rail-divider" aria-hidden="true"></span>
-        <button type="button" data-workbench-panel="automations" aria-label="定时任务"><svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.4 2.6v2.6H5"/><path d="M8 5.2V8l2 1.3"/></svg><span>定时任务</span></button>
-        <button type="button" data-workbench-panel="custom-workflows" aria-label="工作流"><svg class="nav-icon" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.2v3.1M5.1 4.6l2.2 2.2M14.9 4.6l-2.2 2.2M4 10h3M16 10h-3M5.1 15.4l2.2-2.2M14.9 15.4l-2.2-2.2"/><circle cx="10" cy="10" r="3.2"/><path d="M10 8.2v2.1l1.4.9"/></svg><span>工作流</span></button>
+        <button type="button" data-workbench-panel="automations" aria-label="定时任务" data-tip="定时任务"><svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.4 2.6v2.6H5"/><path d="M8 5.2V8l2 1.3"/></svg><span>定时任务</span></button>
+        <button type="button" data-workbench-panel="custom-workflows" aria-label="工作流" data-tip="工作流"><svg class="nav-icon" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.2v3.1M5.1 4.6l2.2 2.2M14.9 4.6l-2.2 2.2M4 10h3M16 10h-3M5.1 15.4l2.2-2.2M14.9 15.4l-2.2-2.2"/><circle cx="10" cy="10" r="3.2"/><path d="M10 8.2v2.1l1.4.9"/></svg><span>工作流</span></button>
       </nav>
       <nav class="codex-nav" aria-label="工作台导航">
         <button type="button" data-codex-group="workspace">
@@ -501,27 +502,41 @@
     </section>
 
     <section class="span-all" data-group="panels" id="workbenchPanelSection">
-      <div class="workbench-panel-header"><div><span class="workbench-eyebrow">项目工作台</span><h2 id="workbenchPanelTitle">选择一个工具</h2><p id="workbenchPanelDescription" class="sub">按任务查找功能，Ctrl+K 聚焦搜索</p></div><button type="button" id="workbenchPanelNewTask" data-workbench-panel="project-launcher" class="primary">＋ 新任务</button></div>
-      <div class="workbench-panel-layout"><nav class="workbench-panel-rail" aria-label="功能导航"><label class="workbench-panel-search"><span class="sr-only">搜索功能</span><input id="panelSearch" type="search" placeholder="搜索工作台…"></label><div id="panelNav"></div></nav><div id="panelRoot"></div></div>
+      <div class="workbench-panel-header"><div class="workbench-panel-heading"><button type="button" id="workbenchPanelBack" class="workbench-panel-back" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 3.6 5.4 8l4.4 4.4"/></svg><span id="workbenchPanelBackLabel">返回</span></button><h2 id="workbenchPanelTitle">任务中心</h2><p id="workbenchPanelDescription" class="sub">待我处理的审批、提问、验收与失败重试，以及进行中的任务</p></div></div>
+      <div class="workbench-panel-layout"><div id="panelRoot"></div></div>
     </section>
 
     <section class="settings-section" data-group="settings">
       <div class="settings-layout">
-        <!-- 左侧分类导航（仿 Codex 设置页） -->
         <nav class="settings-nav" id="settingsNav" aria-label="设置分类">
           <div class="settings-nav-title">设置</div>
           <label class="settings-search"><span class="sr-only">搜索设置</span><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.5 12.5 4 4"/></svg><input id="settingsSearch" type="search" placeholder="搜索设置" autocomplete="off" aria-controls="settingsSearchResults"></label>
-          <button type="button" class="settings-nav-item active" data-settings-tab="general">常规</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="models">配置</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="appearance">外观</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="voice">语音</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="ime">输入法</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="personalization">个性化</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="notifications">通知</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="shortcuts">快捷键</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="usage">使用情况和计费</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="import">导入</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="account">账户</button>
+          <div class="settings-nav-sections">
+            <div class="settings-nav-group" role="group" aria-labelledby="settingsNavApp">
+              <h2 id="settingsNavApp">应用</h2>
+              <button type="button" class="settings-nav-item active" data-settings-tab="general" aria-current="page"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4h3m3 0h4M3 8h6m3 0h1M3 12h1m3 0h6M6 2.5v3M10 6.5v3M5 10.5v3"/></svg>常规</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="appearance"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1v1m0 12v1M1 8h1m12 0h1M3 3l1 1m8 8 1 1M3 13l1-1m8-8 1-1M11.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z"/></svg>外观</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="personalization"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m10 2 4 4-7.5 7.5-4.5.5.5-4.5ZM8.5 3.5l4 4"/></svg>个性化</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="notifications"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 11.5h10c-1-1.4-1.5-2.4-1.5-5a3.5 3.5 0 0 0-7 0c0 2.6-.5 3.6-1.5 5ZM6.5 13.5a1.8 1.8 0 0 0 3 0"/></svg>通知</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="shortcuts"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 3.5h12v9H2ZM4 6h.5m2 0H7m2 0h.5m2 0h.5M5.5 10h5"/></svg>快捷键</button>
+            </div>
+            <div class="settings-nav-group" role="group" aria-labelledby="settingsNavCapabilities">
+              <h2 id="settingsNavCapabilities">模型与工具</h2>
+              <button type="button" class="settings-nav-item" data-settings-tab="models"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m8 1.5 6 3.3v6.4L8 14.5l-6-3.3V4.8Zm-6 3.3L8 8l6-3.2M8 8v6.5"/></svg>模型配置</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="permissions"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m8 1.5 5.5 2v4c0 3.2-2.1 5.3-5.5 7-3.4-1.7-5.5-3.8-5.5-7v-4ZM5.7 7.6l1.6 1.7 3-3.2"/></svg>工具与权限</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="plugins"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 2v3m5-3v3M4 5h8v2.5a4 4 0 0 1-8 0ZM8 11.5V15"/></svg>插件与技能</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="voice"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 4a2 2 0 0 1 4 0v4a2 2 0 0 1-4 0ZM3.5 7.5V8a4.5 4.5 0 0 0 9 0v-.5M8 12.5V15"/></svg>语音</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="ime"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4h9M6.5 2v2m-2 1c.5 3 2.3 5 5 6m-.7-6c-.8 3.5-3 6-6.3 7.5M9 14l2.5-6 2.5 6m-4-2h3"/></svg>输入法</button>
+            </div>
+            <div class="settings-nav-group" role="group" aria-labelledby="settingsNavSystem">
+              <h2 id="settingsNavSystem">账户与系统</h2>
+              <button type="button" class="settings-nav-item" data-settings-tab="account"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM10 6.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM4.2 12.5a4 4 0 0 1 7.6 0"/></svg>账户</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="usage"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 2v11.5h12M5 10V7m3.5 3V4m3.5 6V6"/></svg>用量与计费</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="import"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v7m-3-3 3 3 3-3M2.5 10v3.5h11V10"/></svg>导入</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="diagnostics"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM6.3 6a1.8 1.8 0 1 1 3 .9c-.8.6-1.3 1-1.3 2.1m0 2v.2"/></svg>帮助与诊断</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="advanced"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m2.5 4 4 4-4 4m5 0H13"/></svg>高级</button>
+            </div>
+          </div>
         </nav>
 
         <!-- 右侧表单页 -->
@@ -572,6 +587,53 @@
           </div>
 
 
+          <!-- 工具与权限：长期策略、已授权范围与审批记录；本次操作的临时审批仍回到发起它的任务 -->
+          <div class="settings-tab" data-settings-tab="permissions" hidden>
+            <div class="settings-page-title">
+              <div><strong>工具与权限</strong><span>默认工具策略、长期授权和审批记录</span></div>
+            </div>
+            <div class="settings-card-list">
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>默认策略</strong><span>文件、命令、联网与授权时长的实际生效值及来源，修改后由核心校验</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="permissions" data-settings-page-tab="scope">查看与修改</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>已授权范围</strong><span>当前有效的长期授权，可逐项撤销</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="permissions" data-settings-page-tab="grants">管理授权</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>审批记录</strong><span>最近的允许、拒绝与撤销结论</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="permissions" data-settings-page-tab="decisions">查看记录</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>待处理的审批</strong><span>任务运行中的临时确认在原任务里处理，所有待办汇总在任务中心</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="task-center">打开任务中心</button></div>
+              </div>
+            </div>
+            <p class="sub settings-footnote">云端模型的数据出境开关在「常规」；工具联网规则由这里的默认策略管理。</p>
+          </div>
+
+          <!-- 插件与技能 -->
+          <div class="settings-tab" data-settings-tab="plugins" hidden>
+            <div class="settings-page-title">
+              <div><strong>插件与技能</strong><span>能力扩展与本机技能；已启用的能力仍可在输入框中直接调用</span></div>
+            </div>
+            <div class="settings-card-list">
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>插件市场</strong><span>浏览、校验和安装能力扩展</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="plugin-market">打开插件市场</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>已安装插件与本机技能</strong><span>启用状态、健康度与 MCP 服务器</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="tools-plugins">管理</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>共享技能</strong><span>评审、导入或导出团队技能包</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="team">管理</button></div>
+              </div>
+            </div>
+          </div>
+
           <div class="settings-tab" data-settings-tab="ime" hidden>
             <div class="settings-page-title"><div><strong>输入法</strong><span>在任意输入位置将任务交给 Agent，进度与结果保留在工作台</span></div></div>
             <div class="settings-card-list">
@@ -614,62 +676,62 @@
           </div>
 
           <!-- 配置（模型管理） -->
-          <div class="settings-tab" data-settings-tab="models" hidden>
+          <div class="settings-tab settings-models" data-settings-tab="models" hidden>
             <div class="settings-page-title">
-              <div><strong>配置</strong><span>管理可用模型、服务商预设与自定义端点</span></div>
+              <div><strong>模型配置</strong><span>选择对话模型，连接模型服务并管理输出限制。</span></div>
             </div>
-            <div class="settings-card-list">
-              <p class="sub" data-core-action-hint>连接并授权本地核心后，才能切换默认模型、保存接口与加密密钥、修改模型输出上限。服务商预设命令可先复制到启动终端使用。</p>
+            <p class="sub settings-config-notice" data-core-action-hint>连接并授权本地核心后，才能切换默认模型或保存连接设置。</p>
+
+            <section class="settings-card-list settings-config-group" aria-labelledby="settingsChatModels">
+              <h2 id="settingsChatModels">对话模型</h2>
               <div class="settings-row" id="defaultModelSettingsRow">
-                <div class="settings-row-label"><strong>默认模型</strong><span>连接模型服务后可选；新回合使用的模型</span></div>
-                <div class="settings-row-control">
-                  <select id="settingsModel" data-core-action>
+                <div class="settings-row-label"><strong id="settingsModelLabel">默认模型</strong><span>未单独指定模型时使用。</span></div>
+                <div class="settings-row-control settings-model-control">
+                  <select id="settingsModel" data-core-action aria-labelledby="settingsModelLabel">
                     <option value="" selected>未连接模型</option>
                   </select>
                   <div id="modelCompatibilityHint" class="sub settings-model-hint" hidden></div>
                 </div>
               </div>
               <div class="settings-row" id="enhanceModelSettingsRow">
-                <div class="settings-row-label"><strong>提示词增强模型</strong><span>输入框 ✦ 按钮增强文字时使用的模型；不影响正常对话</span></div>
-                <div class="settings-row-control settings-output-control">
+                <div class="settings-row-label"><strong>提示词增强模型</strong><span>点击输入框中的增强按钮时使用的模型。</span></div>
+                <div class="settings-row-control settings-model-control">
                   <select id="enhanceModelMode" aria-label="提示词增强模型来源">
                     <option value="follow">跟随当前模型</option>
                     <option value="cloud">指定云端模型</option>
                     <option value="local">指定本地模型</option>
                   </select>
                   <select id="enhanceModelTarget" aria-label="提示词增强使用的模型" hidden></select>
-                  <div id="enhanceModelHint" class="sub settings-model-hint">与当前对话使用同一个模型</div>
+                  <div id="enhanceModelHint" class="sub settings-model-hint" aria-live="polite">与当前对话使用同一个模型</div>
                 </div>
               </div>
-              <div class="settings-row" id="modelOutputSettingsRow">
-                <div class="settings-row-label"><strong>模型输出上限</strong><span>按模型分别设置；实际受服务商模型上限约束，未设置时默认 32k</span></div>
-                <div class="settings-row-control settings-output-control">
-                  <input id="modelOutputModel" data-core-action type="text" list="modelOutputCandidates" placeholder="模型名称" autocomplete="off">
-                  <datalist id="modelOutputCandidates"></datalist>
-                  <input id="modelOutputLimit" data-core-action type="number" min="1" max="1000000" step="1" aria-label="模型输出 Token 上限" title="1–1,000,000 Tokens">
-                  <span>Tokens</span>
-                  <button type="button" id="modelOutputSaveBtn" data-core-action>保存并重启核心</button>
-                  <button type="button" id="modelOutputResetBtn" data-core-action>恢复默认</button>
-                  <div id="modelOutputHint" class="sub settings-output-hint">读取模型输出上限…</div>
-                </div>
-              </div>
+            </section>
+
+            <section class="settings-card-list settings-config-group" aria-labelledby="settingsProviderConnection">
+              <h2 id="settingsProviderConnection">服务商连接</h2>
               <div class="settings-row">
-                <div class="settings-row-label"><strong>服务商预设</strong><span>一键套用端点与默认模型</span></div>
-                <div class="settings-row-control">
-                  <select id="providerPreset">
+                <div class="settings-row-label"><strong id="providerPresetLabel">服务商预设</strong><span>选择预设，自动填写端点和模型。</span></div>
+                <div class="settings-row-control settings-model-control">
+                  <select id="providerPreset" aria-labelledby="providerPresetLabel">
                     <option value="">自定义 / 保持现状</option>
                   </select>
                 </div>
               </div>
               <div class="settings-row">
-                <div class="settings-row-label"><strong>API 端点</strong><span>OpenAI 兼容地址，留空则用启动终端的环境变量</span></div>
-                <div class="settings-row-control">
-                  <input id="providerBaseUrl" data-core-action type="text" placeholder="https://api.deepseek.com/v1" spellcheck="false" autocomplete="off">
+                <div class="settings-row-label"><strong id="providerBaseUrlLabel">API 端点</strong><span>填写 OpenAI 兼容地址。留空时使用启动环境中的配置。</span></div>
+                <div class="settings-row-control settings-model-control">
+                  <input id="providerBaseUrl" data-core-action type="text" placeholder="https://api.deepseek.com/v1" spellcheck="false" autocomplete="off" aria-labelledby="providerBaseUrlLabel">
                 </div>
               </div>
               <div class="settings-row">
-                <div class="settings-row-label"><strong>图片输入能力</strong><span>只针对当前端点和默认模型；声明不代表实测。切换模型或端点后需重新声明。</span></div>
-                <div class="settings-row-control">
+                <div class="settings-row-label"><strong id="providerApiKeyLabel">API 密钥</strong><span>密钥加密保存在本机，也可从环境变量读取。</span></div>
+                <div class="settings-row-control settings-model-control">
+                  <input id="providerApiKey" data-core-action type="password" placeholder="未保存" spellcheck="false" autocomplete="off" aria-labelledby="providerApiKeyLabel">
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>图片输入</strong><span>为当前端点和默认模型声明能力。更换端点或模型后需要重新确认。</span></div>
+                <div class="settings-row-control settings-model-control">
                   <select id="providerImageInput" data-core-action aria-label="默认模型图片输入能力">
                     <option value="unknown">能力未知</option>
                     <option value="supported">声明支持（未实测）</option>
@@ -677,46 +739,55 @@
                   </select>
                 </div>
               </div>
-              <div class="settings-row">
-                <div class="settings-row-label"><strong>API 密钥</strong><span>默认服务商密钥由核心加密保存；自定义模型使用独立的本机存储</span></div>
-                <div class="settings-row-control">
-                  <input id="providerApiKey" data-core-action type="password" placeholder="未保存" spellcheck="false" autocomplete="off">
+              <div class="settings-provider-actions">
+                <span class="pill" id="providerKeyState">未保存</span>
+                <button type="button" id="providerSaveBtn" class="primary" data-core-action>保存并连接</button>
+              </div>
+              <details id="presetInfo" class="preset-info hidden">
+                <summary>预设详情与终端命令</summary>
+                <div class="preset-info-row"><span class="preset-info-key">端点</span><code id="presetBaseUrl">—</code></div>
+                <div class="preset-info-row"><span class="preset-info-key">默认模型</span><code id="presetModel">—</code></div>
+                <div class="preset-info-row"><span class="preset-info-key">密钥环境变量</span><code id="presetKeyEnv">—</code></div>
+                <div class="preset-info-row preset-info-cmd"><span class="preset-info-key">启动命令</span><code id="presetCmdPreview">—</code></div>
+                <div class="inline">
+                  <button id="presetApplyModelBtn" type="button" data-core-action>保存为默认模型</button>
+                  <button id="presetCopyCmdBtn" type="button">复制 PowerShell 命令</button>
+                </div>
+                <p class="sub" id="presetHint"></p>
+              </details>
+            </section>
+
+            <section class="settings-card-list settings-config-group" aria-labelledby="settingsOutput">
+              <h2 id="settingsOutput">输出限制</h2>
+              <div class="settings-row settings-output-row" id="modelOutputSettingsRow">
+                <div class="settings-row-label"><strong>模型输出上限</strong><span>可为单个模型覆盖默认值。实际输出仍受服务商限制。</span></div>
+                <div class="settings-row-control settings-budget-control">
+                  <div class="settings-budget-fields">
+                    <label><span>模型名称</span><input id="modelOutputModel" data-core-action type="text" list="modelOutputCandidates" placeholder="选择或输入模型" autocomplete="off"></label>
+                    <datalist id="modelOutputCandidates"></datalist>
+                    <label><span>上限（Tokens）</span><input id="modelOutputLimit" data-core-action type="number" min="1" max="1000000" step="1" aria-describedby="modelOutputHint"></label>
+                  </div>
+                  <div class="settings-provider-actions">
+                    <button type="button" id="modelOutputResetBtn" data-core-action>恢复默认</button>
+                    <button type="button" id="modelOutputSaveBtn" class="primary" data-core-action>保存并重启核心</button>
+                  </div>
+                  <div id="modelOutputHint" class="sub settings-output-hint" role="status">连接本地核心后显示当前上限。</div>
                 </div>
               </div>
-              <div class="settings-row">
-                <div class="settings-row-label"><strong>保存并连接</strong><span>写入本机设置，新回合即时生效</span></div>
-                <div class="settings-row-control">
-                  <span class="pill" id="providerKeyState">未保存</span>
-                  <button type="button" id="providerSaveBtn" class="primary" data-core-action>保存并连接</button>
+            </section>
+
+            <section class="settings-config-group" aria-labelledby="settingsMoreConnections">
+              <h2 id="settingsMoreConnections">其他连接</h2>
+              <details class="settings-block" id="customModelsSection">
+                <summary><strong>额外模型</strong><span class="sub">添加其他端点或 Anthropic 兼容接口。</span></summary>
+                <div class="settings-block-head">
+                  <button type="button" id="customModelAddBtn" class="primary">添加模型</button>
                 </div>
-              </div>
-            </div>
-            <div id="presetInfo" class="preset-info hidden">
-              <div class="preset-info-row"><span class="preset-info-key">端点</span><code id="presetBaseUrl">—</code></div>
-              <div class="preset-info-row"><span class="preset-info-key">默认模型</span><code id="presetModel">—</code></div>
-              <div class="preset-info-row"><span class="preset-info-key">密钥环境变量</span><code id="presetKeyEnv">—</code></div>
-              <div class="preset-info-row preset-info-cmd"><span class="preset-info-key">启动命令</span><code id="presetCmdPreview">—</code></div>
-              <div class="inline">
-                <button id="presetApplyModelBtn" type="button" data-core-action>使用默认模型并保存</button>
-                <button id="presetCopyCmdBtn" type="button">复制 PowerShell 环境变量命令</button>
-              </div>
-              <p class="sub" id="presetHint">选预设会自动填入上方端点与模型；密钥请在「API 密钥」填写后点「保存并连接」。</p>
-            </div>
-            <details class="settings-block" id="customModelsSection" style="margin-top:14px">
-              <summary><strong>额外模型连接（可选）</strong><span class="sub">普通使用无需添加；仅用于连接多个端点或 Anthropic 接口。</span></summary>
-              <div class="settings-block-head">
-                <button type="button" id="customModelAddBtn" class="primary">+ 添加额外模型</button>
-              </div>
-              <div id="customModelStorageState" class="storage-status" role="status"></div><div id="customModelList" class="model-list"><div class="sub">暂无额外模型连接，普通使用无需添加。</div></div>
-            </details>
-            <section id="mediaConnectionSettings" class="settings-block media-profiles-settings" aria-label="媒体连接配置" style="margin-top:14px"></section>
-            <div class="settings-block" style="margin-top:14px">
-              <div class="settings-block-head"><strong>密钥</strong></div>
-              <div class="settings-row">
-                <div class="settings-row-label"><strong>API 密钥来源</strong><span>默认服务商密钥由核心使用 DPAPI 保存，或从环境变量读取。自定义模型由桌面壳加密保存，执行时只传受限环境引用；浏览器旧数据迁移成功后才清理</span></div>
-                <div class="settings-row-control"><span class="pill">DPAPI 信封 / 环境变量</span></div>
-              </div>
-            </div>
+                <div id="customModelStorageState" class="storage-status" role="status"></div>
+                <div id="customModelList" class="model-list"><div class="sub">暂无额外模型。</div></div>
+              </details>
+              <section id="mediaConnectionSettings" class="settings-block media-profiles-settings" aria-label="媒体连接配置"></section>
+            </section>
           </div>
 
           <!-- 外观 -->
@@ -791,6 +862,10 @@
                 <div class="settings-row-control">
                   <button type="button" class="toggle" id="prefProactive" data-core-action role="switch" aria-checked="false"><span class="toggle-knob"></span></button>
                 </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>记忆管理</strong><span>时间线、关联信息与记忆整理</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="memory">打开记忆管理</button></div>
               </div>
               <div class="settings-row">
                 <div class="settings-row-label"><strong>情景记忆检索</strong><span>按语义检索历史观察与笔记</span></div>
@@ -882,6 +957,60 @@
             </div>
           </div>
 
+          <!-- 帮助与诊断 -->
+          <div class="settings-tab" data-settings-tab="diagnostics" hidden>
+            <div class="settings-page-title">
+              <div><strong>帮助与诊断</strong><span>运行指标、诊断记录与能力说明</span></div>
+            </div>
+            <div class="settings-card-list">
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>运行指标</strong><span>资源、用量与服务指标</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="observability">查看</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>诊断记录</strong><span>核心连接与调用记录，故障时从这里核对</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="diagnostics-ledger">查看</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>能力与成熟度</strong><span>已登记的能力、成熟度与使用边界</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="capabilities">查看</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>帮助与关于</strong><span>快捷键、产品说明与版本信息</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="about">打开</button></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 高级 -->
+          <div class="settings-tab" data-settings-tab="advanced" hidden>
+            <div class="settings-page-title">
+              <div><strong>高级</strong><span>工具命令与评测等低频操作</span></div>
+            </div>
+            <div class="settings-card-list">
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>工具命令</strong><span>按需使用的高级操作入口；日常动作在对应任务里调用</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="command">打开</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>模型评测</strong><span>检查模型能力与护栏</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="eval">打开</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>单人 / 团队对比</strong><span>区分参考回放与真实模型评测的来源</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="product-eval">打开</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>持久任务</strong><span>全部持久任务、检查点与验证记录；进行中的任务也在任务中心</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="agent-tasks">打开</button></div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>设备管理</strong><span>查看和管理协作设备</span></div>
+                <div class="settings-row-control"><button type="button" data-settings-page="fleet">打开</button></div>
+              </div>
+            </div>
+          </div>
+
           <!-- 账户 -->
           <div class="settings-tab" data-settings-tab="account" hidden>
             <div class="settings-page-title">
@@ -937,13 +1066,25 @@
 
   <main>
     <div class="workspace-page-head">
-      <div class="workspace-page-title"><span id="chatProjectAlias">个人工作台</span><h1 id="chatTaskTitle">新对话</h1></div>
+      <div id="sessionHeader" class="session-header" hidden>
+        <button id="sessionHeaderBack" class="session-header-back" type="button" title="返回首页" aria-label="返回首页">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.8 5.8 8l4.2 4.2"/></svg>
+        </button>
+        <h1 class="session-header-heading">
+          <button id="sessionTitleButton" class="session-title-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menuPopover">
+            <span id="sessionKindMark" class="session-kind-icon" aria-hidden="true"></span>
+            <span id="chatTaskTitle">新对话</span>
+            <svg class="session-title-chevron" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.6 6.5 3.4 3.4 3.4-3.4"/></svg>
+          </button>
+        </h1>
+        <span id="chatProjectAlias" class="session-project-alias"></span>
+      </div>
       <div id="modeSwitch" class="mode-switch" role="tablist" aria-label="对话或工作区">
         <button type="button" role="tab" data-mode-switch="chat" aria-selected="true">对话</button>
-        <button type="button" role="tab" data-mode-switch="agent" aria-selected="false">工作区</button>
+        <button type="button" role="tab" data-mode-switch="agent" aria-selected="false" tabindex="-1">工作区<span id="workspaceActivity" class="workspace-activity" aria-hidden="true" hidden></span></button>
       </div>
-      <div class="workspace-page-actions">
-        <button id="taskStatusPill" class="task-status-pill" type="button" aria-label="查看当前任务状态"><span class="task-status-dot" aria-hidden="true"></span><span class="task-status-owner">Agent</span><span class="task-status-separator" aria-hidden="true"></span><span id="taskStatusText">空闲</span></button>
+      <div class="workspace-page-actions" data-agent-only>
+        <button id="taskStatusPill" class="task-status-pill" type="button" aria-label="查看当前任务状态"><span class="task-status-dot" aria-hidden="true"></span><span id="taskStatusText">空闲</span></button>
         <button id="flowDockToggle" class="codex-inspector-toggle" type="button" title="打开 Flow Studio 节点画布：中间继续对话，右侧实时亮灯" aria-label="打开流程画布" aria-expanded="false" aria-controls="flowDock">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="9.6" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="5.9" y="10" width="4.2" height="3.6" rx="1"/><path d="M4.3 6.2v2.1h7.4V6.2M8 8.3v1.7"/></svg><span>流程画布</span>
         </button>
@@ -962,17 +1103,14 @@
     </div>
     <div class="codex-stage">
       <div id="emptyState" class="codex-empty">
-        <!-- 欢迎页品牌图形：assets/owo-logo.png（用户提供的透明墨鱼图形，颜色跟随主题）。data-mascot-state 保留，后续可按 Agent 状态切换表情。 -->
-        <div class="codex-empty-logo" aria-hidden="true"><span class="owo-mascot-slot" data-asset="owo-logo" data-mascot-state="idle"><img class="owo-mascot-img" src="assets/owo-logo.png?v=20261102-transparent" alt="" width="48" height="48" draggable="false"></span></div>
-        <div class="empty-state-kicker"><span></span>你的个人 AI 工作搭档</div>
+        <div class="codex-empty-logo" aria-hidden="true"><img class="owo-welcome-mark" src="assets/owo-brand-mark.png" alt="" width="66" height="34" draggable="false"></div>
         <h2 id="emptyStateTitle">你想完成什么？</h2>
         <p id="emptyStateDescription">描述目标，OwO 会拆解任务、执行操作并保留完整记录。</p>
         <div class="workspace-welcome-actions">
-          <button type="button" class="primary welcome-tile" data-workbench-panel="project-launcher"><span class="welcome-tile-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h2.4l7-7a1.7 1.7 0 0 0-2.4-2.4l-7 7z"/><path d="m9.2 4.4 2.4 2.4"/></svg></span><span class="welcome-tile-text"><strong>创建任务</strong><small>定义目标、范围与执行方式，再交给 Agent</small></span><span class="welcome-tile-go" aria-hidden="true">→</span></button>
-          <button type="button" class="welcome-tile" data-workbench-panel="home"><span class="welcome-tile-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><rect x="2.3" y="2.3" width="4.7" height="5.6" rx="1.3"/><rect x="9" y="2.3" width="4.7" height="3.4" rx="1.3"/><rect x="9" y="7.8" width="4.7" height="5.9" rx="1.3"/><rect x="2.3" y="10" width="4.7" height="3.7" rx="1.3"/></svg></span><span class="welcome-tile-text"><strong>查看项目状态</strong><small>最近任务、团队运行与待处理事项</small></span><span class="welcome-tile-go" aria-hidden="true">→</span></button>
-          <button type="button" class="welcome-tile" data-workbench-panel="evidence"><span class="welcome-tile-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M8 1.9 13.6 5v6L8 14.1 2.4 11V5z"/><path d="m2.6 5.1 5.4 3 5.4-3M8 8.1v5.8"/></svg></span><span class="welcome-tile-text"><strong>打开产物与证据</strong><small>交付物、版本与验证来源</small></span><span class="welcome-tile-go" aria-hidden="true">→</span></button>
+          <button type="button" class="primary welcome-tile" data-workbench-panel="project-launcher"><span class="welcome-tile-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h2.4l7-7a1.7 1.7 0 0 0-2.4-2.4l-7 7z"/><path d="m9.2 4.4 2.4 2.4"/></svg></span><span class="welcome-tile-text"><strong>协作任务</strong><small>组长、执行员与评审员分工完成同一个目标</small></span><span class="welcome-tile-go" aria-hidden="true">→</span></button>
+          <button type="button" class="welcome-tile" data-workbench-panel="task-center"><span class="welcome-tile-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.3 9.1 3.8 3.9a1.4 1.4 0 0 1 1.35-1h5.7a1.4 1.4 0 0 1 1.35 1l1.5 5.2"/><path d="M2.3 9.1v2.9c0 .8.6 1.4 1.4 1.4h8.6c.8 0 1.4-.6 1.4-1.4V9.1h-3.1l-.9 1.6H6.3l-.9-1.6z"/></svg></span><span class="welcome-tile-text"><strong>任务中心</strong><small>待我处理与进行中的任务</small></span><span class="welcome-tile-go" aria-hidden="true">→</span></button>
+          <button type="button" class="welcome-tile" data-workbench-panel="evidence"><span class="welcome-tile-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M8 1.9 13.6 5v6L8 14.1 2.4 11V5z"/><path d="m2.6 5.1 5.4 3 5.4-3M8 8.1v5.8"/></svg></span><span class="welcome-tile-text"><strong>查找任务成果</strong><small>跨任务查找交付文件与验证记录</small></span><span class="welcome-tile-go" aria-hidden="true">→</span></button>
         </div>
-        <ol class="workspace-welcome-flow" aria-label="工作流程"><li><span class="flow-index" aria-hidden="true">1</span>明确目标</li><li><span class="flow-index" aria-hidden="true">2</span>执行与协作</li><li><span class="flow-index" aria-hidden="true">3</span>核对结果</li></ol>
         <button type="button" id="emptyStateWorkspaceBtn" class="primary codex-empty-action" hidden>选择或新建项目工作区</button>
       </div>
       <div id="messages" role="log" aria-label="会话消息" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
@@ -980,7 +1118,8 @@
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.4v8.4M4.6 8.6 8 12l3.4-3.4"/></svg>
       </button>
     </div>
-    <form id="chatForm">
+    <form id="chatForm" class="work-composer">
+      <div class="composer-writing-surface">
       <div id="contextBar" class="hidden" title="会话上下文状态">
         <span id="contextLabel"></span>
         <div id="contextMeter"><div id="contextFill"></div></div>
@@ -1005,21 +1144,9 @@
           <button type="button" id="attachmentBtn" data-tip="添加附件" aria-label="添加附件">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
           </button>
-          <button type="button" id="promptPolishBtn" class="prompt-polish-btn" data-prompt-polish="prompt" data-tip="增强提示词" aria-label="增强提示词" aria-keyshortcuts="Control+Shift+L">
-            <svg class="prompt-polish-glyph" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M8.7 2.8c.5 3.3 1.3 4.6 4.6 5.2-3.3.6-4.1 1.9-4.6 5.2-.5-3.3-1.3-4.6-4.6-5.2 3.3-.6 4.1-1.9 4.6-5.2z"/><path d="M15.2 11.5c.25 1.5.6 2.1 2.1 2.4-1.5.3-1.85.9-2.1 2.4-.25-1.5-.6-2.1-2.1-2.4 1.5-.3 1.85-.9 2.1-2.4z"/></svg>
-          </button>
           <button type="button" class="composer-plan-task" data-workbench-panel="project-launcher" data-tip="任务规划">任务规划</button>
           <button type="button" id="flowDockComposerToggle" data-tip="打开流程画布：中间继续对话，右侧实时亮灯" aria-label="打开流程画布" aria-expanded="false" aria-controls="flowDock">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="9.6" y="2.6" width="4.2" height="3.6" rx="1"/><rect x="5.9" y="10" width="4.2" height="3.6" rx="1"/><path d="M4.3 6.2v2.1h7.4V6.2M8 8.3v1.7"/></svg>
-          </button>
-          <button type="button" id="accessChip" class="codex-access-chip" data-tip="审批方式：每次询问">
-            <svg class="codex-access-dot" id="accessDot" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13 3.7v3.5c0 3.1-2 5.8-5 7-3-1.2-5-3.9-5-7V3.7z"/><path d="m5.6 8 1.6 1.6 3.2-3.2"/></svg>
-            <span id="accessChipText">每次询问</span>
-            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5 8 9.5l3-3"/></svg>
-          </button>
-          <button type="button" id="composerProjectBtn" class="codex-project-chip" data-tip="选择工作区">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.3l1.4 1.6h4.5c.66 0 1.2.54 1.2 1.2v5.6c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4z"/></svg>
-            <span id="composerProjectName">未选择项目</span>
           </button>
         </div>
           <button type="button" id="mediaBtn" data-tip="生成图片 / 语音" aria-label="生成媒体" aria-haspopup="menu"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="2"/><circle cx="5.8" cy="6.6" r="1.1"/><path d="M2.6 11.6 6 8.6l2.2 2 1.9-1.6 3.3 2.6"/></svg></button>
@@ -1027,16 +1154,16 @@
             <span>/</span> 命令
           </button>
         <div class="codex-composer-right">
-          <button type="button" id="promptChip" class="codex-model-chip" data-tip="提示词预设" aria-haspopup="menu">
+          <button type="button" id="promptPolishBtn" class="prompt-polish-btn" data-prompt-polish="prompt" data-tip="增强提示词" aria-label="增强提示词" aria-keyshortcuts="Control+Shift+L">
+            <svg class="prompt-polish-glyph" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M8.7 2.8c.5 3.3 1.3 4.6 4.6 5.2-3.3.6-4.1 1.9-4.6 5.2-.5-3.3-1.3-4.6-4.6-5.2 3.3-.6 4.1-1.9 4.6-5.2z"/><path d="M15.2 11.5c.25 1.5.6 2.1 2.1 2.4-1.5.3-1.85.9-2.1 2.4-.25-1.5-.6-2.1-2.1-2.4 1.5-.3 1.85-.9 2.1-2.4z"/></svg>
+          </button>
+
+          <button type="button" id="promptChip" class="codex-model-chip" data-tip="提示词预设" aria-haspopup="menu" hidden>
             <span id="promptChipText">默认提示词</span>
             <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5 8 9.5l3-3"/></svg>
           </button>
-          <button type="button" id="modeChip" class="codex-model-chip" data-tip="工作模式：对话 / Work" aria-haspopup="menu" hidden>
-            <span id="modeChipText">Work</span>
-            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5 8 9.5l3-3"/></svg>
-          </button>
           <button type="button" id="modelChip" class="codex-model-chip" data-tip="选择模型与思考强度" disabled aria-disabled="true">
-            <span id="modelChipText">未连接模型</span>
+            <span id="composerModelGlyph" aria-hidden="true"></span><span id="modelChipText">未连接模型</span>
             <span class="composer-effort-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
             <svg class="composer-model-chevron" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5 8 9.5l3-3"/></svg>
           </button>
@@ -1047,21 +1174,30 @@
           </button>
           <button type="button" id="micBtn" class="codex-composer-icon" data-tip="语音输入" aria-label="语音输入"></button>
           <button type="button" id="sendBtn" class="codex-send" data-tip="发送" aria-label="发送" disabled>
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.4V4.2M4.6 7.6 8 4.2l3.4 3.4"/></svg>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M7.2 1.7a.9.9 0 0 1 1.6 0l5.7 11.9a.7.7 0 0 1-.9.9L8 12l-5.6 2.5a.7.7 0 0 1-.9-.9Z"/></svg>
           </button>
         </div>
       </div>
-    </form>
-    <div id="composerContextTray" class="composer-context-tray" role="group" aria-label="会话上下文">
-      <button type="button" id="trayProjectBtn" class="context-tray-item" title="选择工作区">
+      </div>
+    <div id="composerContextTray" class="composer-context-tray" data-agent-only role="group" aria-label="会话上下文">
+          <button type="button" id="composerProjectBtn" class="codex-project-chip" data-agent-only data-tip="选择工作区">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.3l1.4 1.6h4.5c.66 0 1.2.54 1.2 1.2v5.6c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4z"/></svg>
+            <span id="composerProjectName">未选择项目</span><svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+          </button>
+          <button type="button" id="accessChip" class="codex-access-chip" data-agent-only data-tip="审批方式：每次询问">
+            <svg class="codex-access-dot" id="accessDot" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13 3.7v3.5c0 3.1-2 5.8-5 7-3-1.2-5-3.9-5-7V3.7z"/><path d="m5.6 8 1.6 1.6 3.2-3.2"/></svg>
+            <span id="accessChipText">每次询问</span>
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5 8 9.5l3-3"/></svg>
+          </button>
+      <button type="button" id="trayProjectBtn" class="context-tray-item" title="选择工作区" hidden>
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.6c0-.6.5-1.1 1.1-1.1h2.2l1.3 1.5h4.3c.6 0 1.1.5 1.1 1.1v5.3c0 .6-.5 1.1-1.1 1.1H3.1c-.6 0-1.1-.5-1.1-1.1z"/></svg>
         <span id="trayProjectName">未选择项目</span>
       </button>
-      <button type="button" class="context-tray-item" data-workbench-panel="evidence" title="文件与产物">
+      <button type="button" aria-label="文件变更" id="trayFilesBtn" class="context-tray-item" title="当前任务的文件变更">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.9H4.4a1.5 1.5 0 0 0-1.5 1.5v9.2a1.5 1.5 0 0 0 1.5 1.5h7.2a1.5 1.5 0 0 0 1.5-1.5V5.8z"/><path d="M9 1.9v3.9h3.9"/></svg>
         <span>文件</span>
       </button>
-      <button type="button" class="context-tray-item" data-workbench-panel="plugin-market" title="插件">
+      <button type="button" aria-label="插件" class="context-tray-item" data-workbench-panel="plugin-market" title="插件">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="5" height="5" rx="1.2"/><rect x="8.8" y="2.2" width="5" height="5" rx="1.2"/><rect x="2.2" y="8.8" width="5" height="5" rx="1.2"/><path d="M11.3 8.8v5M8.8 11.3h5"/></svg>
         <span>插件</span>
       </button>
@@ -1072,6 +1208,7 @@
         <svg class="context-tray-chevron" viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6.5 8 9.5l3-3"/></svg>
       </button>
     </div>
+    </form>
     <div class="composer-footnote"><span><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行 · 输入 <kbd>/</kbd> 使用命令</span></div>
     <div id="chatStarters" class="chat-starters home-suggestions hidden" role="group" aria-label="对话建议">
       <button type="button" class="chat-starter" data-chat-starter="用生活里的类比解释一个我似懂非懂的概念，并指出类比在哪里不成立">解释一个概念</button>
@@ -1103,26 +1240,31 @@
     <div class="task-inspector-tabs" role="tablist" aria-label="任务详情分类">
       <button id="inspectorProgressTab" type="button" role="tab" data-inspector-tab="progress" aria-controls="inspectorProgress" aria-selected="true">进展</button>
       <button id="inspectorChangesTab" type="button" role="tab" data-inspector-tab="changes" aria-controls="inspectorChanges" aria-selected="false" tabindex="-1">变更 <span id="taskFileCount">0</span></button>
-      <button id="inspectorResultsTab" type="button" role="tab" data-inspector-tab="results" aria-controls="inspectorResults" aria-selected="false" tabindex="-1">结果</button>
+      <button id="inspectorResultsTab" type="button" role="tab" data-inspector-tab="results" aria-controls="inspectorResults" aria-selected="false" tabindex="-1">成果</button>
     </div>
     <div class="task-details-content">
       <div id="inspectorProgress" role="tabpanel" aria-labelledby="inspectorProgressTab">
       <section class="task-overview">
         <span class="detail-label">现在的进展</span><strong id="taskDetailStatus">等待任务</strong><p id="taskDetailHint">写下目标，或先规划任务的范围与执行方式。</p>
-        <button id="taskDetailReview" class="primary" type="button" hidden>查看待确认操作</button><button id="taskDetailsStart" class="primary" type="button" data-workbench-panel="project-launcher">创建任务 →</button>
+        <button id="taskDetailReview" class="primary" type="button" hidden>查看待确认操作</button><button id="taskDetailsStart" class="primary" type="button" data-workbench-panel="project-launcher">发起协作任务 →</button>
       </section>
       <section id="taskRequestSection" class="task-request"><h3>任务目标</h3><p id="taskDetailRequest">还没有填写任务目标。</p></section>
+      <section id="taskPlanSection" class="task-activity" hidden><h3>执行计划</h3><ol id="taskPlanSteps"></ol></section>
       <section id="taskActivitySection" class="task-activity"><h3>最近的执行步骤</h3><ul id="taskDetailSteps"></ul><p id="taskDetailStepsEmpty" class="sub">有操作发生时，这里会显示最近的执行步骤。</p></section>
       <section class="task-context"><h3>项目上下文</h3><strong id="taskWorkspaceName">未选择项目</strong><p id="taskWorkspacePath" class="sub"></p></section>
       </div>
       <div id="inspectorChanges" role="tabpanel" aria-labelledby="inspectorChangesTab" hidden>
       <p id="taskChangeSummary" class="task-change-summary">文件变化按当前会话累计。</p>
-      <section id="taskFilesSection" class="task-files"><div class="detail-section-head"><h3>文件变化</h3><button type="button" data-workbench-panel="evidence">查看成果 →</button></div><ul id="diffList" class="list"><li class="sub">开始任务后，可以在这里检查文件变化。</li></ul>
-        <div class="detail-file-actions"><button id="revertBtn" type="button" disabled>撤销本次文件改动</button></div>
+      <section id="taskFilesSection" class="task-files"><div class="detail-section-head"><h3>文件变更</h3><button type="button" data-session-evidence>查看交付状态 →</button></div><ul id="diffList" class="list" data-session-id="" data-state="idle"><li class="sub">开始任务后，可以在这里检查文件变化。</li></ul>
+        <div class="detail-file-actions"><button id="revertBtn" type="button" disabled>撤销文件改动</button></div>
       </section>
       </div>
       <div id="inspectorResults" role="tabpanel" aria-labelledby="inspectorResultsTab" hidden>
-      <section class="task-result-facts"><h3>交付状态</h3><strong id="taskCompletionStatus">尚无完成记录</strong><p id="taskCompletionHint" class="sub">执行结束后，在这里核对宿主记录与验证来源。</p><button type="button" data-workbench-panel="evidence">审查产物与证据 →</button></section>
+      <section class="task-result-facts">
+        <h3>最近一轮交付状态</h3><strong id="taskCompletionStatus">尚无完成记录</strong><p id="taskCompletionHint" class="sub">执行结束后，在这里查看验收结果。</p>
+        <details id="taskResultEvidence" class="task-result-evidence" hidden><summary>查看验收回执与记录</summary><dl id="taskResultEvidenceFields"></dl></details>
+      </section>
+      <section id="taskResultFiles" hidden><h3>会话文件</h3><button id="taskResultFilesBtn" type="button">查看累计变更与预览</button></section>
       <section id="taskExportSection" class="task-export"><h3>保存对话</h3><div class="detail-export-actions"><button id="exportMdBtn" title="导出为可编辑的 Markdown 文档">文本格式</button><button id="exportHtmlBtn" title="导出为可直接打开的网页">网页格式</button></div></section>
       <details id="taskAdvanced" class="task-advanced"><summary>技术记录 <span>高级</span></summary><div class="task-advanced-content">
         <section><h3>周边活动</h3><p class="sub">记录界面变化，帮助复查自动操作。</p><pre id="snapshot">打开后读取活动摘要。</pre></section>
@@ -1147,7 +1289,21 @@
     </div>
   </div>
 
-  <link rel="stylesheet" href="frontend-visual-system.css?v=20261118-1">
+  <template id="followupTemplate">
+      <div id="queuedFollowup" class="composer-followup" hidden>
+        <div class="composer-followup-copy">
+          <span id="queuedFollowupStatus" role="status"></span>
+          <span id="queuedFollowupText" class="composer-followup-text"></span>
+        </div>
+        <button type="button" id="sendFollowupBtn" hidden>发送这条</button>
+        <button type="button" id="withdrawFollowupBtn">撤回</button>
+      </div>
+          <button type="button" id="queueFollowupBtn" class="composer-queue-action" title="当前回合完成后发送" hidden>排队发送</button>
+  </template>
+  <link rel="stylesheet" href="frontend-visual-system.css?v=20261130-2">
+  <link rel="stylesheet" href="model-picker.css">
+  <link rel="stylesheet" href="work-composer.css">
+  <link rel="stylesheet" href="task-center.css?v=20261122-3">
   <script>
     // API 基址：留空 = 同源（页面由核心服务在 `/` 静态托管，同源即正确）。
     //
@@ -1162,6 +1318,8 @@
        必须在 app.js 与各面板之前加载，否则页面拿不到 token → 全线 401。 -->
   <script src="core/api-client.js?v=20261101-1"></script>
   <script src="core/events.js"></script>
+  <script src="core/local-time.js"></script>
+  <script src="core/model-display.js"></script>
   <script src="config/provider-presets.js"></script>
   <script src="core/folder-picker.js"></script>
   <script src="permissions/permissions.domain.js"></script>
@@ -1172,13 +1330,15 @@
   <script src="views/status-bar.view.js"></script>
   <script src="core/task-workbench.js"></script>
   <script src="core/task-api-client.js"></script>
+  <script src="core/task-center-store.js"></script>
   <script src="core/ime-task-link.js"></script>
   <script src="core/task-event-store.js"></script>
   <script src="core/workspace-api-client.js"></script>
   <script src="views/task-details.view.js"></script>
   <script src="views/diagnostics-ledger.view.js"></script>
   <script src="panels/notes.panel.js"></script>
-  <script src="panels/home.panel.js"></script>
+  <script src="panels/task-center.panel.js"></script>
+  <script src="core/artifact-preview.js"></script>
   <script src="panels/evidence.panel.js"></script>
   <script src="panels/automations.panel.js"></script>
   <script src="panels/plugin-market.panel.js"></script>
@@ -1200,6 +1360,7 @@
   <script src="panels/flow-studio.panel.js"></script>
   <script src="panels/action-center.panel.js"></script>
   <script src="panels/project-history.panel.js"></script>
+  <script src="panels/owobot-history.panel.js"></script>
   <script src="panels/project-launcher.panel.js"></script>
   <script src="panels/workswarm/domain.js"></script>
   <script src="panels/workswarm/format.js"></script>
@@ -1237,6 +1398,7 @@
   <script src="core/notification-sound.js"></script>
   <script src="core/core-action-availability.js"></script>
   <script src="core/markdown.js"></script>
+  <script src="views/model-picker.view.js"></script>
   <script src="core/stream-render.js"></script>
   <script src="core/model-catalog.js"></script>
   <script src="core/model-picker.js"></script>

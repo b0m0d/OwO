@@ -10,11 +10,15 @@ const domain = require("../permissions/permissions.domain.js");
 
 test("panel titles remain unique and the workbench search matches its groups", () => {
   const ids = navigation.entries.map(item => item.id);
-  assert.equal(ids.length, 25);
-  assert.equal(new Set(ids).size, 25);
-  assert.deepEqual(navigation.search("权限").map(item => item.id), ["agent-tasks", "plugin-market", "permissions", "command"]);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(new Set(navigation.entries.map(item => item.title)).size, ids.length);
+  assert.deepEqual(navigation.search("权限").map(item => item.id), ["permissions"]);
+  assert.deepEqual(navigation.search("设置 · 高级").map(item => item.id), ["fleet", "command", "eval", "product-eval"]);
   assert.equal(navigation.search("project", ["notes"]).length, 0);
   assert.equal(navigation.find("missing"), null);
+  assert.equal(navigation.find("action-center").id, "task-center");
+  assert.equal(navigation.railFor("flow-studio"), "custom-workflows");
+  assert.deepEqual(navigation.parentOf("flow-studio"), { kind: "panel", id: "custom-workflows", label: "工作流" });
 });
 
 test("effective permissions initialize the draft without inventing defaults", () => {
@@ -54,7 +58,7 @@ test("tool names and old browser full/auto preferences cannot auto approve", () 
   assert.ok(start >= 0 && end > start);
   let rendered = 0;
   const approvals = new Map(), sends = [];
-  const sandbox = { state: { sessionId: "s", pendingApprovals: approvals }, writeTargetSid: "s",
+  const sandbox = { state: { sessionId: "s", pendingApprovals: approvals }, writeTargetSid: "s", approvalQueueRevision: 0,
     Date, getAccessMode: () => "full", SAFE_TOOL_PATTERN: /read|diff|view/,
     queueAutoAllowed: tool => sends.push(tool), respondApproval: id => sends.push(id),
     renderApprovals: () => rendered++ };
@@ -132,13 +136,13 @@ test("a default zero cost with missing prices is unknown, not free", () => {
   assert.equal(context.format({ cost_usd: 0, budget: { input_price_per_mtok: 1, output_price_per_mtok: 1 } }), "$0.0000");
 });
 
-test("mature-workflow slash commands map to real settings, inspector and evidence entries", async () => {
+test("mature-workflow slash commands map to settings and keep work review in the inspector", async () => {
   const app = read("app.js");
   const source = app.slice(app.indexOf("function openModelSettings()"), app.indexOf("function runSlashCommand("));
   const calls = [];
   const context = {
     state: { sessionId: "s-1" },
-    window: { OwoPanels: { evidence: { openSession: id => calls.push(["review", id]) } } },
+    currentSessionMode: () => "agent",
     document: { body: { classList: { contains: () => false } } },
     setSettingsPageVisible: value => calls.push(["settings", value]),
     setSettingsTab: value => calls.push(["tab", value]),
@@ -149,6 +153,7 @@ test("mature-workflow slash commands map to real settings, inspector and evidenc
     selectInspectorTab: (...args) => calls.push(["inspector-tab", ...args]),
     refreshDiff: async id => calls.push(["diff", id]),
     openPanelById: id => { calls.push(["panel", id]); return id === "evidence"; },
+    openEvidence: request => { calls.push(["evidence", JSON.parse(JSON.stringify(request))]); return true; },
   };
   runInNewContext(source + "\nthis.commands={openModelSettings,openSessionDiff,openSessionReview};", context);
   const commands = context.commands;
@@ -160,7 +165,7 @@ test("mature-workflow slash commands map to real settings, inspector and evidenc
   assert.deepEqual(calls, [
     ["settings", true], ["tab", "models"], ["capabilities"],
     ["inspector", true], ["inspector-tab", "changes", true], ["diff", "s-1"],
-    ["panel", "evidence"], ["review", "s-1"],
+    ["inspector", true], ["inspector-tab", "results", true],
   ]);
   const names = app.slice(app.indexOf("const SLASH_COMMANDS = ["), app.indexOf("let slashMatches"));
   for (const name of ["goal", "plan", "model", "diff", "review", "status", "compact"]) {

@@ -2,17 +2,17 @@
   "use strict";
 
   function createSessionStartGate() {
-    var pending = null;
-    function run(create) {
+    var pending = new Map();
+    function run(create, key) {
       if (typeof create !== "function") {
         return Promise.reject(new TypeError("create must be a function"));
       }
-      if (pending) return pending;
-      var task = Promise.resolve().then(create);
-      pending = task.finally(function () {
-        pending = null;
+      if (pending.has(key)) return pending.get(key);
+      var task = Promise.resolve().then(create).finally(function () {
+        pending.delete(key);
       });
-      return pending;
+      pending.set(key, task);
+      return task;
     }
     return Object.freeze({ run: run });
   }

@@ -623,6 +623,23 @@ test("provenanceLabel / describeWorkflow：社区导入溯源展示（时间按 
   assert.equal(E.describeWorkflow({ template: GOOD }).provenanceLabel, "", "无溯源时不显示");
 });
 
+test("工作流时间与其他页面共用本地时间格式（加载 core/local-time.js 时不再显示原始 UTC 字符串）", () => {
+  const scope = {};
+  new Function("window", readFileSync(join(here, "../core/local-time.js"), "utf8"))(scope);
+  new Function("window", source)(scope);
+  const local = scope.OwoWorkflowEditor._test;
+  const raw = "2026-10-18T19:39:29+00:00";
+  const expected = scope.OwoLocalTime.short(raw);
+  assert.equal(local.provenanceLabel({ imported_at: raw, sha256: "08063fccf1b2aaaa" }), "导入@" + expected + " · sha256 08063fcc");
+  const d = new Date(raw);
+  assert.match(expected, new RegExp(String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + "$"), "显示本地时区的时刻");
+  assert.equal(local.provenanceLabel({ imported_at: "?", sha256: "abcdef12" }), "导入@? · sha256 abcdef12", "无法解析的时间原样保留");
+  const stats = local.describeStatsRow({ template_id: "t", name: "T", last_run_at: "2026-10-18T21:42:00+00:00",
+    last_failure: { team_id: "team-1", at: "2026-10-18T21:40:00+00:00", event: "team.failed", detail: "x" } });
+  assert.equal(stats.lastRunAt, scope.OwoLocalTime.short("2026-10-18T21:42:00+00:00"), "统计行的上次运行时间");
+  assert.equal(stats.lastFailure.at, scope.OwoLocalTime.short("2026-10-18T21:40:00+00:00"), "失败定位的时间");
+});
+
 test("buildTeamCreateConfirm：warn 一次性确认；blocked 直接拒绝；无发现返回 null", () => {
   assert.equal(E.buildTeamCreateConfirm({ findings: [], template: { template_id: "a" } }), null);
   const warn = E.buildTeamCreateConfirm({

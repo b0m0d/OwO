@@ -9,6 +9,54 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
+/// Sentinel keys stored inside a recovered malformed `ToolCall.arguments` object when
+/// `OWO_AGENT_RECOVER_INVALID_TOOL_ARGS=1` is enabled. Using a valid JSON object keeps the
+/// wire protocol, OpenAPI schema, and `ToolCall` struct layout completely unchanged.
+pub(crate) const MALFORMED_TOOL_ARGS_ERROR_KEY: &str = "__owo_malformed_tool_args_error__";
+pub(crate) const MALFORMED_TOOL_ARGS_RAW_PREVIEW_KEY: &str =
+    "__owo_malformed_tool_args_raw_preview__";
+const MALFORMED_TOOL_ARGS_PREVIEW_CHARS: usize = 200;
+
+/// Opt-in switch: when `OWO_AGENT_RECOVER_INVALID_TOOL_ARGS=1`, invalid tool-call JSON
+/// arguments are turned into a recoverable tool-level error instead of aborting the turn.
+pub(crate) fn recover_invalid_tool_args_enabled() -> bool {
+    std::env::var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+pub(crate) fn malformed_tool_call(
+    id: String,
+    name: String,
+    parse_error: String,
+    raw_arguments: &str,
+) -> ToolCall {
+    let preview: String = raw_arguments
+        .chars()
+        .take(MALFORMED_TOOL_ARGS_PREVIEW_CHARS)
+        .collect();
+    ToolCall {
+        id,
+        name,
+        arguments: serde_json::json!({
+            MALFORMED_TOOL_ARGS_ERROR_KEY: parse_error,
+            MALFORMED_TOOL_ARGS_RAW_PREVIEW_KEY: preview,
+        }),
+    }
+}
+
+pub(crate) fn extract_malformed_tool_args_error(call: &ToolCall) -> Option<&str> {
+    call.arguments
+        .as_object()
+        .and_then(|map| map.get(MALFORMED_TOOL_ARGS_ERROR_KEY))
+        .and_then(Value::as_str)
+}
+
 /// 图片输入单元（多模态，取优合并自远端 engine）：URL（http/https）或 base64 data URL。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageImage {
@@ -183,6 +231,18 @@ impl TokenUsage {
     }
 }
 
+/// 网关 token 用量预算超限错误前缀（与 [`budget_violation`] 共用单一事实源）。
+pub const USAGE_TOKEN_BUDGET_EXCEEDED_PREFIX: &str = "模型用量预算已超限";
+
+/// 网关成本预算超限错误前缀（与 [`budget_violation`] 共用单一事实源）。
+pub const USAGE_COST_BUDGET_EXCEEDED_PREFIX: &str = "模型成本预算已超限";
+
+/// 判断错误文案是否源自网关用量/成本预算超限（兼容外层 `ResilientProvider` 包装前缀）。
+pub fn is_usage_budget_error(error: &str) -> bool {
+    error.contains(USAGE_TOKEN_BUDGET_EXCEEDED_PREFIX)
+        || error.contains(USAGE_COST_BUDGET_EXCEEDED_PREFIX)
+}
+
 /// 用量预算熔断：返回超限原因；未配置预算时返回 None。
 ///
 /// 累计 token 上限（`OWO_USAGE_TOKEN_BUDGET`）与累计成本上限（美元，
@@ -197,7 +257,7 @@ pub fn budget_violation(
     if let Some(cap) = total_tokens_cap {
         if usage.total_tokens >= cap {
             return Some(format!(
-                "模型用量预算已超限：累计 {} tokens ≥ 上限 {}",
+                "{USAGE_TOKEN_BUDGET_EXCEEDED_PREFIX}：累计 {} tokens ≥ 上限 {}",
                 usage.total_tokens, cap
             ));
         }
@@ -206,7 +266,7 @@ pub fn budget_violation(
         let cost = usage.cost_estimate_usd(input_price_per_mtok, output_price_per_mtok);
         if cost >= cap {
             return Some(format!(
-                "模型成本预算已超限：累计 ${cost:.6} ≥ 上限 ${cap:.6}"
+                "{USAGE_COST_BUDGET_EXCEEDED_PREFIX}：累计 ${cost:.6} ≥ 上限 ${cap:.6}"
             ));
         }
     }
@@ -236,6 +296,34 @@ pub fn parse_usage_value(usage: &Value) -> TokenUsage {
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total,
+    }
+}
+
+/// Extract provider-reported cached prompt tokens without altering the wire schema.
+/// Supports OpenAI (`prompt_tokens_details.cached_tokens`), DeepSeek (`prompt_cache_hit_tokens`),
+/// and Anthropic (`cache_read_input_tokens`).
+pub fn extract_cached_prompt_tokens(usage: &Value) -> Option<u64> {
+    if !usage.is_object() {
+        return None;
+    }
+    usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
+        .or_else(|| usage.get("cache_read_input_tokens").and_then(Value::as_u64))
+}
+
+/// Pure additive tracing log for cached prompt tokens (does not change wire/SSE schema).
+pub(crate) fn log_cached_prompt_tokens_if_present(usage: &Value, parsed: &TokenUsage) {
+    if let Some(cached_prompt_tokens) = extract_cached_prompt_tokens(usage) {
+        tracing::info!(
+            target: "owo_gateway",
+            cached_prompt_tokens,
+            prompt_tokens = parsed.prompt_tokens,
+            completion_tokens = parsed.completion_tokens,
+            total_tokens = parsed.total_tokens,
+            "model_usage_cache"
+        );
     }
 }
 

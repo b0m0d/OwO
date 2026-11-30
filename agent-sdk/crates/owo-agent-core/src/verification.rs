@@ -186,6 +186,20 @@ pub fn execute_registered_requirement(
     }
 }
 
+/// Opt-in switch: when `OWO_AGENT_VERIFICATION_RELAXED=1`, relax overly rigid
+/// verification_plan command acceptance, pre-write replacement, and receipt normalization
+/// while keeping security and bypass checks intact.
+pub(crate) fn verification_relaxed_enabled() -> bool {
+    std::env::var("OWO_AGENT_VERIFICATION_RELAXED")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
 /// 归一化行为验证命令的**输出包装**，不改变实际执行的测试命令。
 ///
 /// Worker 常把 `node --test x` 写成 `node --test x 2>&1 | tail -40` 以便阅读；
@@ -214,6 +228,190 @@ pub(crate) fn normalize_verification_command(command: &str) -> String {
     current.trim().to_string()
 }
 
+pub(crate) fn normalize_verification_command_for_workspace(
+    command: &str,
+    workspace: Option<&Path>,
+) -> String {
+    normalize_verification_command_with_options(command, workspace, verification_relaxed_enabled())
+}
+
+pub(crate) fn normalize_verification_command_with_options(
+    command: &str,
+    workspace: Option<&Path>,
+    relaxed: bool,
+) -> String {
+    if !relaxed {
+        return normalize_verification_command(command);
+    }
+    let stripped_cd = strip_leading_workspace_cd(command.trim(), workspace);
+    let mut current = normalize_verification_command(&stripped_cd);
+    // Re-strip trailing 2>&1 or safe output pipes if combined in either order.
+    let again = normalize_verification_command(&current);
+    if again != current {
+        current = again;
+    }
+    if current.is_empty() || !current.is_ascii() || current.chars().any(is_shell_metachar) {
+        return current;
+    }
+    let mut tokens: Vec<String> = current.split_whitespace().map(str::to_string).collect();
+    if tokens.is_empty() {
+        return current;
+    }
+    if tokens[0] == "python3" {
+        tokens[0] = "python".to_string();
+    }
+    let is_pytest = tokens[0] == "pytest"
+        || (tokens[0] == "python"
+            && tokens.get(1).map(String::as_str) == Some("-m")
+            && tokens.get(2).map(String::as_str) == Some("pytest"));
+    let is_python_unittest_or_script = tokens[0] == "python"
+        && ((tokens.get(1).map(String::as_str) == Some("-m")
+            && tokens.get(2).map(String::as_str) == Some("unittest"))
+            || tokens.get(1).is_some_and(|arg| arg.ends_with(".py")));
+    let is_cargo_test = tokens[0] == "cargo"
+        && matches!(tokens.get(1).map(String::as_str), Some("test" | "nextest"));
+    if is_pytest {
+        let prefix_len = if tokens[0] == "pytest" { 1 } else { 3 };
+        let mut normalized = tokens[..prefix_len].to_vec();
+        for token in &tokens[prefix_len..] {
+            if is_harmless_pytest_output_flag(token) {
+                continue;
+            }
+            normalized.push(token.clone());
+        }
+        tokens = normalized;
+    } else if is_python_unittest_or_script {
+        let prefix_len = if tokens.get(1).map(String::as_str) == Some("-m") {
+            3
+        } else {
+            2
+        };
+        let mut normalized = tokens[..prefix_len].to_vec();
+        for token in &tokens[prefix_len..] {
+            if matches!(token.as_str(), "-v" | "--verbose" | "-q" | "--quiet") {
+                continue;
+            }
+            normalized.push(token.clone());
+        }
+        tokens = normalized;
+    } else if is_cargo_test {
+        let mut normalized = Vec::with_capacity(tokens.len());
+        let mut after_double_dash = false;
+        for (idx, token) in tokens.iter().enumerate() {
+            if token == "--" {
+                after_double_dash = true;
+                normalized.push(token.clone());
+                continue;
+            }
+            if !after_double_dash
+                && idx >= 2
+                && matches!(token.as_str(), "-q" | "--quiet" | "-v" | "--verbose")
+            {
+                continue;
+            }
+            normalized.push(token.clone());
+        }
+        tokens = normalized;
+    }
+    tokens.join(" ")
+}
+
+fn is_shell_metachar(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        38 | 124 | 60 | 62 | 94 | 37 | 40 | 41 | 59 | 96 | 34 | 39 | 33 | 10 | 13
+    )
+}
+
+fn is_harmless_pytest_output_flag(token: &str) -> bool {
+    if matches!(
+        token,
+        "-q" | "--quiet"
+            | "-v"
+            | "-vv"
+            | "-vvv"
+            | "--verbose"
+            | "-s"
+            | "--no-header"
+            | "--disable-warnings"
+            | "--tb=short"
+            | "--tb=line"
+            | "--tb=no"
+            | "--tb=long"
+            | "--tb=auto"
+            | "--tb=native"
+            | "--color=yes"
+            | "--color=no"
+            | "--color=auto"
+            | "--capture=no"
+    ) {
+        return true;
+    }
+    if let Some(rest) = token.strip_prefix("-r") {
+        return !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_alphabetic());
+    }
+    false
+}
+
+fn normalize_path_for_cd_match(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .replace('\\', "/");
+    let stripped = trimmed
+        .strip_prefix("//?/")
+        .unwrap_or(&trimmed)
+        .trim_end_matches('/');
+    if stripped.is_empty() && trimmed.starts_with('/') {
+        "/".to_string()
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn strip_leading_workspace_cd(command: &str, workspace: Option<&Path>) -> String {
+    let Some(rest_after_cd) = command
+        .strip_prefix("cd ")
+        .or_else(|| command.strip_prefix("cd\t"))
+    else {
+        return command.to_string();
+    };
+    let Some((target, remainder)) = rest_after_cd.split_once("&&") else {
+        return command.to_string();
+    };
+    let target_norm = normalize_path_for_cd_match(target);
+    if target_norm.is_empty() {
+        return command.to_string();
+    }
+    let matches_workspace = if target_norm == "." {
+        true
+    } else if let Some(ws) = workspace {
+        let ws_norm = normalize_path_for_cd_match(&ws.to_string_lossy());
+        let ws_canon_norm = ws
+            .canonicalize()
+            .ok()
+            .map(|p| normalize_path_for_cd_match(&p.to_string_lossy()));
+        let eq = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        eq(&target_norm, &ws_norm)
+            || ws_canon_norm
+                .as_deref()
+                .is_some_and(|canon| eq(&target_norm, canon))
+    } else {
+        false
+    };
+    if matches_workspace {
+        remainder.trim().to_string()
+    } else {
+        command.to_string()
+    }
+}
+
 fn is_safe_output_filter(tail: &str) -> bool {
     let tail = tail.trim().to_ascii_lowercase();
     if matches!(tail.as_str(), "more" | "cat") {
@@ -235,21 +433,21 @@ fn is_safe_output_filter(tail: &str) -> bool {
 }
 
 pub fn is_registered_behavior_command(command: &str) -> bool {
+    is_registered_behavior_command_with_relaxed(command, verification_relaxed_enabled())
+}
+
+pub fn is_registered_behavior_command_with_relaxed(command: &str, relaxed: bool) -> bool {
     let command = command.trim();
     if command.is_empty()
         || command.len() > 512
         || !command.is_ascii()
-        || command.chars().any(|ch| {
-            matches!(
-                ch as u32,
-                38 | 124 | 60 | 62 | 94 | 37 | 40 | 41 | 59 | 96 | 34 | 39 | 33 | 10 | 13
-            )
-        })
+        || command.chars().any(is_shell_metachar)
     {
         return false;
     }
     let tokens: Vec<_> = command.split_whitespace().collect();
-    let bypass_flags = [
+    let is_gradle = tokens.first() == Some(&"gradle");
+    let bypass_flags: &[&str] = &[
         "--no-run",
         "--list",
         "--help",
@@ -265,13 +463,20 @@ pub fn is_registered_behavior_command(command: &str) -> bool {
         "--test-only",
         "--test-name-pattern",
         "--exclude-task",
-        "-x",
         "-dskiptests",
         "-dmaven.test.skip=true",
     ];
     if tokens.iter().any(|token| {
         let normalized = token.to_ascii_lowercase();
-        bypass_flags.contains(&normalized.as_str())
+        let blocked_dash_x = normalized == "-x" && (!relaxed || is_gradle);
+        let relaxed_extra_bypass = relaxed
+            && matches!(
+                normalized.as_str(),
+                "--setup-only" | "--setup-plan" | "--fixtures" | "--markers" | "--version"
+            );
+        blocked_dash_x
+            || relaxed_extra_bypass
+            || bypass_flags.contains(&normalized.as_str())
             || normalized.starts_with("--test-name-pattern=")
             || normalized.starts_with("--test-only=")
             || normalized.starts_with("--no-run=")
@@ -287,27 +492,51 @@ pub fn is_registered_behavior_command(command: &str) -> bool {
     }) {
         return false;
     }
-    if tokens.first() == Some(&"python") {
-        // `python -m unittest ...` and an explicit `python test_*.py` are the
-        // standard unittest entry points. Keep the evidence registry narrow:
-        // arbitrary scripts, flags and shell chaining are still rejected.
+    if tokens.first() == Some(&"python") || (relaxed && tokens.first() == Some(&"python3")) {
         if tokens.get(1) == Some(&"-m") {
-            return matches!(tokens.get(2), Some(&"unittest") | Some(&"pytest"))
-                && tokens[3..].iter().all(|token| !token.starts_with('-'));
+            let module = tokens.get(2).copied();
+            if !matches!(module, Some("unittest") | Some("pytest")) {
+                return false;
+            }
+            if !relaxed {
+                return tokens[3..].iter().all(|token| !token.starts_with('-'));
+            }
+            return tokens[3..].iter().all(|token| {
+                !token.contains("..")
+                    && (!token.starts_with('-')
+                        || is_safe_python_test_flag(module.unwrap_or_default(), token))
+            });
         }
-        if tokens.len() == 2 && !tokens[1].starts_with('-') && tokens[1].ends_with(".py") {
-            return std::path::Path::new(tokens[1])
-                .file_name()
-                .map(|name| name.to_string_lossy().starts_with("test_"))
-                .unwrap_or(false);
+        if !relaxed {
+            if tokens.len() == 2 && !tokens[1].starts_with('-') && tokens[1].ends_with(".py") {
+                return std::path::Path::new(tokens[1])
+                    .file_name()
+                    .map(|name| name.to_string_lossy().starts_with("test_"))
+                    .unwrap_or(false);
+            }
+            return false;
+        }
+        if let Some(script) = tokens.get(1) {
+            if !script.starts_with('-') && !script.contains("..") && script.ends_with(".py") {
+                let file_name = std::path::Path::new(script)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let is_manage_test = file_name == "manage.py" && tokens.get(2) == Some(&"test");
+                let is_test_runner_script = file_name.starts_with("test_")
+                    || file_name.ends_with("_test.py")
+                    || matches!(file_name.as_str(), "runtests.py" | "run_tests.py");
+                if is_manage_test || is_test_runner_script {
+                    let arg_start = if is_manage_test { 3 } else { 2 };
+                    return tokens[arg_start..]
+                        .iter()
+                        .all(|token| !token.contains(".."));
+                }
+            }
         }
         return false;
     }
     if tokens.first() == Some(&"node") {
-        // `node --test` with no paths is the documented auto-discovery form and
-        // works on Windows; `node --test tests/dir` is not accepted by Node 22
-        // (it treats the directory as an entry module), so callers should use
-        // this form or an explicit test file.
         if tokens.as_slice() == ["node", "--test"] {
             return true;
         }
@@ -323,13 +552,10 @@ pub fn is_registered_behavior_command(command: &str) -> bool {
                 {
                     return true;
                 }
-                // Node 22 treats a directory argument as an entry module and
-                // fails before running tests. Require an explicit file or the
-                // no-path auto-discovery form (`node --test`, handled above).
                 false
             });
     }
-    matches!(
+    if matches!(
         tokens.as_slice(),
         ["cargo", "test", ..]
             | ["npm", "test"]
@@ -344,7 +570,92 @@ pub fn is_registered_behavior_command(command: &str) -> bool {
             | ["mvn", "test", ..]
             | ["gradle", "test", ..]
             | ["ctest", ..]
-    )
+    ) {
+        return true;
+    }
+    if relaxed {
+        return matches!(
+            tokens.as_slice(),
+            ["cargo", "nextest", "run", ..]
+                | ["uv", "run", "pytest", ..]
+                | ["poetry", "run", "pytest", ..]
+                | ["pipenv", "run", "pytest", ..]
+                | ["npx", "vitest", "run", ..]
+                | ["npx", "jest", ..]
+                | ["vitest", "run", ..]
+                | ["jest", ..]
+                | ["tox", ..]
+                | ["nox", ..]
+                | ["rspec", ..]
+                | ["phpunit", ..]
+                | ["mix", "test", ..]
+                | ["swift", "test", ..]
+                | ["zig", "build", "test", ..]
+        );
+    }
+    false
+}
+
+fn is_safe_python_test_flag(module: &str, token: &str) -> bool {
+    if module == "pytest" {
+        if is_harmless_pytest_output_flag(token)
+            || matches!(
+                token,
+                "-x" | "--exitfirst"
+                    | "-k"
+                    | "-m"
+                    | "-W"
+                    | "-o"
+                    | "-p"
+                    | "--ff"
+                    | "--failed-first"
+                    | "--lf"
+                    | "--last-failed"
+                    | "--strict-markers"
+                    | "--strict-config"
+                    | "--durations=0"
+                    | "--showlocals"
+                    | "-l"
+            )
+        {
+            return true;
+        }
+        return token.starts_with("--maxfail=")
+            || token.starts_with("--tb=")
+            || token.starts_with("--capture=")
+            || token.starts_with("--color=")
+            || token.starts_with("--durations=")
+            || token.starts_with("--junitxml=")
+            || token.starts_with("-k=")
+            || token.starts_with("-m=")
+            || token.starts_with("-W=")
+            || token.starts_with("-o=");
+    }
+    if module == "unittest" {
+        return matches!(
+            token,
+            "-v" | "--verbose"
+                | "-q"
+                | "--quiet"
+                | "-f"
+                | "--failfast"
+                | "-b"
+                | "--buffer"
+                | "-c"
+                | "--catch"
+                | "-s"
+                | "--start-directory"
+                | "-t"
+                | "--top-level-directory"
+                | "-p"
+                | "--pattern"
+                | "-k"
+                | "--locals"
+        ) || token.starts_with("--start-directory=")
+            || token.starts_with("--top-level-directory=")
+            || token.starts_with("--pattern=");
+    }
+    false
 }
 
 fn exact_string_argument<'a>(arguments: &'a Value, key: &str) -> Option<&'a str> {
@@ -648,5 +959,75 @@ mod node_behavior_regressions {
         ] {
             assert!(!is_registered_behavior_command(command), "{command}");
         }
+    }
+
+    #[test]
+    fn verification_relaxed_default_keeps_strict_and_opt_in_accepts_python3_flags_and_runners() {
+        for command in [
+            "python3 -m pytest tests/test_api.py -q -x -s",
+            "python3 -m unittest discover -s tests -t . -v",
+            "python tests/runtests.py filtered_relation",
+            "python3 manage.py test myapp -v 2",
+            "python test_calc.py -v",
+            "pytest -q -x --tb=short tests/test_local.py",
+            "uv run pytest -q tests/test_api.py",
+            "cargo nextest run -p owo-agent-core",
+        ] {
+            assert!(
+                !super::is_registered_behavior_command_with_relaxed(command, false),
+                "default mode must keep rejecting {command}"
+            );
+            assert!(
+                super::is_registered_behavior_command_with_relaxed(command, true),
+                "relaxed mode should accept {command}"
+            );
+        }
+        // Security checks remain intact under relaxed mode.
+        for blocked in [
+            "echo passed",
+            "python3 script.py",
+            "python3 -c print(1)",
+            "python3 -m pytest --collect-only",
+            "pytest --collect-only",
+            "pytest --help",
+            "cargo test --no-run",
+            "gradle test -x test",
+            "python3 -m pytest tests && echo passed",
+            "python3 ../test_escape.py",
+        ] {
+            assert!(
+                !super::is_registered_behavior_command_with_relaxed(blocked, true),
+                "relaxed mode must still block {blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn verification_relaxed_normalizes_workspace_cd_and_harmless_output_flags() {
+        let ws = std::path::Path::new("/workspace");
+        let cmd =
+            "cd /workspace && python3 -m pytest tests/test_local.py -q --tb=short 2>&1 | tail -4";
+        // Default keeps cd /workspace && and -q intact.
+        assert_eq!(
+            super::normalize_verification_command_with_options(cmd, Some(ws), false),
+            "cd /workspace && python3 -m pytest tests/test_local.py -q --tb=short"
+        );
+        // Relaxed strips matching workspace cd, output pipe, 2>&1, harmless flags, and python3->python.
+        assert_eq!(
+            super::normalize_verification_command_with_options(cmd, Some(ws), true),
+            "python -m pytest tests/test_local.py"
+        );
+        // Non-matching directory cd must NOT be stripped.
+        let wrong_dir = "cd /tmp && python3 -m pytest tests/test_local.py -q";
+        let normalized_wrong =
+            super::normalize_verification_command_with_options(wrong_dir, Some(ws), true);
+        assert!(
+            normalized_wrong.starts_with("cd /tmp &&"),
+            "non-workspace cd must not be stripped: {normalized_wrong}"
+        );
+        assert!(!super::is_registered_behavior_command_with_relaxed(
+            &normalized_wrong,
+            true
+        ));
     }
 }

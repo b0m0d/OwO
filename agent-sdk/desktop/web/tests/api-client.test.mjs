@@ -777,12 +777,12 @@ test("发送时无会话会自动新建，而不是提示后放弃", () => {
   // 用户按回车的意图是"把这句话说出去"，不该要求他先点一次「新建对话」。
   assert.doesNotMatch(
     domain,
-    /async function sendPrompt\(\)\s*\{\s*if \(!state\.sessionId\)\s*\{\s*addMessage\("system",\s*"请先新建或选择一个会话"\)/,
+    /async function sendPrompt\([^)]*\)\s*\{\s*if \(!state\.sessionId\)\s*\{\s*addMessage\("system",\s*"请先新建或选择一个会话"\)/,
     "sendPrompt 不应在无会话时只提示而不新建"
   );
-  const sendBody = /async function sendPrompt\(\)\s*\{([\s\S]*?)\n\}/.exec(domain);
+  const sendBody = /async function sendPrompt\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(domain);
   assert.ok(sendBody, "app-domain.js 必须提供唯一 sendPrompt 实现");
-  assert.match(sendBody[1], /if \(!state\.sessionId\)\s*\{[\s\S]{0,1000}await promptSessionStart\.run\(\(\) => newSession\(\)\)/);
+  assert.match(sendBody[1], /if \(!state\.sessionId\)\s*\{[\s\S]{0,1000}await promptSessionStart\.run\(\(\) => newSession\(\), sourceSelection\)/);
 });
 
 test("侧栏项目分组可折叠且折叠态持久化", () => {

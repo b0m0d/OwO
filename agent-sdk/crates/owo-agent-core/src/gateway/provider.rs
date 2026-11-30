@@ -24,6 +24,14 @@ pub(super) fn parse_tool_calls(
     message: &Value,
     tools: &[ToolSpec],
 ) -> Result<Option<Vec<ToolCall>>, String> {
+    parse_tool_calls_with_recovery(message, tools, recover_invalid_tool_args_enabled())
+}
+
+pub(super) fn parse_tool_calls_with_recovery(
+    message: &Value,
+    tools: &[ToolSpec],
+    recover_invalid_json: bool,
+) -> Result<Option<Vec<ToolCall>>, String> {
     let Some(raw_calls) = message.get("tool_calls") else {
         return Ok(None);
     };
@@ -51,20 +59,41 @@ pub(super) fn parse_tool_calls(
             let raw_arguments = call
                 .pointer("/function/arguments")
                 .ok_or_else(|| format!("模型返回的工具 {name} 缺少 arguments"))?;
-            let arguments = match raw_arguments {
-                Value::String(raw) => serde_json::from_str::<Value>(raw)
-                    .map_err(|error| format!("模型返回的工具 {name} 参数不是有效 JSON：{error}"))?,
-                Value::Object(_) => raw_arguments.clone(),
-                _ => return Err(format!("模型返回的工具 {name} arguments 必须是 JSON 对象")),
-            };
-            if !arguments.is_object() {
-                return Err(format!("模型返回的工具 {name} arguments 必须是 JSON 对象"));
+            match raw_arguments {
+                Value::String(raw) => match serde_json::from_str::<Value>(raw) {
+                    Ok(arguments) if arguments.is_object() => Ok(ToolCall {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        arguments,
+                    }),
+                    Ok(_) if recover_invalid_json => Ok(malformed_tool_call(
+                        id.to_string(),
+                        name.to_string(),
+                        format!("模型返回的工具 {name} arguments 必须是 JSON 对象"),
+                        raw,
+                    )),
+                    Ok(_) => Err(format!("模型返回的工具 {name} arguments 必须是 JSON 对象")),
+                    Err(error) if recover_invalid_json => Ok(malformed_tool_call(
+                        id.to_string(),
+                        name.to_string(),
+                        format!("模型返回的工具 {name} 参数不是有效 JSON：{error}"),
+                        raw,
+                    )),
+                    Err(error) => Err(format!("模型返回的工具 {name} 参数不是有效 JSON：{error}")),
+                },
+                Value::Object(_) => Ok(ToolCall {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    arguments: raw_arguments.clone(),
+                }),
+                _ if recover_invalid_json => Ok(malformed_tool_call(
+                    id.to_string(),
+                    name.to_string(),
+                    format!("模型返回的工具 {name} arguments 必须是 JSON 对象"),
+                    &raw_arguments.to_string(),
+                )),
+                _ => Err(format!("模型返回的工具 {name} arguments 必须是 JSON 对象")),
             }
-            Ok(ToolCall {
-                id: id.to_string(),
-                name: name.to_string(),
-                arguments,
-            })
         })
         .collect::<Result<Vec<_>, String>>()?;
     validate_tool_calls(parsed, tools).map(Some)
@@ -1169,6 +1198,225 @@ mod stream_wait_contract_tests {
         assert!(matches!(result.output, ModelOutput::Text(ref text) if text == "ok"));
         assert!(!chunks.is_empty());
     }
+
+    #[tokio::test]
+    async fn invalid_tool_args_default_fails_and_trips_circuit_breaker() {
+        let mut accumulators = std::collections::HashMap::new();
+        accumulate_tool_fragments(
+            &mut accumulators,
+            &[json!({
+                "index": 0,
+                "id": "call_bad",
+                "function": {
+                    "name": "verification_plan",
+                    "arguments": "{\"plan\": {\"plan_id\": \"p1\" \"broken\": 1}}"
+                }
+            })],
+        );
+        let err = build_tool_calls_with_recovery(&mut accumulators, false).unwrap_err();
+        assert!(err.contains("不是有效 JSON"), "{err}");
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\": \\\"a.py\\\" broken}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let primary = std::sync::Arc::new(
+            OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+                base_url: format!("http://{address}"),
+                api_key: String::new(),
+                model: "fixture-model".into(),
+                cloud_enabled: false,
+            })
+            .unwrap(),
+        );
+        let resilient = super::super::ResilientProvider::new(
+            primary,
+            Vec::new(),
+            super::super::CircuitBreaker::new(1, Duration::from_secs(60)),
+            super::super::RetryPolicy {
+                max_retries: 0,
+                ..Default::default()
+            },
+        );
+        let tools = vec![ToolSpec {
+            name: "read_file".into(),
+            description: "read".into(),
+            input_schema: json!({"type": "object"}),
+            effect: None,
+        }];
+        let prev = std::env::var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS").ok();
+        std::env::remove_var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS");
+        let result = resilient
+            .complete_stream_with_reasoning_and_model_observed(
+                None,
+                &[ChatMessage::user("fixture".into())],
+                &tools,
+                &mut |_| {},
+            )
+            .await;
+        if let Some(val) = prev {
+            std::env::set_var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS", val);
+        }
+        server.abort();
+        let err = result.unwrap_err();
+        assert!(err.contains("不是有效 JSON"), "{err}");
+        assert_eq!(resilient.breaker().consecutive_failures(), 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_tool_args_opt_in_recovers_without_tripping_circuit_breaker() {
+        let mut accumulators = std::collections::HashMap::new();
+        accumulate_tool_fragments(
+            &mut accumulators,
+            &[json!({
+                "index": 0,
+                "id": "call_bad",
+                "function": {
+                    "name": "verification_plan",
+                    "arguments": "{\"plan\": {\"plan_id\": \"p1\" \"broken\": 1}}"
+                }
+            })],
+        );
+        let recovered = build_tool_calls_with_recovery(&mut accumulators, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].name, "verification_plan");
+        assert!(extract_malformed_tool_args_error(&recovered[0])
+            .is_some_and(|err| err.contains("不是有效 JSON")));
+
+        let non_stream = parse_tool_calls_with_recovery(
+            &json!({
+                "tool_calls": [{
+                    "id": "call_ns",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": "{\"path\": broken}"
+                    }
+                }]
+            }),
+            &[ToolSpec {
+                name: "read_file".into(),
+                description: "read".into(),
+                input_schema: json!({"type": "object"}),
+                effect: None,
+            }],
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(extract_malformed_tool_args_error(&non_stream[0]).is_some());
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\": \\\"a.py\\\" broken}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let primary = std::sync::Arc::new(
+            OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+                base_url: format!("http://{address}"),
+                api_key: String::new(),
+                model: "fixture-model".into(),
+                cloud_enabled: false,
+            })
+            .unwrap(),
+        );
+        let resilient = super::super::ResilientProvider::new(
+            primary,
+            Vec::new(),
+            super::super::CircuitBreaker::new(1, Duration::from_secs(60)),
+            super::super::RetryPolicy {
+                max_retries: 0,
+                ..Default::default()
+            },
+        );
+        let tools = vec![ToolSpec {
+            name: "read_file".into(),
+            description: "read".into(),
+            input_schema: json!({"type": "object"}),
+            effect: None,
+        }];
+        let prev = std::env::var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS").ok();
+        std::env::set_var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS", "1");
+        let result = resilient
+            .complete_stream_with_reasoning_and_model_observed(
+                None,
+                &[ChatMessage::user("fixture".into())],
+                &tools,
+                &mut |_| {},
+            )
+            .await;
+        match prev {
+            Some(val) => std::env::set_var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS", val),
+            None => std::env::remove_var("OWO_AGENT_RECOVER_INVALID_TOOL_ARGS"),
+        }
+        server.abort();
+        let observed = result.expect("opt-in recovery should succeed at gateway layer");
+        assert_eq!(
+            resilient.breaker().consecutive_failures(),
+            0,
+            "recovered malformed tool args must not trip provider circuit breaker"
+        );
+        match observed.output {
+            ModelOutput::ToolCalls(calls) => {
+                assert_eq!(calls.len(), 1);
+                assert!(extract_malformed_tool_args_error(&calls[0]).is_some());
+            }
+            other => panic!("expected ToolCalls, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extract_cached_prompt_tokens_supports_openai_deepseek_and_anthropic_shapes() {
+        assert_eq!(
+            extract_cached_prompt_tokens(&json!({
+                "prompt_tokens": 1000,
+                "prompt_tokens_details": { "cached_tokens": 768 }
+            })),
+            Some(768)
+        );
+        assert_eq!(
+            extract_cached_prompt_tokens(&json!({
+                "prompt_tokens": 1000,
+                "prompt_cache_hit_tokens": 512
+            })),
+            Some(512)
+        );
+        assert_eq!(
+            extract_cached_prompt_tokens(&json!({
+                "prompt_tokens": 1000,
+                "cache_read_input_tokens": 256
+            })),
+            Some(256)
+        );
+        assert_eq!(
+            extract_cached_prompt_tokens(&json!({ "prompt_tokens": 1000 })),
+            None
+        );
+    }
 }
 
 impl OpenAiCompatibleProvider {
@@ -1260,7 +1508,11 @@ impl OpenAiCompatibleProvider {
                     .is_some();
                 has_prompt && has_completion
             })
-            .map(parse_usage_value);
+            .map(|value| {
+                let parsed = parse_usage_value(value);
+                log_cached_prompt_tokens_if_present(value, &parsed);
+                parsed
+            });
         let response_model = payload
             .get("model")
             .and_then(Value::as_str)

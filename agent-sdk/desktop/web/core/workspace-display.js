@@ -12,5 +12,8 @@
       .replace(/^([A-Za-z]):[\\/]+Users[\\/][^\\/]+/i, "$1:\\…\\用户")
       .replace(/([\\/]Users[\\/])[^\\/]+/i, "$1…\\用户");
   }
-  global.OwoWorkspaceDisplay = { alias, masked };
+  function pathLabel(root) {
+    return String(root || "").replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\(?=[a-z]:[\\/])/i, "");
+  }
+  global.OwoWorkspaceDisplay = { alias, masked, pathLabel };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -11,7 +11,8 @@ function owoSessionDisplayTitle(session) {
   if (!title) return "新对话";
   if (id && title.length >= 8 && (title === id || id.startsWith(title))) return "新对话";
   if (/^会话[\s_-]*[0-9a-f]{6,}$/i.test(title)) return "新对话";
-  return title;
+  const deferred = deferredTitleFor(id);
+  return deferred && title === deferred ? "新对话" : title;
 }
 // 服务端对空会话只给「会话 xxxx」占位标题。这类会话不再进入列表：
 // 新建对话改为懒创建（首次发送才 POST /session），历史遗留的空会话也一并隐藏，
@@ -22,6 +23,11 @@ function owoSessionHasAutoTitle(session) {
   if (!title) return true;
   if (id && title.length >= 8 && (title === id || id.startsWith(title))) return true;
   return /^会话[\s_-]*[0-9a-f]{6,}$/i.test(title);
+}
+// 页面上所有时间都按本地时区显示（core/local-time.js），不再截取宿主的原始 UTC 字符串。
+function localTimeText(value, style) {
+  const clock = typeof window !== "undefined" ? window.OwoLocalTime : null;
+  return clock ? clock.format(value, style || "short") : "";
 }
 // 置顶顺序与项目置顶保存在本机：顺序只在用户主动置顶/取消置顶时变化，
 // 不跟随会话 updated_at，避免最近使用把置顶项重新排序。
@@ -123,6 +129,9 @@ function openProjectActionsMenu(trigger, group, label, pinned) {
     '<button type="button" class="composer-menu-item" data-project-menu="pin">' + (pinned ? "取消置顶" : "置顶") + "</button>" +
     '<button type="button" class="composer-menu-item" data-project-menu="new">新建对话</button>' +
     '<div class="composer-menu-divider" role="separator"></div>' +
+    '<button type="button" class="composer-menu-item" data-project-menu="goal">项目目标</button>' +
+    '<button type="button" class="composer-menu-item" data-project-menu="notes">项目笔记</button>' +
+    '<div class="composer-menu-divider" role="separator"></div>' +
     '<button type="button" class="composer-menu-item" data-project-menu="rename">重命名项目</button>' +
     '<button type="button" class="composer-menu-item" data-project-menu="reveal">在资源管理器中打开</button>' +
     '<div class="composer-menu-divider" role="separator"></div>' +
@@ -140,8 +149,15 @@ function openProjectActionsMenu(trigger, group, label, pinned) {
           return;
         }
         if (act === "new") {
-          try { await newSession(group.workspace); }
+          try {
+            showHomeView({ mode: "agent" });
+            await newSession(group.workspace);
+          }
           catch (error) { showToast(friendlyError(error), "error"); }
+          return;
+        }
+        if (act === "goal" || act === "notes") {
+          openProjectPage(act, group.workspace, label);
           return;
         }
         if (act === "rename") {
@@ -220,10 +236,21 @@ function owoBindPinnedDrag(listEl) {
 
 // 首轮发送后给会话一个 8–14 字的可读标题（服务端默认会截到 40 字，侧栏放不下）。
 // 只在会话仍是自动标题时改写一次；用户手动改过名的会话不再覆盖。
+// 核心会用首条消息生成展示标题，仅记住由本客户端观察到的临时标题。
+function deferredTitleFor(id) {
+  try { return localStorage.getItem("owo.deferredTitle." + id); } catch (_) { return null; }
+}
+function setDeferredTitle(id, firstLine) {
+  try {
+    if (firstLine) localStorage.setItem("owo.deferredTitle." + id, firstLine);
+    else localStorage.removeItem("owo.deferredTitle." + id);
+  } catch (_) {}
+}
 const autoTitledSessions = new Set();
 function deriveConversationTitle(text) {
   const line = String(text || "").replace(/\s+/g, " ").trim();
-  if (!line) return "";
+  const words = line.replace(/[\s!！?？。.]+$/u, "");
+  if (Array.from(words).length < 4 || /^(hi|hello|hey|test|你好|您好|在吗|测试)$/i.test(words)) return "";
   const clauses = line.split(/[。！？!?；;，,\n]/).map((part) => part.trim()).filter(Boolean);
   let title = clauses[0] || line;
   // 第一段太短时并上第二段，避免出现「分析」这种两字标题。
@@ -242,18 +269,24 @@ function deriveConversationTitle(text) {
 }
 async function autoTitleSession(sessionId, prompt) {
   if (!sessionId || !prompt || autoTitledSessions.has(sessionId)) return;
-  autoTitledSessions.add(sessionId);
   const known = (state.sessionIndex || []).find((item) => item.id === sessionId);
-  if (known && !owoSessionHasAutoTitle(known)) return;
+  const deferred = deferredTitleFor(sessionId);
+  if (known && !owoSessionHasAutoTitle(known) && known.title !== deferred) return;
   const title = deriveConversationTitle(prompt);
-  if (!title) return;
+  if (!title) {
+    if (!deferred) setDeferredTitle(sessionId, Array.from(prompt.trim()).slice(0, 40).join(""));
+    return;
+  }
+  autoTitledSessions.add(sessionId);
   try {
     await api(`/session/${encodeURIComponent(sessionId)}/rename`, {
       method: "POST",
       body: JSON.stringify({ title }),
     });
+    setDeferredTitle(sessionId, "");
     await refreshSessions(state.sessionId);
   } catch (_) {
+    autoTitledSessions.delete(sessionId);
     // 标题只是可读性增强；失败不影响回合，也不打扰用户。
   }
 }
@@ -525,7 +558,7 @@ async function refreshAudit() {
       const li = document.createElement("li");
       const ok = entry.approved === undefined ? "" : entry.approved ? "✅" : "⛔";
       const tool = entry.tool ? ` [${esc(entry.tool)}]` : "";
-      li.innerHTML = `<span class="sub">${esc((entry.ts || "").slice(0, 19).replace("T", " "))} ${esc(entry.event)} ${ok}${tool}</span><span class="sub">${esc(entry.detail || "")}</span>`;
+      li.innerHTML = `<span class="sub">${esc(localTimeText(entry.ts, "full"))} ${esc(entry.event)} ${ok}${tool}</span><span class="sub">${esc(entry.detail || "")}</span>`;
       list.appendChild(li);
     }
     if (!entries.length) list.innerHTML = '<li class="sub">暂无审计记录</li>';
@@ -577,25 +610,6 @@ function sessionListFailureMessage(error) {
 
 /// 相对时间（会话列表用）：比 11-18 21:0 这类原始截串好扫视，完整时间仍在 title 提示里。
 /// 解析失败或未来时间回落短日期；天数过大回落「N 天前」不再累计。
-function formatRelativeTime(raw) {
-  const text = String(raw || "").trim();
-  if (!text) return "";
-  const time = Date.parse(text);
-  if (!Number.isFinite(time)) {
-    return text.slice(5, 16).replace("T", " ");
-  }
-  const diffMs = Date.now() - time;
-  if (diffMs < 0) return text.slice(5, 16).replace("T", " ");
-  const minutes = Math.floor(diffMs / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days} 天前`;
-  return text.slice(5, 16).replace("T", " ");
-}
-
 function renderSessionListFailure(error, selectId) {
   const list = $("sessionList");
   if (!list) return;
@@ -637,14 +651,105 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
   state.sessionIndex = sessions;
   state.sessionsKnown = true;
   state.owobotWorkerIds = owoWorkerSessionIds(owobotLinks);
-  if (typeof renderHomeRecent === "function") renderHomeRecent();
+  state.owobotLinks = owobotLinks;
   // 用户在请求期间切换了会话时，按实时状态标记选中项；列表刷新不拥有选中状态。
   const selectedSessionId = selectionVersion === state.selectionVersion
     ? (selectId || state.sessionId)
     : state.sessionId;
+  renderSessionList(selectedSessionId);
+  if (typeof syncTaskDetails === "function") syncTaskDetails();
+}
+
+async function runSessionAction(action, session) {
+  const id = session.id;
+  const path = "/session/" + encodeURIComponent(id);
+  const update = (command, body) => api(path + "/" + command, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+  try {
+    switch (action) {
+      case "rename": {
+        const title = await askText({
+          title: "重命名会话",
+          label: "输入新的会话标题",
+          value: owoSessionHasAutoTitle(session) ? "" : session.title,
+          placeholder: "例如：重构登录模块",
+        });
+        if (!title) return;
+        await update("rename", { title });
+        setDeferredTitle(id, "");
+        break;
+      }
+      case "pin": {
+        const pinned = !session.pinned;
+        await update("pin", { pinned });
+        owoRememberPinnedSession(id, pinned);
+        break;
+      }
+      case "archive":
+        await update("archive", { archived: !session.archived });
+        break;
+      case "fork": {
+        const raw = await askText({
+          title: "分叉子会话",
+          label: "从第几条消息处分叉？留空表示最后一条。",
+          placeholder: "0",
+          confirmText: "分叉",
+          required: false,
+        });
+        if (raw === null) return;
+        const index = parseInt(raw, 10);
+        await update("fork", { message_index: Number.isFinite(index) ? index : 999999 });
+        showToast("已分叉子会话，可在列表中打开", "ok");
+        break;
+      }
+      case "delete": {
+        const confirmed = await askConfirm({
+          title: "删除会话",
+          message: `删除「${owoSessionDisplayTitle(session)}」后无法恢复。`,
+          confirmText: "删除",
+          kind: "danger",
+        });
+        if (!confirmed) return;
+        await api(path, { method: "DELETE" });
+        state.queuedFollowups.delete(id);
+        const mode = window.OwoSessionMode.normalize(session.mode);
+        if (id === state.sessionId) showHomeView({ mode });
+        if (rememberedModeSession(mode) === id) rememberModeSession(mode, null);
+        releaseAttachmentPreviews(state.composerDrafts.get(id)?.attachments);
+        state.composerDrafts.delete(id);
+        state.sessionMeta.delete(id);
+        state.sessionScroll.delete(id);
+        $("messages").querySelector(`.session-view[data-sid="${id}"]`)?.remove();
+        showToast("会话已删除", "ok");
+        break;
+      }
+      case "rewind":
+        await sessionUndo(id);
+        return;
+      case "redo":
+        await sessionRedo(id);
+        return;
+      default:
+        return;
+    }
+    await refreshSessions(state.sessionId);
+  } catch (error) {
+    showToast(`操作失败：${friendlyError(error, { resource: true })}`, "error");
+  }
+}
+
+function renderSessionList(selectedSessionId) {
+  const mode = currentSessionMode();
+  const chat = mode === "chat";
+  renderHomeRecent();
+  const sessions = state.sessionIndex || [];
   const showArchived = $("showArchived").checked;
   const visible = sessions.filter((session) =>
-    (showArchived || !session.archived)
+    window.OwoSessionMode.normalize(session.mode) === mode
+    && (showArchived || !session.archived)
     && (!owoSessionHasAutoTitle(session) || session.id === selectedSessionId)
     && !state.owobotWorkerIds.has(session.id)
   );
@@ -686,10 +791,21 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
       trigger.focus();
     });
   }
+  // Background refreshes and opening a conversation both replace these rows.
+  if (list.dataset.mode && list.dataset.mode !== mode) {
+    state.sidebarScroll.set(list.dataset.mode, list.scrollTop);
+  }
+  const scrollTop = list.dataset.mode === mode ? list.scrollTop : state.sidebarScroll.get(mode) || 0;
+  list.dataset.mode = mode;
+  const focusedTitle = document.activeElement?.matches("[data-session-select]") &&
+    list.contains(document.activeElement) ? document.activeElement : null;
+  const focusedSession = focusedTitle?.closest("li[data-session-id]");
+  const focusedInPinned = Boolean(focusedSession?.closest(".codex-pinned-area"));
   list.innerHTML = "";
   // 没有真实标题的会话不把内部 ID 当名称显示：空标题、ID 本身，或服务端自动生成的「会话 xxxx」。
   // 只影响展示，session.id 与数据层不变。
   const sessionDisplayTitle = owoSessionDisplayTitle;
+  const awaitingApproval = new Set(Array.from(state.pendingApprovals.values(), item => item.sessionId));
   const renderSession = (session, depth, groupWorkspace, container = list, pinnedChat = false, titleOverride = "") => {
     const li = document.createElement("li");
     li.dataset.groupWorkspace = groupWorkspace || "";
@@ -707,19 +823,18 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
     if (session.id === selectedSessionId) li.classList.add("active");
     const badges = [];
     if (session.archived) badges.push("🗄");
-    // 对话会话在侧栏要可分辨：它不读写本地文件，和 Work 会话不是一回事。
-    const isChat = String(session.mode || "").toLowerCase() === "chat";
-    if (isChat) badges.push('<span class="mode-badge" title="对话模式：不读写本地文件">对话</span>');
-    // Codex 风格：列表只显示标题 + 短时间，模型与完整时间收入 title 提示
+    // Codex 风格：列表只显示标题 + 短时间，模型与完整时间收入 title 提示（本地时区）
     const raw = session.updated_at || session.created_at || "";
-    const updated = raw ? raw.slice(5, 16).replace("T", " ") : "";
-    li.title = `${session.model || "默认模型"} · ${raw.slice(0, 19).replace("T", " ")}` +
-      (isChat ? " · 对话模式" : "");
+    const updated = localTimeText(raw);
+    li.title = `${session.model || "默认模型"} · ${localTimeText(raw, "full")}`;
     const displayTitle = titleOverride || sessionDisplayTitle(session);
+    li.classList.toggle("untitled-session", !titleOverride && displayTitle === "新对话");
     li.innerHTML = `
       <div class="owo-session-row" style="margin-left:${depth * 28}px">
         <button type="button" class="owo-session-title" data-session-select aria-current="${session.id === selectedSessionId ? "page" : "false"}" title="打开会话：${esc(displayTitle)}">
+          ${chat ? '<span class="session-kind-icon" data-kind="chat" aria-hidden="true"></span>' : ""}
           <strong>${esc(displayTitle)} ${badges.join(" ")}</strong>
+          <span class="session-approval-dot" aria-label="等待审批" role="img" title="等待审批" ${awaitingApproval.has(session.id) ? "" : "hidden"}></span>
           <span class="sub">${esc(updated)}</span>
         </button>
         <button type="button" class="owo-session-pin${session.pinned ? " is-pinned" : ""}" data-act="pin" aria-label="${session.pinned ? "取消置顶" : "置顶"}" title="${session.pinned ? "取消置顶" : "置顶"}">${owoPinIcon()}</button>
@@ -768,88 +883,7 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
         const menuTrigger = li.querySelector(".owo-session-more");
         menuTrigger.setAttribute("aria-expanded", "false");
         menuTrigger.focus();
-        try {
-          if (act === "rename") {
-            promptModal({
-              title: "重命名会话",
-              label: "输入新的会话标题：",
-              value: session.title || "",
-              placeholder: "例如：重构登录模块",
-              confirmText: "保存",
-              onConfirm: async (title) => {
-                if (!title) return;
-                await api(`/session/${session.id}/rename`, {
-                  method: "POST",
-                  body: JSON.stringify({ title }),
-                });
-                await refreshSessions(state.sessionId);
-              },
-            });
-            return;
-          } else if (act === "pin") {
-            const nextPinned = !session.pinned;
-            await api(`/session/${session.id}/pin`, {
-              method: "POST",
-              body: JSON.stringify({ pinned: nextPinned }),
-            });
-            owoRememberPinnedSession(session.id, nextPinned);
-          } else if (act === "archive") {
-            await api(`/session/${session.id}/archive`, {
-              method: "POST",
-              body: JSON.stringify({ archived: !session.archived }),
-            });
-          } else if (act === "fork") {
-            promptModal({
-              title: "分叉子会话",
-              label: "从第几条消息处分叉？留空表示最后一条。",
-              placeholder: "0",
-              confirmText: "分叉",
-              onConfirm: async (raw) => {
-                const parsed = parseInt(raw, 10);
-                const message_index = Number.isFinite(parsed) ? parsed : 999999;
-                const child = await api(`/session/${session.id}/fork`, {
-                  method: "POST",
-                  body: JSON.stringify({ message_index }),
-                });
-                addMessage("system", `已 fork 子会话 ${child.id}（可在列表中选择）`);
-                await refreshSessions(state.sessionId);
-              },
-            });
-            return;
-          } else if (act === "delete") {
-            // 只能归档不能删除会让长列表迟早爆掉（Codex 侧栏可删线程）。
-            confirmModal({
-              title: "删除会话",
-              message: `删除后不可恢复：${session.title || session.id.slice(0, 12)}`,
-              confirmText: "删除",
-              kind: "danger",
-              onConfirm: async () => {
-                await api(`/session/${session.id}`, { method: "DELETE" });
-                if (session.id === state.sessionId) {
-                  state.sessionId = null;
-                  localStorage.removeItem("owo.lastSession");
-                  const view = $("messages").querySelector(
-                    `.session-view[data-sid="${session.id}"]`
-                  );
-                  if (view) view.remove();
-                  $("emptyState").classList.remove("hidden");
-                }
-                showToast("会话已删除", "ok");
-                await refreshSessions(state.sessionId);
-              },
-            });
-            return;
-          } else if (act === "rewind") {
-            await sessionUndo(session.id);
-            return;
-          } else if (act === "redo") {
-            await sessionRedo(session.id);
-            return;
-          }
-          await refreshSessions(state.sessionId);
-        } catch (error) {
-          addMessage("system", `操作失败：${friendlyError(error, { resource: true })}`);
-        }
+        await runSessionAction(act, session);
       });
     }
     container.appendChild(li);
@@ -876,23 +910,21 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
   // 会话记录本就带 workspace 字段，之前只在列表里裸铺，多项目下无法分辨。
   let projectSectionAdded = false;
   const groups = new Map();
-  for (const workspace of [$("workspace").value.trim(), ...recentWorkspaces(), ...pinnedProjectPaths]) {
+  const workspaces = chat ? [] : [$("workspace").value.trim(), ...recentWorkspaces(), ...pinnedProjectPaths];
+  for (const workspace of workspaces) {
     const key = workspacePathKey(workspace);
     if (workspace && !groups.has(key)) {
       groups.set(key, { workspace, roots: [], preseeded: true });
     }
   }
-  for (const session of visible) {
+  for (const session of chat ? [] : visible) {
     if (!isRoot(session)) continue;
     const workspace = String(session.workspace || "").trim();
     const key = workspacePathKey(workspace);
     if (!groups.has(key)) {
-      // 会话带来、且不在用户项目列表里的分组：可能全部是"无工作区纯对话"。
-      groups.set(key, { workspace, roots: [], preseeded: false, chatOnly: true });
+      groups.set(key, { workspace, roots: [], preseeded: false });
     }
-    const group = groups.get(key);
-    if (session.mode !== "chat") group.chatOnly = false;
-    group.roots.push(session);
+    groups.get(key).roots.push(session);
   }
   const groupList = [...groups.values()].filter((group) => {
     const key = workspacePathKey(group.workspace);
@@ -911,11 +943,7 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
     });
 
   const renderProjectGroup = (group, container, options = {}) => {
-    // 服务端为"未选工作区的纯对话"分配 <data_root>/chat；这种分组没有用户项目名，
-    // 用「纯对话」作为组名，避免侧栏出现一个叫 chat 的陌生项目。
-    const chatGroup = !group.preseeded && group.chatOnly === true &&
-      /(^|[\\/])chat$/.test(group.workspace);
-    const groupLabel = chatGroup ? "对话" : (owoProjectAlias(group.workspace) || workspaceLabel(group.workspace));
+    const groupLabel = owoProjectAlias(group.workspace) || workspaceLabel(group.workspace);
     const projectPinned = pinnedProjectKeys.has(workspacePathKey(group.workspace));
     // 项目分组可折叠：组头点击折叠/展开，展开状态按「工作区名」记忆在 localStorage，
     // 刷新后保持。多项目并行时默认全部展开（同屏可见），用户可自行收起。
@@ -931,9 +959,7 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
     header.setAttribute("role", "button");
     header.setAttribute("tabindex", "0");
     header.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    header.title = chatGroup
-      ? "对话会话（不使用本地工作区）" + (collapsed ? "（点击展开）" : "（点击折叠）")
-      : (group.workspace || "该会话未记录工作区") + (collapsed ? "（点击展开）" : "（点击折叠）");
+    header.title = (group.workspace || "该会话未记录工作区") + (collapsed ? "（点击展开）" : "（点击折叠）");
 
     const caret = document.createElement("span");
     caret.className = "codex-group-caret" + (collapsed ? " collapsed" : "");
@@ -945,7 +971,7 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
     count.className = "codex-group-count";
     count.textContent = String(group.roots.length);
     header.append(caret, label, count);
-    if (group.workspace && !chatGroup) {
+    if (group.workspace) {
       const pin = document.createElement("button");
       pin.type = "button";
       pin.className = "codex-project-pin" + (projectPinned ? " is-pinned" : "");
@@ -1006,7 +1032,7 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
       const empty = document.createElement("li");
       empty.className = "codex-project-empty";
       empty.dataset.groupWorkspace = group.workspace || "";
-      empty.textContent = "暂无聊天";
+      empty.textContent = "暂无任务";
       empty.setAttribute("aria-hidden", "true");
       container.appendChild(empty);
     }
@@ -1075,7 +1101,7 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
   // 项目区：置顶项目也保留在这里，置顶区只是额外的快捷入口。
   for (const group of groupList) {
     // ChatGPT 式分区标签：置顶与项目之间有一道明确的分界，避免两种分组混在一起。
-    if (!projectSectionAdded) {
+    if (!projectSectionAdded && (pinnedRoots.length || pinnedGroups.length)) {
       projectSectionAdded = true;
       const sectionLabel = document.createElement("li");
       sectionLabel.className = "codex-section-label";
@@ -1085,14 +1111,34 @@ async function refreshSessionsImpl(selectId, generation, selectionVersion) {
     }
     renderProjectGroup(group, list);
   }
-  renderOwobotGroup(list, owobotLinks, {
-    sessions,
-    activeTurns: state.activeTurns,
-    renderSession,
-    openTask: (task) => enterOwobotMode(task),
-  });
-  if (!list.children.length) list.innerHTML = '<li class="sub">暂无会话</li>';
+  if (chat) {
+    for (const session of visible) {
+      if (isRoot(session) && !session.pinned) renderSession(session, 0, "");
+    }
+  } else {
+    renderOwobotGroup(list, state.owobotLinks, {
+      sessions,
+      activeTurns: state.activeTurns,
+      renderSession,
+      openTask: (task) => enterOwobotMode(task),
+    });
+  }
+  if (!list.children.length) {
+    const empty = document.createElement("li");
+    empty.className = "sub session-list-empty";
+    empty.textContent = chat ? "还没有对话" : "还没有任务";
+    list.appendChild(empty);
+  }
   filterSessionList();
+  if (focusedSession) {
+    const restored = [...list.querySelectorAll("li[data-session-id]")].find(row =>
+      row.dataset.sessionId === focusedSession.dataset.sessionId &&
+      Boolean(row.closest(".codex-pinned-area")) === focusedInPinned &&
+      row.getClientRects().length
+    );
+    restored?.querySelector("[data-session-select]")?.focus({ preventScroll: true });
+  }
+  list.scrollTop = scrollTop;
 }
 
 function owoWorkerSessionIds(links) {
@@ -1166,7 +1212,8 @@ function renderOwobotGroup(list, links, options) {
     const time = document.createElement("span");
     time.className = "sub";
     const raw = task.updatedAt || "";
-    time.textContent = raw ? raw.slice(5, 16).replace("T", " ") : "";
+    time.textContent = localTimeText(raw);
+    if (raw) time.title = localTimeText(raw, "full");
     open.appendChild(time);
     open.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -1270,7 +1317,7 @@ function adoptSessionWorkspace(workspace) {
 // query 清空时恢复折叠态（由 refreshSessions 重渲染时统一处理）。
 function taskNavigationFacts() {
   return { activeTurns: state.activeTurns, approvals: [...state.pendingApprovals.values()],
-    questionSessionId: state.pendingQuestion ? state.sessionId : null };
+    questionSessionId: [...state.activeTurns].find(([, turn]) => turn.pendingQuestion)?.[0] || null };
 }
 function filterSessionList() {
   const input = $("sessionSearch");
@@ -1467,6 +1514,8 @@ function restoreSessionFacts(sessionId, detail) {
 }
 function renderHistoricalCompletion(sessionId, facts) {
   if (!facts.historyAvailable || !facts.terminal || facts.outcome === "running") return;
+  if (currentSessionMode() === "chat" && facts.outcome === "completed") return;
+  if (facts.outcome === "completed" && facts.lastCompletionRecord?.status === "response_complete") return;
   const node = document.createElement("section");
   node.className = "historical-completion";
   const summary = window.OwoCompletionRecord.summarize(facts.lastCompletionRecord);
@@ -1480,6 +1529,7 @@ function renderHistoricalCompletion(sessionId, facts) {
   const detailBody = document.createElement("span");
   detailBody.textContent = [summary?.compact || "宿主终态：" + facts.outcome, "实际模型：" + (facts.lastExecutionModel || "未知"), usage?.text || "用量明细未返回"].join(" · ");
   detail.append(detailSummary, detailBody);
+  appendModelRequests(detail, facts.stats);
   node.appendChild(detail);
   if (["failed","cancelled","interrupted"].includes(facts.outcome)) node.appendChild(turnRecoveryActions(sessionId, state.lastSessionPrompts.get(sessionId) || "", facts.outcome));
   writeBox().appendChild(node);
@@ -1492,32 +1542,33 @@ function resumeHostTurn(sessionId, detail) {
   const renderer = window.OwoStreamRender
     ? window.OwoStreamRender.createStreamRenderer(renderMarkdown, { onPaint: bindCopyButtons })
     : null;
-  const entry = { remote: true, turnId, startedAt: temp.startedAt, phase: detail.activity?.phase || "thinking", controller: new AbortController() };
+  const entry = { remote: true, turnId, mode: window.OwoSessionMode.normalize(detail.mode), startedAt: temp.startedAt, phase: detail.activity?.phase || "thinking", controller: new AbortController() };
   state.activeTurns.set(sessionId, entry);
   const observer = window.OwoTurnRecovery.observe({
     sessionId, turnId, getPage: (path, options) => window.OwoApi.get(path, options),
     visible: () => !uiHidden() && state.sessionId === sessionId,
     onPage(records) {
-      const previousTarget = writeTargetSid, previousTurn = state.turn;
-      writeTargetSid = sessionId; state.turn = temp;
-      try {
+      withTurnOutput(sessionId, temp, () => {
         for (const record of records) {
           const value = record.payload;
           if (value.type === "token_delta") {
             text = (text + String(value.delta || "")).slice(-1048576);
             if (!bubble) bubble = addMessage("assistant", "");
+            const body = bubble.querySelector(".message-body");
             if (renderer) {
-              renderer.update(bubble, text);
+              renderer.update(body, text);
             } else {
-              bubble.innerHTML = renderMarkdown(text);
-              bindCopyButtons(bubble);
+              body.innerHTML = renderMarkdown(text);
+              bindCopyButtons(body);
             }
             followScroll();
           } else if (value.type === "final") {
             text = value.text || text; if (!bubble) bubble = addMessage("assistant", "");
             // 终态才追加来源卡片；流式增量不追加，避免卡片随每个 token 重排。
             if (renderer) renderer.reset();
-            bubble.innerHTML = renderMessage(text); bindCopyButtons(bubble);
+            const body = bubble.querySelector(".message-body");
+            body.innerHTML = renderMessage(text);
+            bindCopyButtons(body);
           } else if (value.type === "tool_use") { entry.phase = "tool"; entry.tool = value.tool; pushToolUse(value); }
           else if (value.type === "tool_result") {
             pushToolResult(value);
@@ -1530,21 +1581,31 @@ function resumeHostTurn(sessionId, detail) {
           else if (value.type === "user_answered") markQuestionAnswered(value);
           else if (["turn_stats", "turn_failed"].includes(value.type)) terminal = value;
         }
-      } finally { writeTargetSid = previousTarget; state.turn = previousTurn; }
-      if (state.sessionId === sessionId) setRunPhase(entry.phase, entry.tool ? "正在执行：" + entry.tool : "正在恢复宿主输出");
+      });
+      if (entry.pendingQuestion) {
+        setRunPhase("asking", undefined, sessionId);
+      } else if (state.sessionId === sessionId) {
+        setRunPhase(entry.phase, entry.tool ? "正在执行：" + entry.tool : "正在恢复宿主输出");
+      }
     },
     async onEnd(page) {
       if (state.activeTurns.get(sessionId) !== entry) return;
       // 中断/断流时把最后一批增量落盘，避免恢复出来的回答比实际短。
       if (renderer) renderer.flush();
+      if (bubble && text) {
+        if (followupCanSend(terminal)) attachTurnDuration(bubble, terminal);
+        attachAssistantMessageActions(bubble, text);
+      }
+      settlePendingQuestion(terminal?.type === "turn_failed" ? "aborted" : "ended", sessionId);
       state.activeTurns.delete(sessionId);
-      if (terminal) rememberTurnFacts(sessionId, terminal);
+      refreshModeActivity();
+      settleFollowup(sessionId, turnId, !entry.stopping && followupCanSend(terminal));
+      if (terminal) rememberTurnFacts(sessionId, terminal, turnId);
       else state.completedTurnFacts.set(sessionId, { outcome: "interrupted", turnId, lastExecutionModel: "", lastCompletionRecord: null });
       if (state.sessionId === sessionId) {
         stopRunStatus(); updateComposerRunning(); window.OwoStatusBar?.repaint();
         if (terminal?.type === "turn_failed") {
-          const previous = writeTargetSid; writeTargetSid = sessionId;
-          showTurnFailure(terminal.message || "宿主报告回合未完成"); writeTargetSid = previous;
+          withTurnOutput(sessionId, temp, () => showTurnFailure(terminal.message || "宿主报告回合未完成"));
         }
         await selectSession(sessionId, true);
       }
@@ -1617,10 +1678,58 @@ async function rewindAndResend(sessionId, keep, content, message) {
   await sendPrompt();
 }
 
-/// 历史用户消息的操作入口（复制 / 编辑并重发）。
-/// 编辑走服务端 rewind：保留该消息之前的上下文，由服务端同时回滚该回合的文件写入，
-/// 再把新内容作为一条新的用户消息发送（ChatGPT 式分支，不做隐式双份历史）。
-function attachUserMessageActions(node, { sessionId, messageIndex, content, message }) {
+// Branch the saved conversation and restore the edited input as an unsent draft.
+async function forkEditedInput(sessionId, messageIndex, content, turnId) {
+  const selection = state.selectionVersion;
+  const prompt = $("prompt");
+  const oldDraft = prompt.value;
+  const oldAttachments = state.attachments.slice();
+  const isCurrent = () => state.sessionId === sessionId && state.selectionVersion === selection &&
+    !currentTurn() && prompt.value === oldDraft &&
+    state.attachments.length === oldAttachments.length &&
+    oldAttachments.every((attachment,index) => attachment === state.attachments[index]);
+  if ((oldDraft.trim() || oldAttachments.length) && !await askConfirm({
+    title: "使用新的编辑草稿",
+    message: "打开分支会替换当前输入区的未发送草稿和附件。继续？",
+    confirmText: "打开分支",
+  })) return;
+  if (!isCurrent()) return;
+  if (turnId) {
+    const detail = await api("/session/" + encodeURIComponent(sessionId));
+    if (!isCurrent()) return;
+    if (detail.turn_history?.last_turn_id !== turnId) throw new Error("该回合不是最新保存的回合，请重新打开会话后编辑");
+    messageIndex = detail.messages.findLastIndex(message => message.role === "user");
+  }
+  if (!Number.isSafeInteger(messageIndex) || messageIndex < 0) throw new Error("当前消息尚未保存，请重新打开会话");
+  const child = await api("/session/" + encodeURIComponent(sessionId) + "/fork", {
+    method:"POST",body:JSON.stringify({message_index:messageIndex,edit_input:true,expected_prompt:content}),
+  });
+  if (!child?.id || !child.draft) throw new Error("当前核心未返回编辑草稿");
+  if (!isCurrent()) {
+    showToast("已创建分支，当前输入区保持草稿。可从左侧会话列表打开分支。");
+    return;
+  }
+  const record = window.OwoHistoryInput.read(child.draft);
+  const needsAssets = record.content_parts.some(part => part.type !== "text");
+  const rows = needsAssets ? await api("/session/" + encodeURIComponent(child.id) + "/attachments") : [];
+  if (!isCurrent()) {
+    showToast("已创建分支，可从左侧会话列表打开。");
+    return;
+  }
+  const attachments = window.OwoHistoryInput.rowsFor(record, rows);
+  const switched = selectSession(child.id);
+  const childSelection = state.selectionVersion;
+  await switched;
+  if (state.sessionId !== child.id || state.selectionVersion !== childSelection || currentTurn()) return;
+  state.attachments = attachments;
+  renderAttachmentChips();
+  prompt.value = record.prompt;
+  prompt.dispatchEvent(new Event("input"));
+  prompt.focus();
+  showToast("已打开编辑分支，修改后即可发送");
+}
+
+function attachUserMessageActions(node, { sessionId, messageIndex, content, message, turnId }) {
   if (!node) return;
   const actions = document.createElement("div");
   actions.className = "msg-actions";
@@ -1645,7 +1754,7 @@ function attachUserMessageActions(node, { sessionId, messageIndex, content, mess
   edit.type = "button";
   edit.className = "msg-action";
   edit.textContent = "编辑";
-  edit.title = "修改这条消息并从该处重新开始";
+  edit.title = "编辑到新分支，原会话保留";
   edit.setAttribute("aria-label", "编辑这条消息");
   edit.addEventListener("click", async () => {
     if (state.sessionId !== sessionId) {
@@ -1656,34 +1765,20 @@ function attachUserMessageActions(node, { sessionId, messageIndex, content, mess
       showToast("此会话仍有任务在运行，结束后再编辑");
       return;
     }
-    const next = await askMultiline({
-      title: "编辑并重发",
-      label: "保存后会保留本条已验证的附件，回退之后的对话，并撤销该回合产生的文件变更。",
-      value: String(content || ""),
-      confirmText: "保存并重发",
-    });
-    if (next === null || next === content) return;
-    const draft = $("prompt").value.trim();
-    const ok = await askConfirm({
-      title: "回退并重发",
-      message:
-        "将回退到这条消息之前，撤销它之后回合产生的文件变更。" +
-        (draft && draft !== next ? "输入区现有草稿会被替换。" : "") +
-        "继续？",
-      confirmText: "回退并重发",
-      kind: "danger",
-    });
-    if (!ok) return;
+    if (edit.disabled) return;
+    edit.disabled = true;
     try {
-      await rewindAndResend(sessionId, messageIndex, next, message);
+      window.OwoHistoryInput.read(message);
+      await forkEditedInput(sessionId, messageIndex, String(content || ""), turnId);
     } catch (error) {
-      const detail = friendlyError(error, { resource: true });
-      if (state.sessionId === sessionId) addEventChip("system", "编辑重发失败", detail);
-      else showToast("编辑重发失败：" + detail, "error");
+      showToast("无法编辑这条消息：" + friendlyError(error, {resource:true}), "error");
+    } finally {
+      edit.disabled = false;
     }
   });
 
   actions.append(copy, edit);
+  appendTaskDraftAction(actions, content);
   node.appendChild(actions);
 }
 
@@ -1733,10 +1828,16 @@ function turnRecoveryActions(sessionId, prompt, reason) {
   // Bind the card to its own turn, not to the latest input at click time.
   const original = state.lastSessionInputs?.get(sessionId) || {content: prompt};
   const row = document.createElement("div"); row.className = "turn-recovery-actions";
-  for (const [label, action] of [["查看变更与证据", "evidence"], ["修改输入", "edit"], ["重试此任务", "retry"]]) {
+  for (const [label, action] of [["查看会话变更", "evidence"], ["修改输入", "edit"], ["重试此任务", "retry"]]) {
     const button = document.createElement("button"); button.type = "button"; button.textContent = label;
     button.addEventListener("click", async () => {
-      if (action === "evidence") { openPanelById("evidence"); window.OwoPanels.evidence.openSession?.(sessionId); return; }
+      if (action === "evidence") {
+        if (state.sessionId !== sessionId) await selectSession(sessionId);
+        if (state.sessionId !== sessionId) return;
+        if (currentSessionMode() === "chat") openSessionReview();
+        else openSessionDiff();
+        return;
+      }
       if (!prompt && !original.input?.content_parts?.length && !original.images?.length) { showToast("未找到原始输入，请在会话中填写任务"); return; }
       if (state.sessionId !== sessionId) await selectSession(sessionId);
       if (currentTurn()) { showToast("此会话仍有任务在运行"); return; }
@@ -1758,30 +1859,95 @@ function turnRecoveryActions(sessionId, prompt, reason) {
   return row;
 }
 
-async function selectSession(id, forceHistory = false) {
-  // 输入区的弹出菜单是绝对定位浮层，换会话后不会自己关闭，会浮在新对话上方。
-  if (typeof closeComposerMenu === "function") closeComposerMenu();
+// Drafts belong to a session, or to the empty composer of a single mode.
+function composerDraftKey() {
+  return state.sessionId || "new:" + currentSessionMode();
+}
+
+function saveComposerDraft(key = composerDraftKey()) {
+  const input = $("prompt");
+  const draft = {
+    text: input.value,
+    start: input.selectionStart,
+    end: input.selectionEnd,
+    attachments: state.attachments,
+    systemPrompt: state.pendingSystemPrompt,
+  };
+  if (draft.text || draft.attachments.length || draft.systemPrompt) state.composerDrafts.set(key, draft);
+  else state.composerDrafts.delete(key);
+  if (state.sessionId && !state.restoringScroll) state.sessionScroll.set(state.sessionId, $("messages").scrollTop);
+}
+
+function restoreComposerDraft() {
+  const key = composerDraftKey();
+  const draft = state.composerDrafts.get(key);
+  state.composerDrafts.delete(key);
+  const input = $("prompt");
+  input.value = draft?.text || "";
+  if (draft) input.setSelectionRange(draft.start, draft.end);
+  state.attachments = draft?.attachments || [];
+  state.pendingSystemPrompt = state.sessionId ? "" : draft?.systemPrompt || "";
+  if (!state.sessionId) state.sessionSystemPrompt = state.pendingSystemPrompt;
+  renderAttachmentChips();
+  updateComposerHint();
+}
+
+function rememberModeSession(mode, id) {
+  try { localStorage.setItem("owo.lastSession." + mode, id || ""); }
+  catch (_) { /* Navigation still works without persistent storage. */ }
+}
+
+function rememberedModeSession(mode, sessions = state.sessionIndex || []) {
+  let stored, id;
+  try {
+    stored = localStorage.getItem("owo.lastSession." + mode);
+    id = stored ?? localStorage.getItem("owo.lastSession");
+  } catch (_) { return null; }
+  if (!id || state.owobotWorkerIds?.has(id)) return null;
+  const session = sessions.find(item => item.id === id);
+  if (!session) return stored && state.sessionMeta.get(id)?.mode === mode ? id : null;
+  if (session.archived || window.OwoSessionMode.normalize(state.sessionMeta.get(id)?.mode || session.mode) !== mode) return null;
+  // The old preference was global. Migrate only a compatible remembered session.
+  if (stored === null && (owoSessionHasAutoTitle(session) || (mode === "agent" &&
+      workspacePathKey(session.workspace) !== workspacePathKey($("workspace").value.trim())))) return null;
+  return id;
+}
+
+async function selectSession(id, forceHistory = false, options = {}) {
+  closeComposerMenu();
+  closeSessionTitleMenu();
+  const previousMode = currentSessionMode();
+  const meta = state.sessionMeta.get(id);
+  const listed = state.sessionIndex?.find(session => session.id === id);
+  const mode = options.mode || window.OwoSessionMode.normalize(meta?.mode || listed?.mode || previousMode);
+  const changed = state.sessionId !== id;
+  if (changed) saveComposerDraft(options.carryDraft ? id : undefined);
   const selectionVersion = ++state.selectionVersion;
   state.sessionId = id;
-  state.sessionWorkspace = "";
-  // 记住当前对话：下次进入自动恢复，不再要求手动切换。
-  localStorage.setItem("owo.lastSession", id);
-  releaseAttachmentPreviews(state.attachments);
-  state.attachments = [];
-  renderAttachmentChips();
-  // 切会话：清掉上一回合的流式句柄与未答提问，回复底部跟随。
-  resetRunBlocks();
-  state.pendingQuestion = null;
+  state.sessionMode = mode;
+  state.sessionWorkspace = listed?.workspace || (changed ? "" : state.sessionWorkspace);
+  if (changed) {
+    state.selectedModel = meta?.modelOverride || listed?.model_override || "";
+    state.sessionSystemPrompt = meta?.systemPrompt || "";
+    restoreComposerDraft();
+  }
+  if (mode !== previousMode && mode === "chat") setTaskDetailsVisible(false);
+  if (options.mode || meta?.mode || listed?.mode) {
+    cacheSessionMeta(id, { mode });
+    rememberModeSession(mode, id);
+  }
+  rememberSessionMode(mode);
   state.autoScroll = true;
-  updateScrollBottomBtn();
-  // 每会话独立视图：切回时保留该会话的本地输出（含仍在运行回合的实时内容）。
-  const reusedView = Boolean(
-    $("messages").querySelector(`.session-view[data-sid="${id}"]`)
-  );
   state.restoringScroll = true;
+  const reusedView = Boolean($("messages").querySelector(`.session-view[data-sid="${id}"]`));
   showSessionView(id);
-  // 先回显缓存里的模式/提示词，网络回来后再以服务端为准覆盖。
-  if (typeof restoreCachedSessionMeta === "function") restoreCachedSessionMeta(id);
+  refreshComposerModeChip();
+  refreshComposerModelChip();
+  refreshComposerPromptChip();
+  if (state.sessionsKnown) renderSessionList(id);
+  syncSessionWelcome();
+  syncTaskDetails();
+  renderApprovals();
   // 并行回合：状态条/发送钮跟随切回来的会话（该会话在跑 → 恢复运行中视图）。
   const runningTurn = currentTurn();
   if (runningTurn) {
@@ -1792,29 +1958,38 @@ async function selectSession(id, forceHistory = false) {
   }
   updateComposerRunning();
   // Cached transcripts can restore the viewport immediately. New ones restore after rendering.
-  if (reusedView) {
-    syncSessionWelcome();
-    restoreSessionScroll(id);
-  }
+  if (reusedView) restoreSessionScroll(id);
   try {
+    const previousPlan = state.sessionPlans.get(id);
     const detail = await api(`/session/${id}`);
     if (selectionVersion !== state.selectionVersion) return;
-    state.sessionWorkspace = String((detail && detail.workspace) || "").trim();
-    // 工作区属于会话：接到详情后立刻让芯片与标题跟上，避免两处显示不同工作区。
-    if (typeof syncProjectChip === "function") syncProjectChip();
-    state.selectedModel = String((detail && detail.model_override) || "").trim();
-    if (typeof refreshComposerModelChip === "function") refreshComposerModelChip();
-    // 工作模式是会话属性：切会话必须同步，否则会拿上一个会话的模式误导用户。
-    state.sessionMode = window.OwoSessionMode
-      ? window.OwoSessionMode.normalize(detail && detail.mode)
-      : "agent";
-    if (typeof refreshComposerModeChip === "function") refreshComposerModeChip();
-    // 自定义提示词：只影响后续回合，切会话必须同步显示。
-    state.sessionSystemPrompt = String((detail && detail.system_prompt) || "");
-    if (typeof cacheSessionMeta === "function") {
-      cacheSessionMeta(id, { mode: state.sessionMode, systemPrompt: state.sessionSystemPrompt });
+    if (state.sessionPlans.get(id) === previousPlan && Array.isArray(detail.todos)) state.sessionPlans.set(id, detail.todos);
+    const actualMode = window.OwoSessionMode.normalize(detail.mode);
+    cacheSessionMeta(id, {
+      mode: actualMode,
+      title: detail.title,
+      pinned: Boolean(detail.pinned),
+      archived: Boolean(detail.archived),
+      systemPrompt: String(detail.system_prompt || ""),
+      modelOverride: String(detail.model_override || ""),
+    });
+    if (options.mode && actualMode !== options.mode) {
+      showHomeView({ mode: options.mode, focus: false });
+      return;
     }
-    if (typeof refreshComposerPromptChip === "function") refreshComposerPromptChip();
+    state.sessionMode = actualMode;
+    state.sessionWorkspace = String(detail.workspace || "").trim();
+    state.selectedModel = String(detail.model_override || "").trim();
+    state.sessionSystemPrompt = String(detail.system_prompt || "");
+    rememberSessionMode(actualMode);
+    rememberModeSession(actualMode, id);
+    if (actualMode === "chat" && mode !== actualMode) setTaskDetailsVisible(false);
+    refreshComposerModeChip();
+    refreshComposerModelChip();
+    refreshComposerPromptChip();
+    if (actualMode !== mode && state.sessionsKnown) renderSessionList(id);
+    syncTaskDetails();
+    if (actualMode !== mode) renderApprovals();
     const previousInput = [...(detail.messages || [])].reverse().find(message => message.role === "user" &&
       (message.content || message.input?.prompt || message.input?.content_parts?.length || message.images?.length));
     // rewind/编辑之后可能已经没有用户消息：必须清掉缓存的旧任务，
@@ -1830,6 +2005,10 @@ async function selectSession(id, forceHistory = false) {
       // 本地视图还在（可能正有运行中回合的实时输出）：不重拉历史覆盖，只刷新侧栏。
       syncSessionWelcome();
       await refreshSessionPanels(id, selectionVersion);
+      if (selectionVersion === state.selectionVersion) {
+        state.followupSelectionReady = selectionVersion;
+        void sendQueuedFollowup(id);
+      }
       return;
     }
     // 历史回放：把 role=tool 的结果按 tool_call_id 配回 assistant 的 tool_calls，
@@ -1853,10 +2032,22 @@ async function selectSession(id, forceHistory = false) {
     view.replaceChildren(fragment);
     syncSessionWelcome();
     restoreSessionScroll(id);
+    state.followupSelectionReady = selectionVersion;
+    void sendQueuedFollowup(id);
   } catch (error) {
     if (selectionVersion !== state.selectionVersion) return;
-    sessionView(id).replaceChildren();
-    addMessage("error", `会话加载失败：${friendlyError(error, { resource: true })}`);
+    if (error?.status === 404) {
+      state.sessionMeta.delete(id);
+      $("messages")?.querySelector(`.session-view[data-sid="${id}"]`)?.remove();
+      showHomeView({ mode: currentSessionMode(), focus: false });
+      showToast("此会话已无法打开", "error");
+      return;
+    }
+    if (reusedView) {
+      showToast("会话暂时无法更新：" + friendlyError(error, { resource: true }), "error");
+    } else {
+      addMessage("error", `会话加载失败：${friendlyError(error, { resource: true })}`);
+    }
     restoreSessionScroll(id);
   }
   await refreshSessionPanels(id, selectionVersion);
@@ -1879,6 +2070,7 @@ function renderSessionHistory(id, history, historyAssets, restoredFacts) {
   // 只有正常的用户/回答气泡参与编辑与重新生成；工具结果和事件 chip 不算。
   let lastUserTurn = null;
   let lastAssistantBubble = null;
+  let lastAssistantText = "";
   // 连续的工具回合共用同一段折叠（见 appendHistoryToolSteps 注释）。
   let historyToolRun = null;
   for (let messageIndex = 0; messageIndex < history.length; messageIndex += 1) {
@@ -1903,14 +2095,6 @@ function renderSessionHistory(id, history, historyAssets, restoredFacts) {
     }
     if (message.role === "assistant") {
       const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-      // 历史思考：刷新或切回会话后，思考过程来自 assistant 消息上持久化的
-      // reasoning_replay。旧实现完全忽略该字段，用户只能看到回答，看不到
-      // 这段回答是怎么想出来的；有工具调用时思考应排在工具轨迹之前。
-      const replayText =
-        message.reasoning_replay && typeof message.reasoning_replay.content === "string"
-          ? message.reasoning_replay.content.trim()
-          : "";
-      if (replayText && (message.content || calls.length)) addHistoricalThinking(replayText);
       if (calls.length) {
         historyToolRun = appendHistoryToolSteps(calls, toolResults, historyToolRun);
         lastRole = "tool";
@@ -1929,7 +2113,7 @@ function renderSessionHistory(id, history, historyAssets, restoredFacts) {
       const bubble = addMessage(message.role === "user" ? "user" : "assistant", storedContent);
       // 循环防护提醒虽然是 user 角色，但会被折叠成事件 chip：不要再挂编辑入口。
       if (message.role === "user" && bubble && bubble.classList.contains("msg")) {
-        if (window.OwoHistoryInput) window.OwoHistoryInput.render(bubble, message, historyAssets);
+        if (window.OwoHistoryInput) window.OwoHistoryInput.render(bubble, message, historyAssets, row => attachmentCard(row, id));
         attachUserMessageActions(bubble, { sessionId: id, messageIndex, content: storedContent, message });
         lastUserTurn = { messageIndex, content: storedContent, message };
       } else if (
@@ -1939,6 +2123,7 @@ function renderSessionHistory(id, history, historyAssets, restoredFacts) {
         bubble.classList.contains("msg")
       ) {
         lastAssistantBubble = bubble;
+        lastAssistantText = storedContent;
       }
     }
     lastRole = message.role === "user" ? "user" : "assistant";
@@ -1947,10 +2132,36 @@ function renderSessionHistory(id, history, historyAssets, restoredFacts) {
   // 回答之后又跑了工具/系统事件时，末尾不是可重发的回答，不挂「重新生成」。
   if (lastRole === "assistant" && lastAssistantBubble && lastUserTurn && !currentTurn()) {
     attachRegenerateAction(lastAssistantBubble, id, lastUserTurn);
+    // The transcript has no per-message turn ID. Only attach a receipt when its
+    // final answer identifies one visible reply, including after rewind.
+    const repeatedReply = history.filter(message =>
+      message.role === "assistant" && message.content === lastAssistantText && !message.tool_calls?.length
+    ).length > 1;
+    if (!repeatedReply) void restoreHistoricalTurnDuration(id, lastAssistantBubble, lastAssistantText, restoredFacts);
   }
   renderHistoricalCompletion(id, restoredFacts);
   if (lastRole === "user") {
     addMessage("system", "上一条消息还没有回复（回合可能失败或被中断），可重新发送让助手继续");
+  }
+}
+
+async function restoreHistoricalTurnDuration(id, node, text, facts) {
+  const terminal = facts?.terminal;
+  if (facts?.outcome !== "completed" || terminal?.payload?.type !== "turn_stats" ||
+      !facts.turnId || !Number.isSafeInteger(terminal.seq) ||
+      !window.OwoCompletionRecord.formatTurnDuration(facts.stats?.duration_ms)) return;
+  const { replayPath, eventsAfterCursor } = window.OwoTurnSse;
+  const limit = 16;
+  const after = Math.max(0, terminal.seq - limit);
+  try {
+    const page = await api(replayPath(id, facts.turnId, after, limit));
+    const records = eventsAfterCursor(page, facts.turnId, after);
+    const final = records.findLast(record => record.seq < terminal.seq && record.payload?.type === "final");
+    if (!node.isConnected || !text || final?.payload.text !== text) return;
+    attachTurnDuration(node, facts.stats);
+    if (state.sessionId === id) followScroll();
+  } catch (_) {
+    // Session history should still be readable if the older receipt is unavailable.
   }
 }
 
@@ -1998,84 +2209,57 @@ async function refreshSessionContext(sessionId) {
   }
 }
 
-async function newSession(workspaceOverride) {
-  const mode = typeof currentSessionMode === "function" ? currentSessionMode() : "agent";
-  const workspace = typeof workspaceOverride === "string"
-    ? workspaceOverride.trim() : ($("workspace").value.trim() || (mode === "agent" ? state.sessionWorkspace || "" : ""));
-  if (typeof workspaceOverride === "string" && workspace !== $("workspace").value.trim()) {
-    if (!await persistWorkspace(workspace)) return;
-  }
-  // 对话不碰本地文件：可以不选项目，服务端会分配隔离在数据目录下的会话工作区。
-  if (!workspace && mode !== "chat") {
-    const error = new Error("请先选择项目工作区，再新建会话");
+async function newSession(workspaceOverride, { mode = currentSessionMode() } = {}) {
+  const creationSessionId = state.sessionId;
+  const creationSelection = state.selectionVersion;
+  const sameSelection = () => state.sessionId === creationSessionId && state.selectionVersion === creationSelection;
+  const carryDraft = !creationSessionId && mode === currentSessionMode();
+  const selectedWorkspace = $("workspace").value.trim() || (currentSessionMode() === "agent" ? state.sessionWorkspace : "");
+  const workspace = mode === "chat" ? "" : String(workspaceOverride ?? selectedWorkspace).trim();
+  if (!workspace && mode === "agent") {
+    const error = new Error("请先选择项目工作区，再新建任务");
     error.userFacing = true;
     throw error;
   }
+  if (mode === "agent" && typeof workspaceOverride === "string" && workspace !== $("workspace").value.trim()) {
+    if (!await persistWorkspace(workspace) || !sameSelection()) return null;
+  }
   if (workspace) localStorage.setItem("owo.workspace", workspace);
-  const creationSessionId = state.sessionId, creationSelection = state.selectionVersion;
+  const model = getHomeModel();
+  const runtimeModel = ModelRouting.effectiveDefaultModel(state.settings || {});
+  const modelOverride = model !== runtimeModel || model === state.homeModelPreference ? model : null;
   const session = await api("/session", {
     method: "POST",
-    body: JSON.stringify(
-      ModelRouting.buildCreateSessionRequest(
-        workspace,
-        state.pendingModelOverride,
-        state.sessionMode,
-        state.pendingSystemPrompt
-      )
-    ),
+    body: JSON.stringify(ModelRouting.buildCreateSessionRequest(
+      workspace,
+      modelOverride,
+      mode,
+      carryDraft ? state.pendingSystemPrompt : ""
+    )),
   });
-  if (state.sessionId !== creationSessionId || state.selectionVersion !== creationSelection) {
-    showToast("新对话已创建，当前会话已变化；请从列表选择新对话", "info");
+  if (!sameSelection()) {
+    showToast(mode === "chat" ? "新对话已创建，可从对话列表打开" : "新任务已创建，可从工作区列表打开", "info");
     await refreshSessions(state.sessionId);
     return null;
   }
-  state.pendingModelOverride = null;
-  // 提示词已随创建请求写入会话，清掉待应用值（selectSession 会从 detail 读回）。
-  state.pendingSystemPrompt = "";
-  const loading = selectSession(session.id);
+  const loading = selectSession(session.id, false, { mode, carryDraft });
   const selectionVersion = state.selectionVersion;
   await loading;
   if (state.sessionId !== session.id || state.selectionVersion !== selectionVersion) return null;
-  showToast("新对话已就绪");
-  syncSessionWelcome();
-  return {id: session.id, selectionVersion};
+  return { id: session.id, selectionVersion };
 }
 
-// 进入时自动恢复上次的对话：优先 localStorage 记忆，其次最近更新的会话；
-// 都没有则保持空状态，不强制用户手动切换。
-// 只在当前工作区内恢复：当前工作区是用户的选择，不能被上一条别的目录的会话悄悄改写。
-// 别的目录的会话仍可从侧栏打开，打开时 selectSession 会把芯片切到该会话的工作区。
 async function restoreLastSession() {
   if (state.sessionId) return;
+  const mode = currentSessionMode();
   const selectionVersion = state.selectionVersion;
   try {
     const sessions = (state.sessionsKnown ? state.sessionIndex : await api("/sessions")) || [];
     if (selectionVersion !== state.selectionVersion) return;
-    const workspaceInput = $("workspace");
-    const currentWorkspace = String(workspaceInput?.value || "").trim();
-    // 没有显式工作区时保持空状态，不从历史会话里“猜”一个工作区（尤其不能
-    // 因为最近会话在 D:\牛来 就默认把新任务落到那里）。用户点侧栏会话才是
-    // 明确选择；启动/刷新不替用户做这个决定。
-    if (!currentWorkspace) return;
-    const currentKey = workspacePathKey(currentWorkspace);
-    const inCurrentWorkspace = (session) =>
-      !currentKey || workspacePathKey(session.workspace) === currentKey;
-    const last = localStorage.getItem("owo.lastSession");
-    // 空会话只有「会话 xxxx」占位标题，不该在启动时被恢复成当前会话，
-    // 也不该成为兜底项——否则刷新后会回到一个侧栏里看不见的空对话。
-    const restorable = (session) =>
-      !session.archived && inCurrentWorkspace(session) && !owoSessionHasAutoTitle(session);
-    const rememberedSession = last
-      ? sessions.find((session) => session.id === last && restorable(session))
-      : null;
-    if (last && !rememberedSession) localStorage.removeItem("owo.lastSession");
-    const remembered = rememberedSession ? rememberedSession.id : null;
-    const fallback = sessions.find(restorable);
-    const target = remembered || (fallback && fallback.id);
-    if (!target) return;
-    await selectSession(target);
+    const id = rememberedModeSession(mode, sessions);
+    if (id) await selectSession(id, false, { mode });
   } catch (_) {
-    /* 恢复失败保持空状态，不打扰用户 */
+    /* 无法恢复时保留空白输入页。 */
   }
 }
 
@@ -2085,19 +2269,125 @@ function parseSseBlock(block) {
   return window.OwoTurnSse.parseBlock(block);
 }
 
-function rememberTurnFacts(sessionId, stats) {
+function rememberTurnFacts(sessionId, stats, turnId) {
   if (!state.completedTurnFacts) state.completedTurnFacts = new Map();
   const facts = window.OwoCompletionRecord?.fromTurnStats(stats) || {};
   const status = stats?.completion_status;
-  state.completedTurnFacts.set(sessionId, { ...facts, outcome: status === "aborted" ? "cancelled" : status === "blocked" ? "failed" : "completed" });
+  state.completedTurnFacts.set(sessionId, { ...facts, turnId, outcome: status === "aborted" ? "cancelled" : status === "blocked" || stats?.type === "turn_failed" ? "failed" : "completed" });
   window.OwoStatusBar?.repaint();
 }
 
-async function sendPrompt() {
+function followupHasAttachments(turn) {
+  return state.attachments.length > 0 && JSON.stringify(state.attachments) !== turn?.attachmentDraft;
+}
+
+function renderFollowupQueue(turn, followup) {
+  const queueButton = $("queueFollowupBtn");
+  if (!queueButton) return;
+  queueButton.hidden = !turn?.turnId || turn.stopping || Boolean(followup) ||
+    !($("prompt").value || "").trim() || followupHasAttachments(turn);
+
+  const row = $("queuedFollowup");
+  row.hidden = !followup;
+  if (!followup) {
+    $("queuedFollowupText").textContent = "";
+    $("queuedFollowupText").removeAttribute("title");
+    return;
+  }
+  const label = {
+    waiting: "已排队 · 当前回合完成后发送",
+    ready: "已排队 · 准备发送",
+    held: "等待确认 · 可手动发送或撤回",
+    sending: "正在准备发送…",
+  }[followup.status];
+  const status = $("queuedFollowupStatus");
+  if (status.textContent !== label) status.textContent = label;
+  const text = $("queuedFollowupText");
+  if (text.textContent !== followup.prompt) {
+    text.textContent = followup.prompt;
+    text.title = followup.prompt;
+  }
+  $("sendFollowupBtn").hidden = followup.status !== "held" || Boolean(turn);
+}
+
+function queueFollowup() {
+  const turn = currentTurn();
+  const input = $("prompt");
+  const prompt = input.value.trim();
+  if (!turn?.turnId || turn.stopping || (!prompt && !followupHasAttachments(turn))) return;
+  if (state.queuedFollowups.has(state.sessionId)) {
+    showToast("此会话已有一条排队消息，请先发送或撤回");
+    return;
+  }
+  if (followupHasAttachments(turn)) {
+    showToast("排队支持纯文本，附件请在当前回合结束后发送");
+    return;
+  }
+  state.queuedFollowups.set(state.sessionId, { turnId: turn.turnId, prompt, status: "waiting" });
+  if (state.attachments.length) {
+    releaseAttachmentPreviews(state.attachments);
+    state.attachments = [];
+    renderAttachmentChips();
+  }
+  input.value = "";
+  input.focus();
+  updateComposerHint();
+  updateComposerRunning();
+}
+
+function followupCanSend(terminal) {
+  return terminal?.type === "turn_stats" &&
+    ["accepted", "response_complete", "candidate"].includes(terminal.completion_status);
+}
+
+function settleFollowup(sessionId, turnId, success) {
+  const followup = state.queuedFollowups.get(sessionId);
+  if (followup?.turnId === turnId && followup.status === "waiting") {
+    followup.status = success ? "ready" : "held";
+  }
+}
+
+async function sendQueuedFollowup(sessionId, manual = false) {
+  if (sessionId !== state.sessionId || state.followupSelectionReady !== state.selectionVersion || currentTurn()) return;
+  const followup = state.queuedFollowups.get(sessionId);
+  if (!followup || (followup.status !== "ready" && !(manual && followup.status === "held"))) return;
+  followup.status = "sending";
+  updateComposerRunning();
+  try {
+    await sendPrompt(followup);
+  } catch (error) {
+    if (sessionId === state.sessionId) showToast(friendlyError(error), "error");
+  } finally {
+    if (state.queuedFollowups.get(sessionId) === followup) followup.status = "held";
+    if (sessionId === state.sessionId) updateComposerRunning();
+  }
+}
+
+// Transcript and tool callbacks bind synchronously to their own session.
+function withTurnOutput(sessionId, turn, render) {
+  const previousTarget = writeTargetSid;
+  const previousTurn = state.turn;
+  const previousToolRun = state.toolRun;
+  writeTargetSid = sessionId;
+  state.turn = turn;
+  state.toolRun = turn.toolRun || null;
+  try {
+    render();
+  } finally {
+    turn.toolRun = state.toolRun;
+    writeTargetSid = previousTarget;
+    state.turn = previousTurn;
+    state.toolRun = previousToolRun;
+  }
+}
+
+async function sendPrompt(queued = null) {
+  if (!queued && state.queuedFollowups.get(state.sessionId)?.status === "sending") return;
   const promptInput = $("prompt");
-  const promptValue = promptInput.value;
+  const promptValue = queued?.prompt ?? promptInput.value;
   const prompt = promptValue.trim();
-  if (!prompt && !state.attachments.length) return;
+  const submittedAttachments = queued ? [] : state.attachments;
+  if (!prompt && !submittedAttachments.length) return;
   // 配置门与输入校验先于自动建会话，避免空提交或未配置服务时留下空线程。
   // The composer can collect a draft before a workspace is chosen. Sending the
   // first prompt should open the project picker directly instead of surfacing a
@@ -2105,14 +2395,16 @@ async function sendPrompt() {
   // 对话不需要项目目录；Work 模式仍需先选工作区，避免把任务落到意外目录。
   const chatMode = typeof currentSessionMode === "function" && currentSessionMode() === "chat";
   if (!state.sessionId && !$("workspace").value.trim() && !chatMode) {
-    showToast("请先在顶部文件夹入口选择项目工作区", "info");
-    openWorkspaceMenu($("trayProjectBtn"));
+    showToast("请先选择项目文件夹", "info");
+    openWorkspaceMenu($("composerProjectBtn"));
     return;
   }
   const sourceSessionId = state.sessionId, sourceSelection = state.selectionVersion;
   const requestedModel = getComposerModel();
-  const draftAttachments = JSON.stringify(state.attachments);
-  const sameDraft = () => promptInput.value === promptValue && getComposerModel() === requestedModel && JSON.stringify(state.attachments) === draftAttachments;
+  const draftAttachments = JSON.stringify(submittedAttachments);
+  const sameDraft = () => getComposerModel() === requestedModel && (queued
+    ? state.queuedFollowups.get(sourceSessionId) === queued
+    : promptInput.value === promptValue && JSON.stringify(state.attachments) === draftAttachments);
   const sameSelection = () => state.sessionId === sourceSessionId && state.selectionVersion === sourceSelection;
   const changedDraft = () => showToast("会话或输入已变化，请检查当前草稿后重新发送", "error");
   let modelConnection;
@@ -2140,10 +2432,15 @@ async function sendPrompt() {
       return;
     }
     if (capabilities?.constraints?.model_input_preflight === true) {
-      await preflightModelInput(sourceSessionId, state.attachments, modelConnection, requestedModel, undefined,
+      await preflightModelInput(sourceSessionId, submittedAttachments, modelConnection, requestedModel, undefined,
         sameInput);
     }
   } catch (error) {
+    if (!sameSelection()) {
+      if (!queued) changedDraft();
+      return;
+    }
+    if (queued && state.queuedFollowups.get(sourceSessionId) !== queued) return;
     const message = friendlyError(error);
     showToast(message, "error");
     addMessage("system", `本次未发送：${message}`);
@@ -2157,7 +2454,7 @@ async function sendPrompt() {
   // （Codex 的做法：输入框永远可用，发送时兜底建线程）。
   if (!state.sessionId) {
     try {
-      const created = await promptSessionStart.run(() => newSession());
+      const created = await promptSessionStart.run(() => newSession(), sourceSelection);
       if (!created || state.sessionId !== created.id || state.selectionVersion !== created.selectionVersion || !sameDraft() || !sameConnection()) { changedDraft(); return; }
     } catch (error) {
       showToast(`创建会话失败：${friendlyError(error)}`, "error");
@@ -2172,7 +2469,7 @@ async function sendPrompt() {
   }
   let attachmentInput;
   try {
-    attachmentInput = window.OwoAttachmentUpload.turnInput(state.attachments);
+    attachmentInput = window.OwoAttachmentUpload.turnInput(submittedAttachments);
     if (attachmentInput.content_parts.length && state.capabilities?.constraints?.structured_input_parts !== true) {
       throw new Error("当前核心不支持结构化附件输入，请更新核心；本次未发送");
     }
@@ -2183,24 +2480,28 @@ async function sendPrompt() {
     addMessage("system", `本次未发送：${message}`);
     return;
   }
-  if (promptInput.value === promptValue) promptInput.value = "";
+  if (queued) state.queuedFollowups.delete(sourceSessionId);
+  else if (promptInput.value === promptValue) promptInput.value = "";
   updateComposerHint();
   // 主动发送：回到跟随底部（此前上滑过也要跟住新回合）。
   state.autoScroll = true;
   updateScrollBottomBtn();
   const inputMessage = {role: "user", input: {prompt, content_parts: attachmentInput.content_parts, legacy_attachments: attachmentInput.attachments}};
-  const userBubble = addMessage("user", prompt);
-  if (window.OwoHistoryInput) window.OwoHistoryInput.render(userBubble, inputMessage, state.attachments);
+  const userSessionId = state.sessionId;
+  const previousWriteTarget = writeTargetSid;
+  let userBubble;
+  try {
+    writeTargetSid = userSessionId;
+    userBubble = addMessage("user", prompt);
+  } finally {
+    writeTargetSid = previousWriteTarget;
+  }
+  if (window.OwoHistoryInput) window.OwoHistoryInput.render(userBubble, inputMessage, submittedAttachments, row => attachmentCard({...row,preview_url:""}, userSessionId));
   if (!state.lastSessionPrompts) state.lastSessionPrompts = new Map();
   state.lastSessionPrompts.set(state.sessionId, prompt);
   const { attachments, content_parts } = attachmentInput;
   if (!state.lastSessionInputs) state.lastSessionInputs = new Map();
   state.lastSessionInputs.set(state.sessionId, inputMessage);
-  // 首轮先补一个可读标题：重命名与回合共用会话锁，放在发送前才不会等整轮结束。
-  if (typeof autoTitleSession === "function") await autoTitleSession(state.sessionId, prompt);
-  if (attachments.length + content_parts.length) {
-    addMessage("system", `附带 ${attachments.length + content_parts.length} 个附件`);
-  }
   // 助手气泡按需创建：让思考块/工具分组先于回答出现，保持时间顺序。
   // streamingBody 单独记引用：流式更新只重写 .message-body（与历史回放同一结构），
   // 整体 innerHTML 会把包装器抹掉，导致实时消息丢失正文字号/行距样式（回放却正常）。
@@ -2211,7 +2512,7 @@ async function sendPrompt() {
       streaming = addMessage("assistant", "");
       streamingBody = streaming.querySelector(".message-body");
     }
-    return streaming;
+    return streamingBody || streaming;
   };
   let assistantText = "";
   let failureDisplayed = false;
@@ -2219,7 +2520,6 @@ async function sendPrompt() {
   const answerRenderer = window.OwoStreamRender
     ? window.OwoStreamRender.createStreamRenderer(renderMarkdown, { onPaint: bindCopyButtons })
     : null;
-  // （合并自 master 的兜底节流实现：answerRenderer 不可用 / catch-finally 收尾路径仍引用这些符号。）
   let streamFlushTimer = null;
   const flushStreamingNow = () => {
     if (streamFlushTimer) {
@@ -2230,7 +2530,7 @@ async function sendPrompt() {
     const target = streamingBody || streaming;
     target.innerHTML = renderMarkdown(assistantText);
     bindCopyButtons(target);
-    followScroll();
+    if (state.sessionId === turnSessionId) followScroll();
   };
   const scheduleStreamingFlush = () => {
     if (streamFlushTimer) return;
@@ -2239,43 +2539,43 @@ async function sendPrompt() {
       flushStreamingNow();
     }, 120);
   };
-  const turn = { tools: 0, failed: 0, modelCalls: 0, startedAt: Date.now(), server: null, card: null, files: new Set() };
-  state.turn = turn;
-
-  state.reading = true;
-  state.lastTurnOutcome = "";
-  state.abortController = new AbortController();
-  updateComposerRunning();
-  startRunStatus();
+  const mode = chatMode ? "chat" : "agent";
+  const turn = { mode, tools: 0, failed: 0, modelCalls: 0, startedAt: Date.now(), server: null, card: null, files: new Set() };
   // 流写入绑定发起回合的会话：切走后任务继续跑、输出留在原视图，切回即恢复。
   const turnSessionId = state.sessionId;
-  const turnSelection = state.selectionVersion;
-  writeTargetSid = turnSessionId;
-  state.activeTurns.set(turnSessionId, {
-    controller: state.abortController,
-    startedAt: Date.now(),
+  const activeEntry = {
+    controller: new AbortController(),
+    startedAt: turn.startedAt,
+    mode,
     turnId: (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const v = Math.floor(Math.random() * 16); return (c === "x" ? v : (v & 3) | 8).toString(16); }),
     prompt, phase: "thinking",
     requestedModel,
-  });
+    attachmentDraft: draftAttachments,
+  };
+  state.activeTurns.set(turnSessionId, activeEntry);
+  updateComposerRunning();
+  startRunStatus();
+  if (userBubble?.ownerDocument) {
+    attachUserMessageActions(userBubble, {sessionId:turnSessionId,content:prompt,message:inputMessage,
+      turnId:state.activeTurns.get(turnSessionId).turnId});
+  }
+  let confirmedCompletion = false;
   try {
-    const controller = state.abortController;
+    const controller = activeEntry.controller;
+    if (!queued && typeof autoTitleSession === "function") void autoTitleSession(turnSessionId, prompt);
     const response = await window.OwoApi.stream("/session/" + encodeURIComponent(turnSessionId) + "/turn", {
-      method: "POST", json: { prompt, attachments, content_parts, turn_id: state.activeTurns.get(turnSessionId).turnId, ...(modelConnection ? { model_connection: modelConnection } : {}) }, signal: controller.signal,
+      method: "POST", json: { prompt, attachments, content_parts, turn_id: activeEntry.turnId, ...(modelConnection ? { model_connection: modelConnection } : {}) }, signal: controller.signal,
     });
-    const handlePayload = (event, payload, meta) => {
-      writeTargetSid = turnSessionId;
-      const previousTurn = state.turn;
-      state.turn = turn;
-      try {
+    const handlePayload = (event, payload) => withTurnOutput(turnSessionId, turn, () => {
       switch (event) {
         case "reasoning_delta":
           setRunPhase("reasoning");
-          // 断线重放送来的是整段思考的快照，要替换而不是追加，否则会重复拼接。
-          pushReasoning(payload.delta || "", { replace: Boolean(meta && meta.replay) });
+          if (!turn.reasoningObserved) {
+            turn.reasoningObserved = true;
+            rememberReasoningModel(requestedModel);
+          }
           break;
         case "token_delta": {
-          finishThinking();
           setRunPhase("answering");
           assistantText += payload.delta || "";
           const bubble = ensureStreaming();
@@ -2294,9 +2594,16 @@ async function sendPrompt() {
             // 桌宠气泡带轮次，让「在想…」有进度感。
             setRunPhase("thinking", state.turn ? `第 ${state.turn.modelCalls} 轮思考…` : undefined);
           } else if (payload.message) {
-            addMessage("system", `[${payload.message}]`);
+            setRunPhase("thinking", String(payload.message));
           }
           break;
+        case "plan_update":
+          if (Array.isArray(payload.steps)) {
+            state.sessionPlans.set(turnSessionId, payload.steps);
+            if (state.sessionId === turnSessionId) syncTaskDetails();
+          }
+          break;
+        case "tool_start":
         case "tool_use":
           setRunPhase("tool", `正在执行工具：${payload.tool || "工具"}`);
           pushToolUse(payload);
@@ -2325,15 +2632,13 @@ async function sendPrompt() {
           break;
         case "turn_stats":
           turn.server = payload;
-          rememberTurnFacts(turnSessionId, payload);
-          finishThinking();
+          rememberTurnFacts(turnSessionId, payload, turn.turnId);
           settlePendingQuestion("ended");
-          stopRunStatus();
+          if (state.sessionId === turnSessionId) stopRunStatus();
           state.toolRun = null;
           renderTurnSummary(turnSessionId, turn);
           break;
         case "final": {
-          finishThinking();
           assistantText = payload.text || assistantText;
           // 终态文本是权威版本：丢掉未落盘的增量帧，避免旧文本覆盖 final。
           if (answerRenderer) answerRenderer.reset();
@@ -2342,15 +2647,13 @@ async function sendPrompt() {
           const bubble = ensureStreaming();
           bubble.innerHTML = renderMessage(assistantText);
           bindCopyButtons(bubble);
-          setRunPhase("thinking", "等待宿主验收…");
+          if (!chatMode) setRunPhase("thinking", "正在核对执行结果…");
           break;
         }
         case "turn_failed": {
           // 服务端失败终态：明确告诉用户失败原因与真实完成状态，不留在「执行中」。
           failureDisplayed = true;
-          stopRunStatus();
-          state.toolRun = null;
-          state.lastTurnOutcome = payload.completion_status === "aborted" ? "cancelled" : "failed";
+          if (state.sessionId === turnSessionId) stopRunStatus();
           turn.server = {
             completion_status: payload.completion_status,
             completion_record: payload.completion_record,
@@ -2363,7 +2666,7 @@ async function sendPrompt() {
             blocked: " · 存在阻断问题",
             aborted: " · 已取消",
           })[payload.completion_status] || "";
-          rememberTurnFacts(turnSessionId, turn.server);
+          rememberTurnFacts(turnSessionId, payload, turn.turnId);
           showTurnFailure((payload.message || "未知原因") + completionLabel);
           break;
         }
@@ -2371,8 +2674,7 @@ async function sendPrompt() {
           addEventChip("compact", "上下文已自动压缩", payload.summary || "");
           break;
       }
-      } finally { state.turn = previousTurn; }
-    };
+    });
 
     const result = await window.OwoTurnSse.consumeResponse(response, {
       onEvent: handlePayload,
@@ -2382,76 +2684,70 @@ async function sendPrompt() {
       ),
     });
     turn.completionStatus = result.completionStatus;
+    if (streaming && assistantText && result.stats) {
+      withTurnOutput(turnSessionId, turn, () => {
+        attachTurnDuration(streaming, result.stats);
+        followScroll();
+      });
+    }
+    confirmedCompletion = followupCanSend({ type: "turn_stats", completion_status: result.completionStatus });
     const facts = state.completedTurnFacts?.get(turnSessionId);
     if (facts) facts.outcome = result.completionStatus === "aborted" ? "cancelled" : result.completionStatus === "blocked" ? "failed" : "completed";
     if (result.completionStatus !== "aborted") window.OwoNotificationSound?.play(loadLocalPrefs().sound);
-    state.lastTurnOutcome = result.completionStatus === "aborted"
-      ? "cancelled"
-      : ["unverified", "blocked"].includes(result.completionStatus) ? "failed" : "completed";
-    writeTargetSid = turnSessionId;
-    hideApproval();
     // A background completion must not clear another conversation's draft,
     // or an attachment added while this turn was running.
-    if (state.sessionId === turnSessionId && state.selectionVersion === turnSelection && JSON.stringify(state.attachments) === draftAttachments) {
-      releaseAttachmentPreviews(state.attachments);
-      state.attachments = [];
-      renderAttachmentChips();
+    if (!queued) {
+      const visible = state.sessionId === turnSessionId;
+      const savedDraft = visible ? null : state.composerDrafts?.get(turnSessionId);
+      const currentAttachments = visible ? state.attachments : savedDraft?.attachments;
+      if (currentAttachments === submittedAttachments && JSON.stringify(currentAttachments) === draftAttachments) {
+        releaseAttachmentPreviews(currentAttachments);
+        if (visible) {
+          state.attachments = [];
+          renderAttachmentChips();
+        } else if (savedDraft) {
+          savedDraft.attachments = [];
+        }
+      }
     }
     await refreshSessions(state.sessionId);
     await refreshDiff(state.sessionId);
     await refreshSessionContext(state.sessionId);
   } catch (error) {
-    writeTargetSid = turnSessionId;
-    // 失败/中断前先把已生成的部分内容冲刷出来（有内容时保留在气泡里），再撤销节流。
-    flushStreamingNow();
+    withTurnOutput(turnSessionId, turn, flushStreamingNow);
     if (!assistantText && streaming) streaming.remove();
-    if (error.name !== "AbortError" && error.completionStatus !== "aborted") {
-      window.OwoNotificationSound?.play(loadLocalPrefs().sound);
-      state.lastTurnOutcome = "failed";
+    withTurnOutput(turnSessionId, turn, () => {
       if (!state.completedTurnFacts) state.completedTurnFacts = new Map();
-      state.completedTurnFacts.set(turnSessionId, { ...(state.completedTurnFacts.get(turnSessionId) || {}), outcome: "failed" });
-      if (!failureDisplayed) showTurnFailure(error.message);
-    } else if (error.completionStatus === "aborted") {
-      state.lastTurnOutcome = "cancelled";
-      if (!state.completedTurnFacts) state.completedTurnFacts = new Map();
-      state.completedTurnFacts.set(turnSessionId, { ...(state.completedTurnFacts.get(turnSessionId) || {}), outcome: "cancelled" });
-      addEventChip("stop", "宿主已停止此回合", "已产生的文件变更可能保留，请在证据页查看。");
-    } else {
-      if (!state.completedTurnFacts) state.completedTurnFacts = new Map();
-      state.completedTurnFacts.set(turnSessionId, { outcome: "interrupted", lastExecutionModel: "", lastCompletionRecord: null });
-      showTurnFailure("连接已中断；宿主是否结束尚未确认，请重新打开会话查看。");
-    }
+      const previous = state.completedTurnFacts.get(turnSessionId);
+      if (error.completionStatus === "aborted") {
+        state.completedTurnFacts.set(turnSessionId, { ...previous, outcome: "cancelled" });
+        addEventChip("stop", "宿主已停止此回合", chatMode ? "" : "已产生的文件变更可能保留，可在运行详情中查看。");
+      } else if (error.name !== "AbortError") {
+        window.OwoNotificationSound?.play(loadLocalPrefs().sound);
+        state.completedTurnFacts.set(turnSessionId, { ...previous, outcome: "failed" });
+        if (!failureDisplayed) showTurnFailure(error.message);
+      } else {
+        state.completedTurnFacts.set(turnSessionId, { outcome: "interrupted", lastExecutionModel: "", lastCompletionRecord: null });
+        showTurnFailure("连接已中断；宿主是否结束尚未确认，请重新打开会话查看。");
+      }
+    });
   } finally {
-    // 断流/取消/异常也要把最后一批增量落到 DOM，不能丢用户已经看到的文本。
     if (answerRenderer) answerRenderer.flush();
-    if (turnSessionId) {
-      state.activeTurns.delete(turnSessionId);
-      if (writeTargetSid === turnSessionId) writeTargetSid = null;
-    }
-    // 视图级收尾只在本回合仍属于「当前视图会话」时执行：并行回合下，
-    // 后台会话结束不能把前台会话的流式句柄/状态条/审批卡一起清掉。
-    const isVisible = state.sessionId === turnSessionId;
-    // 收尾兜底：仍挂着的节流渲染立即落地（终态大多已冲刷；中断/异常路径在此补齐）。
     if (streamFlushTimer && streaming) {
       clearTimeout(streamFlushTimer);
       streamFlushTimer = null;
-      const target = streamingBody || streaming;
-      target.innerHTML = renderMarkdown(assistantText);
-      bindCopyButtons(target);
+      withTurnOutput(turnSessionId, turn, flushStreamingNow);
     }
-    if (isVisible) {
-      hideApproval();
-      finishThinking();
-      // 终态兜底：任何路径（中断/异常/断流）结束后，未答的提问卡都必须显式作废。
-      settlePendingQuestion("aborted");
-      stopRunStatus();
-      resetRunBlocks();
-      state.turn = null;
-      state.abortController = null;
-    }
-    state.reading = state.activeTurns.size > 0;
+    if (streaming && assistantText) attachAssistantMessageActions(streaming, assistantText);
+    settlePendingQuestion("aborted", turnSessionId);
+    clearSessionApprovals(turnSessionId);
+    state.activeTurns.delete(turnSessionId);
+    settleFollowup(turnSessionId, activeEntry.turnId, confirmedCompletion && !activeEntry.stopping);
+    const isVisible = state.sessionId === turnSessionId;
+    if (isVisible) stopRunStatus();
     window.OwoStatusBar?.repaint();
     updateComposerRunning();
+    if (isVisible) void sendQueuedFollowup(turnSessionId);
   }
 }
 
@@ -2462,48 +2758,119 @@ function releaseAttachmentPreviews(attachments) {
   }
 }
 
+async function openInputAttachment(sessionId, attachment) {
+  const body = document.createElement("div");
+  body.className = "input-attachment-preview";
+  const output = document.createElement("div");
+  output.textContent = "正在读取附件…";
+  output.setAttribute("aria-live", "polite");
+  body.appendChild(output);
+  const maxPreview = 8 * 1024 * 1024;
+  const id = encodeURIComponent(attachment.id);
+  const raw = "/artifacts/" + id + "/content?raw=true";
+  const part = attachment.content_part;
+  const name = attachment.name || "附件";
+  const controller = new AbortController();
+  let modalClosed = false;
+  const download = async () => {
+    try {
+      const blob = await window.OwoApi.download(raw, {maxResponseBytes: 24 * 1024 * 1024, signal: controller.signal});
+      if (modalClosed) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (!modalClosed) showToast("下载失败：" + friendlyError(error), "error");
+    }
+  };
+  const actions = [{label:"关闭",onClick:({close}) => close()}];
+  if (part?.asset) actions.unshift({label:"下载原件",onClick:download});
+  openModal({title:name,body,actions,onClose:() => {modalClosed = true;controller.abort();}});
+  try {
+    const renderer = window.OwoArtifactPreview;
+    const viewer = renderer.textKind(name);
+    let data;
+    if (part?.type === "text") {
+      data = {viewer:"text",content:part.text};
+    } else if (!part?.asset) {
+      output.textContent = "旧附件缺少版本信息。重新上传即可预览。";
+      return;
+    } else if (viewer && viewer !== "svg_text") {
+      if (attachment.size > 256 * 1024) throw new Error("正文超过 256 KiB，可下载原件");
+      const bytes = await window.OwoApi.download(raw, {maxResponseBytes:256 * 1024,signal:controller.signal});
+      const contents = new Uint8Array(await bytes.arrayBuffer());
+      const digest = await crypto.subtle.digest("SHA-256", contents);
+      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,"0")).join("");
+      if (hash !== part.asset.sha256) throw new Error("附件内容与此消息的版本不一致");
+      data = {viewer,content:new TextDecoder("utf-8",{fatal:true}).decode(contents)};
+    } else {
+      if (!/\.(pdf|docx|xlsx|pptx|png|jpe?g|gif|webp)$/i.test(name)) {
+        output.textContent = "此文件类型可下载查看。";
+        return;
+      }
+      if (attachment.size > maxPreview) throw new Error("文件超过 8 MiB，可下载原件");
+      data = await api("/session/" + encodeURIComponent(sessionId) + "/attachments?preview=" + id,
+        {signal:controller.signal});
+      if (data.artifact_id !== attachment.id || data.sha256 !== part.asset.sha256) {
+        throw new Error("附件与此消息的版本不一致");
+      }
+    }
+    if (!modalClosed) renderer.render(output, data);
+  } catch (error) {
+    if (!modalClosed) output.textContent = "预览失败：" + (error.message || error);
+  }
+}
+
+function attachmentCard(attachment, sessionId, onRemove) {
+  const chip = document.createElement("span");
+  chip.className = "chip has-preview input-attachment-card";
+  const name = String(attachment.name || "附件");
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "input-attachment-open";
+  open.title = "预览 " + name;
+  if (attachment.preview_url && String(attachment.mime).startsWith("image/")) {
+    const image = document.createElement("img");
+    image.className = "attachment-thumb";
+    image.src = attachment.preview_url;
+    image.alt = "";
+    open.appendChild(image);
+  } else {
+    const kind = document.createElement("span");
+    kind.className = "attachment-kind";
+    kind.textContent = name.includes(".") ? name.split(".").pop().slice(0,4).toUpperCase() : "FILE";
+    open.appendChild(kind);
+  }
+  const label = document.createElement("span");
+  label.className = "input-attachment-name";
+  label.textContent = name;
+  open.appendChild(label);
+  open.addEventListener("click", () => openInputAttachment(sessionId, attachment));
+  chip.appendChild(open);
+  if (onRemove) {
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "input-attachment-remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "移除 " + name);
+    remove.addEventListener("click", onRemove);
+    chip.appendChild(remove);
+  }
+  return chip;
+}
+
 function renderAttachmentChips() {
   const container = $("attachmentChips");
-  container.innerHTML = "";
-  for (const attachment of state.attachments) {
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    const mime = String(attachment.mime || "attachment").toLowerCase();
-    const name = String(attachment.name || "附件");
-    const hint = window.OwoAttachmentUpload?.documentHint?.(attachment) || "";
-    const extension = name.includes(".") ? name.split(".").pop().slice(0, 4).toUpperCase() : "FILE";
-    chip.title = `${mime}${hint}${hint ? "；" : "；"}点击移除附件`;
-    chip.setAttribute("aria-label", `${name}；${chip.title}`);
-    if (mime.startsWith("image/") && attachment.preview_url) {
-      const thumbnail = document.createElement("img");
-      thumbnail.className = "attachment-thumb";
-      thumbnail.src = attachment.preview_url;
-      thumbnail.alt = "";
-      chip.classList.add("has-preview");
-      chip.appendChild(thumbnail);
-    } else {
-      const kind = document.createElement("span");
-      kind.className = "attachment-kind";
-      kind.textContent = extension;
-      chip.classList.add("has-preview");
-      chip.appendChild(kind);
-    }
-    const label = document.createElement("span");
-    label.textContent = name;
-    chip.appendChild(label);
-    const remove = document.createElement("span");
-    remove.textContent = "×";
-    remove.setAttribute("aria-hidden", "true");
-    chip.appendChild(remove);
-    chip.addEventListener("click", () => {
-      if (attachment.preview_url) URL.revokeObjectURL(attachment.preview_url);
-      state.attachments = state.attachments.filter(
-        (item) => item.id !== attachment.id
-      );
+  container.replaceChildren(...state.attachments.map(attachment =>
+    attachmentCard(attachment, state.sessionId, () => {
+      releaseAttachmentPreviews([attachment]);
+      state.attachments = state.attachments.filter(item => item.id !== attachment.id);
       renderAttachmentChips();
-    });
-    container.appendChild(chip);
-  }
+    })
+  ));
 }
 
 async function ensureAttachmentSession() {
@@ -2511,7 +2878,7 @@ async function ensureAttachmentSession() {
     return { id: state.sessionId, selectionVersion: state.selectionVersion };
   }
   // 与首条消息发送共用同一把会话创建锁：先选附件再按发送时，不会创建两个空会话。
-  const created = await promptSessionStart.run(() => newSession());
+  const created = await promptSessionStart.run(() => newSession(), state.selectionVersion);
   if (!created?.id) throw new Error("新会话尚未就绪，请稍后重试附件");
   return created;
 }
@@ -2529,8 +2896,8 @@ async function uploadAttachments(files) {
   }
   const chatMode = typeof currentSessionMode === "function" && currentSessionMode() === "chat";
   if (!state.sessionId && !$("workspace").value.trim() && !chatMode) {
-    showToast("请先在顶部文件夹入口选择项目工作区", "info");
-    openWorkspaceMenu($("trayProjectBtn"));
+    showToast("请先选择项目文件夹", "info");
+    openWorkspaceMenu($("composerProjectBtn"));
     return;
   }
   let created;
@@ -2578,10 +2945,14 @@ const APPROVAL_TIMEOUT_MS = 300000;
 const APPROVAL_URGENT_MS = 60000;
 // 原始标题（无待审批时恢复用）；取不到就留空，标题改写自动跳过。
 const BASE_DOC_TITLE = typeof document !== "undefined" ? (document.title || "") : "";
+let approvalQueueRevision = 0;
+let approvalReadId = 0;
+let appliedApprovalReadId = 0;
 
 function showApproval(payload) {
   const requestId = payload.request_id;
   if (!requestId) return;
+  approvalQueueRevision += 1;
   state.pendingApprovals.set(requestId, {
     tool: payload.tool || "",
     reason: payload.reason || "",
@@ -2638,8 +3009,16 @@ function renderApprovals() {
   const bar = $("approvalBar");
   if (!list || !bar) return;
   list.innerHTML = "";
-  const items = [...state.pendingApprovals.entries()];
+  const pending = [...state.pendingApprovals.entries()];
+  const waiting = new Set(pending.map(([, entry]) => entry.sessionId));
+  for (const dot of document.querySelectorAll("#sessionList .session-approval-dot")) {
+    dot.hidden = !waiting.has(dot.closest("[data-session-id]").dataset.sessionId);
+  }
+  const items = currentSessionMode() === "chat"
+    ? pending.filter(([, entry]) => entry.sessionId === state.sessionId && state.sessionId)
+    : pending;
   bar.classList.toggle("hidden", items.length === 0);
+  refreshModeActivity();
   let anyUrgent = false;
   if (items.length) {
     // 标题行：先说清"这是要你点头"，再列具体动作——审批卡本身要能自解释。
@@ -2658,7 +3037,11 @@ function renderApprovals() {
   }
   for (const [requestId, entry] of items) {
     const row = document.createElement("div");
-    row.className = "approval-item";
+    row.className = "approval-item" + (entry.submitting ? " is-submitting" : "");
+    // 任务中心按请求 ID 定位并聚焦这张卡片。
+    row.dataset.rid = requestId;
+    row.tabIndex = -1;
+    if (entry.submitting) row.setAttribute("aria-busy", "true");
     const content = document.createElement("div");
     content.className = "approval-item-content";
     const cross = entry.sessionId && entry.sessionId !== state.sessionId;
@@ -2703,6 +3086,11 @@ function renderApprovals() {
     deny.className = "deny";
     deny.textContent = "拒绝";
     deny.dataset.rid = requestId;
+    if (entry.submitting) {
+      allow.disabled = true;
+      deny.disabled = true;
+      (entry.submitting === "deny" ? deny : allow).textContent = "提交中…";
+    }
     const actions = document.createElement("div");
     actions.className = "approval-actions";
     const scope = document.createElement("select");
@@ -2720,16 +3108,18 @@ function renderApprovals() {
       option.textContent = label;
       scope.appendChild(option);
     }
+    if (entry.submitting) scope.disabled = true;
     actions.append(scope, allow, deny);
     row.append(content, timer, actions);
     list.appendChild(row);
   }
   bar.classList.toggle("urgent", anyUrgent);
+  if (typeof scheduleTaskCenterRecompute === "function") scheduleTaskCenterRecompute();
   // 用户可能已切到别的窗口：把待审批数量写进标题栏，任务栏也看得见。
   const baseTitle = owobotModeActive ? "OwOBot" : BASE_DOC_TITLE;
   if (typeof document !== "undefined" && baseTitle) {
-    document.title = items.length
-      ? `⚠ 待审批（${items.length}） · ${baseTitle}`
+    document.title = pending.length
+      ? `⚠ 待审批（${pending.length}） · ${baseTitle}`
       : baseTitle;
   }
 }
@@ -2754,10 +3144,9 @@ function approvalTimerText(remainMs) {
 function tickApprovalTimers() {
   if (state.pendingApprovals.size === 0) return;
   const rows = [...document.querySelectorAll("#approvalList .approval-item")];
-  const entries = [...state.pendingApprovals.values()];
   let anyUrgent = false;
-  rows.forEach((row, index) => {
-    const entry = entries[index];
+  rows.forEach((row) => {
+    const entry = state.pendingApprovals.get(row.dataset.rid);
     if (!entry) return;
     const timer = row.querySelector(".approval-timer");
     if (!timer) return;
@@ -2775,13 +3164,19 @@ setInterval(tickApprovalTimers, 1000);
 // 跨会话待审批同步：轮询服务端 pending 列表，把错过 SSE 事件/其它会话的审批并入队列；
 // 服务端已不存在的（已响应/超时/会话结束）同步移除，避免点了必 404 的僵尸卡。
 async function syncPendingApprovals() {
-  if (Date.now() < connectionUnavailableUntil) return;
+  const startedAt = Date.now();
+  if (startedAt < connectionUnavailableUntil) return false;
+  const revision = approvalQueueRevision;
+  const readId = ++approvalReadId;
   try {
     const data = await api("/approvals/pending");
-    const remote = Array.isArray(data && data.pending) ? data.pending : [];
+    if (revision !== approvalQueueRevision || readId < appliedApprovalReadId || !Array.isArray(data?.pending)) return false;
+    appliedApprovalReadId = readId;
+    const remote = data.pending.filter(item => item?.request_id);
+    const pendingIds = new Set(remote.map(item => item.request_id));
     let changed = false;
     for (const item of remote) {
-      if (!item.request_id || state.pendingApprovals.has(item.request_id)) continue;
+      if (state.pendingApprovals.has(item.request_id)) continue;
       state.pendingApprovals.set(item.request_id, {
         tool: item.tool || "",
         reason: item.args_summary || "",
@@ -2793,21 +3188,24 @@ async function syncPendingApprovals() {
       changed = true;
     }
     for (const requestId of [...state.pendingApprovals.keys()]) {
-      if (!remote.some((item) => item.request_id === requestId)) {
+      if (!pendingIds.has(requestId)) {
         state.pendingApprovals.delete(requestId);
         changed = true;
       }
     }
+    taskCenter?.updateApprovals(remote, startedAt);
     if (changed) renderApprovals();
+    return true;
   } catch {
-    /* 引擎未就绪时静默 */
+    return false;
   }
 }
 setInterval(syncPendingApprovals, 5000);
 
-function hideApproval() {
-  // 兼容旧调用（turn 终态）：清掉当前会话的待审批卡（该回合已结束，审批不再有意义）。
-  clearSessionApprovals(state.sessionId);
+function removePendingApproval(requestId) {
+  approvalQueueRevision += 1;
+  state.pendingApprovals.delete(requestId);
+  taskCenter?.removeApprovals({ requestId });
 }
 
 /// B1-5：审批终态回执（引擎侧已解决）——即时从队列移除卡片，并在时间线留下
@@ -2816,7 +3214,7 @@ function markApprovalResolved(payload) {
   const requestId = payload && payload.request_id;
   if (!requestId) return;
   const entry = state.pendingApprovals.get(requestId);
-  state.pendingApprovals.delete(requestId);
+  removePendingApproval(requestId);
   renderApprovals();
   const source = (payload && payload.source) || "user";
   // 用户自己点的允许/拒绝已有系统消息/事件 chip，不重复。
@@ -2831,6 +3229,7 @@ function markApprovalResolved(payload) {
 
 function clearSessionApprovals(sessionId) {
   if (!sessionId) return;
+  approvalQueueRevision += 1;
   let changed = false;
   for (const [requestId, entry] of state.pendingApprovals) {
     if (entry.sessionId === sessionId) {
@@ -2838,38 +3237,43 @@ function clearSessionApprovals(sessionId) {
       changed = true;
     }
   }
+  taskCenter?.removeApprovals({ sessionId });
   if (changed) renderApprovals();
 }
 
 async function respondApproval(requestId, allow, scope) {
   const entry = state.pendingApprovals.get(requestId);
-  if (!entry) return;
+  if (!entry || entry.submitting) return;
   const tool = entry.tool || "";
   const sessionId = entry.sessionId || state.sessionId;
-  state.pendingApprovals.delete(requestId);
+  // 提交期间卡片留在原位显示「提交中」，收到宿主回执后才收起；失败时保留卡片供重试。
+  entry.submitting = allow ? "allow" : "deny";
   renderApprovals();
-  // 审批提示写进卡片所属会话的视图（点卡时用户可能停在别的会话）。
-  const prevTarget = writeTargetSid;
-  writeTargetSid = sessionId;
+  const turn = state.activeTurns.get(sessionId) || {};
   try {
-    await api(`/session/${sessionId}/permission/${requestId}`, {
+    await api("/session/" + encodeURIComponent(sessionId) + "/permission/" + encodeURIComponent(requestId), {
       method: "POST",
       body: JSON.stringify(allow ? { allow: true, scope: scope || "once" } : { allow: false }),
     });
+    removePendingApproval(requestId);
+    renderApprovals();
     if (!allow) {
       // 拒绝是回合内的关键事件：写成时间线 chip，附工具与原因，便于事后复盘。
       // 允许则不写任何消息——审批卡消失 + 对应工具步骤转绿就是最直接的反馈，
       // 再补一条「已允许该操作」只会把对话流刷成权限日志。
-      addEventChip(
+      withTurnOutput(sessionId, turn, () => addEventChip(
         "deny",
         tool ? `已拒绝「${toolLabel(tool)}」` : "已拒绝该操作",
         tool ? `工具：${tool}` : "该工具调用已按你的选择拒绝执行。"
-      );
+      ));
     }
   } catch (error) {
-    addMessage("error", `审批失败：${error.message}`);
-  } finally {
-    writeTargetSid = prevTarget;
+    const current = state.pendingApprovals.get(requestId);
+    if (current) delete current.submitting;
+    // 404/409：宿主已不再等待这项审批（已处理、已超时或回合结束），按回执收起。
+    if (error && (error.status === 404 || error.status === 409)) removePendingApproval(requestId);
+    renderApprovals();
+    withTurnOutput(sessionId, turn, () => addMessage("error", `审批失败：${error.message}`));
   }
 }
 
@@ -2878,8 +3282,16 @@ async function respondApproval(requestId, allow, scope) {
 function showQuestionCard(payload) {
   const card = document.createElement("div");
   card.className = "msg question";
+  const sessionId = writeTargetSid || state.sessionId;
   card.dataset.questionId = payload.question_id || "";
-  state.pendingQuestion = payload.question_id || null;
+  card.dataset.sessionId = sessionId;
+  const turn = state.activeTurns.get(sessionId);
+  if (turn) {
+    turn.pendingQuestion = payload.question_id || null;
+    turn.pendingQuestionText = String(payload.question || "");
+    turn.pendingQuestionAt = Date.now();
+    if (typeof scheduleTaskCenterRecompute === "function") scheduleTaskCenterRecompute();
+  }
 
   const title = document.createElement("div");
   title.className = "question-title";
@@ -2919,38 +3331,35 @@ function showQuestionCard(payload) {
   card.appendChild(form);
 
   newMessageBlock(card);
-  input.focus();
+  if (sessionId === state.sessionId) input.focus();
 }
 
 async function submitQuestionAnswer(card, answer) {
-  const questionId = card.dataset.questionId;
+  const { questionId, sessionId } = card.dataset;
+  if (!sessionId || sessionId !== state.sessionId) return;
   const value = String(answer || "").trim();
-  if (!questionId || !value || card.dataset.answered === "1") return;
-  card.dataset.answered = "1";
-  // 立即锁定输入，避免重复提交；服务端 user_answered 事件补最终状态。
-  const form = card.querySelector(".question-form");
-  if (form) {
-    const input = form.querySelector("input");
-    if (input) input.disabled = true;
-    const button = form.querySelector("button");
-    if (button) button.disabled = true;
-  }
-  setRunPhase("thinking", "已提交回答，继续执行…");
+  if (!questionId || !value || card.dataset.submitting || card.classList.contains("is-answered")) return;
+  const controls = card.querySelectorAll("button, input");
+  card.dataset.submitting = "1";
+  for (const control of controls) control.disabled = true;
   try {
-    await api(`/session/${state.sessionId}/answer/${questionId}`, {
+    await api("/session/" + encodeURIComponent(sessionId) + "/answer/" + encodeURIComponent(questionId), {
       method: "POST",
-      body: JSON.stringify({ answer: value }),
+      body: JSON.stringify({ question_id: questionId, answer: value }),
     });
-    markQuestionResult(card, "user", value);
+    if (!card.classList.contains("is-answered")) markQuestionResult(card, "user", value);
   } catch (error) {
-    card.dataset.answered = "";
-    if (form) {
-      const input = form.querySelector("input");
-      if (input) input.disabled = false;
-      const button = form.querySelector("button");
-      if (button) button.disabled = false;
+    if (card.classList.contains("is-answered")) return;
+    if (error.status === 404) {
+      markQuestionResult(card, "unavailable", "");
+    } else if (sessionId === state.sessionId) {
+      showToast("回答提交失败：" + friendlyError(error), "error");
     }
-    addMessage("error", `回答提交失败：${friendlyError(error)}`);
+  } finally {
+    delete card.dataset.submitting;
+    if (!card.classList.contains("is-answered")) {
+      for (const control of controls) control.disabled = false;
+    }
   }
 }
 
@@ -2959,33 +3368,44 @@ function markQuestionAnswered(payload) {
   const card = document.querySelector(
     `.msg.question[data-question-id="${CSS.escape(questionId)}"]`
   );
-  if (!card) return;
-  if (state.pendingQuestion === questionId) state.pendingQuestion = null;
-  markQuestionResult(card, payload.source || "user", payload.answer || "");
+  if (card) markQuestionResult(card, payload.source || "user", payload.answer || "");
 }
 
 function markQuestionResult(card, source, answer) {
+  const { questionId, sessionId } = card.dataset;
+  const turn = state.activeTurns.get(sessionId);
+  if (turn?.pendingQuestion === questionId) {
+    turn.pendingQuestion = null;
+    if (typeof scheduleTaskCenterRecompute === "function") scheduleTaskCenterRecompute();
+    if (turn.phase === "asking") {
+      setRunPhase("thinking", source === "user" ? "已提交回答，继续执行…" : undefined, sessionId);
+    }
+  }
   card.classList.add("is-answered");
   const form = card.querySelector(".question-form");
   if (form) form.remove();
   const options = card.querySelector(".question-options");
   if (options) options.remove();
-  if (card.querySelector(".question-stamp")) return;
-  const stamp = document.createElement("div");
-  stamp.className = "question-stamp";
+  let stamp = card.querySelector(".question-stamp");
+  if (!stamp) {
+    stamp = document.createElement("div");
+    stamp.className = "question-stamp";
+    card.appendChild(stamp);
+  }
   if (source === "user") stamp.textContent = `已回答：${answer}`;
+  else if (source === "unavailable") stamp.textContent = "该提问已失效，可能已回答或超时";
   else if (source === "timeout") stamp.textContent = "提问长时间未回答，助手已按已有信息继续";
   else if (source === "aborted") stamp.textContent = "回合已中止，该提问作废";
   else stamp.textContent = "回合已结束，该提问作废";
-  card.appendChild(stamp);
 }
 
 /// 回合终态兜底：若提问卡仍未作答（SSE 断流/回合提前结束），显式作废，
 /// 不让界面上留一张还能输入的「僵尸提问卡」。
-function settlePendingQuestion(source = "ended") {
-  const questionId = state.pendingQuestion;
+function settlePendingQuestion(source = "ended", sessionId = writeTargetSid || state.sessionId) {
+  const turn = state.activeTurns.get(sessionId);
+  const questionId = turn?.pendingQuestion;
   if (!questionId) return;
-  state.pendingQuestion = null;
+  turn.pendingQuestion = null;
   const card = document.querySelector(
     `.msg.question[data-question-id="${CSS.escape(questionId)}"]`
   );
@@ -2998,14 +3418,17 @@ async function refreshDiff(sessionId) {
   const list = $("diffList");
   if (sessionId && sessionId !== state.sessionId) return;
   const generation = ++sessionDiffRefreshGeneration;
+  list.dataset.sessionId = sessionId || "";
+  list.dataset.state = sessionId ? "loading" : "idle";
   $("revertBtn").disabled = true;
   if (!sessionId) {
     list.innerHTML = '<li class="sub">开始任务后，可以在这里检查文件变化。</li>';
     return;
   }
   list.innerHTML = '<li class="sub">正在读取文件变化…</li>';
+  syncTaskDetails();
   try {
-    const diffs = await api(`/session/${sessionId}/diff`);
+    const diffs = await api("/session/" + encodeURIComponent(sessionId) + "/diff");
     if (generation !== sessionDiffRefreshGeneration || sessionId !== state.sessionId) return;
     list.innerHTML = "";
     let index = 0;
@@ -3041,16 +3464,34 @@ async function refreshDiff(sessionId) {
         button.setAttribute("aria-expanded", String(!hidden));
       });
       li.append(button, body);
+      const viewer = window.OwoArtifactPreview?.textKind(diff.path);
+      if (viewer && typeof diff.after === "string") {
+        const preview = document.createElement("details");
+        const title = document.createElement("summary");
+        title.textContent = "预览改动后的内容";
+        const output = document.createElement("div");
+        preview.append(title, output);
+        preview.addEventListener("toggle", () => {
+          if (!preview.open || output.childNodes.length) return;
+          if (new Blob([diff.after]).size > 262144) output.textContent = "正文超过 256 KiB，请查看原文件";
+          else window.OwoArtifactPreview.render(output, { viewer, content: diff.after });
+        });
+        li.append(preview);
+      }
       list.appendChild(li);
     }
     $("revertBtn").disabled = diffs.length === 0;
-    if (!diffs.length) list.innerHTML = '<li class="sub">本次会话没有文件改动。文字结果保留在对话中。</li>';
+    list.dataset.state = "ready";
+    if (!diffs.length) list.innerHTML = '<li class="sub">当前没有记录到文件变更。</li>';
+    syncTaskDetails();
     // G13：逐 hunk 审阅（服务端 /session/{id}/hunks + /hunks/apply）。
     // 失败不影响上面的整份 diff 视图（旧行为保持可用）。
     await renderHunkActions(sessionId, generation, list);
   } catch (_) {
     if (generation !== sessionDiffRefreshGeneration || sessionId !== state.sessionId) return;
-    list.innerHTML = '<li class="sub">暂时无法读取文件变化，请稍后重新打开会话。</li>';
+    list.dataset.state = "error";
+    list.innerHTML = '<li class="sub">暂时无法读取文件变化。</li>';
+    syncTaskDetails();
   }
 }
 
@@ -3350,7 +3791,7 @@ async function refreshObservations() {
       li.innerHTML =
         `<strong>${esc(observation.app_id)}｜${esc(observation.kind)}</strong>` +
         `<span class="sub">${esc(observation.summary)}</span>` +
-        `<span class="sub">${esc((observation.ts || "").slice(0, 19).replace("T", " "))}</span>`;
+        `<span class="sub">${esc(localTimeText(observation.ts, "full"))}</span>`;
       list.appendChild(li);
     }
     if (!(data.observations || []).length) list.innerHTML = '<li class="sub">暂无观察记录</li>';
@@ -3372,7 +3813,7 @@ async function recallMemory() {
       li.innerHTML =
         `<strong>${esc(hit.app_id || "")} ${score}</strong>` +
         `<span class="sub">${esc(hit.summary || "")}</span>` +
-        `<span class="sub">${esc((hit.ts || "").slice(0, 19).replace("T", " "))}</span>`;
+        `<span class="sub">${esc(localTimeText(hit.ts, "full"))}</span>`;
       list.appendChild(li);
     }
     if (!(data.hits || []).length) list.innerHTML = '<li class="sub">无匹配结果</li>';
@@ -3507,7 +3948,7 @@ async function refreshTraces() {
       li.innerHTML =
         `<strong>${index} ${esc(trace.prompt_preview || trace.prompt || "")}</strong>` +
         `<span class="sub">${final} ${(trace.duration_ms / 1000).toFixed(1)}s ｜ ${trace.steps} 步 ｜ ${esc(trace.model)}${usage}</span>` +
-        `<span class="sub">${esc((trace.started_at || "").slice(0, 19).replace("T", " "))}</span>`;
+        `<span class="sub">${esc(localTimeText(trace.started_at, "full"))}</span>`;
       li.addEventListener("click", () => showTrace(index));
       list.appendChild(li);
     }
@@ -3996,8 +4437,7 @@ function enterOwobotMode(task) {
   if (!root || !window.OwoPanels?.owobot) return false;
   if (task) window.OwoPanels.owobot.open(task);
   if (owobotModeActive) {
-    // 已在整窗：带任务就重挂载消费它，无任务保持当前画面，不重载 iframe。
-    if (task) mountPanel("owobot");
+    if (task || root.querySelector('[data-owobot-scope="project"]')) mountPanel("owobot");
     return true;
   }
   owobotModeActive = true;
@@ -4039,15 +4479,17 @@ function exitOwobotMode() {
   return true;
 }
 
-// 挂载顺序（与 index.html 的 script 引入顺序一致）。
+// 挂载顺序（与 index.html 的 script 引入顺序一致）。旧的 home / action-center 路由由
+// core/workbench-navigation.js 映射到任务中心；action-center 模块仍注册，供团队详情跨页刷新。
 const PANEL_ORDER = [
-  "home",
+  "task-center",
   "evidence",
   "notes",
   "automations",
   "plugin-market",
   "workflow",
   "custom-workflows",
+  "flow-studio",
   "playbook",
   "sharedcore",
   "goal",
@@ -4064,12 +4506,14 @@ const PANEL_ORDER = [
   "permissions",
   "action-center",
   "project-history",
+  "owobot-history",
   "project-launcher",
   "owobot",
   "about",
 ];
 
 function panelHelpers() {
+  const pathLabel = window.OwoWorkspaceDisplay?.pathLabel || String;
   const selectedModelConnection = () => ModelRouting.buildCustomModelConnection(getComposerModel(), loadCustomModels(), customModelKeys());
   return {
     baseUrl: API_BASE,
@@ -4083,11 +4527,45 @@ function panelHelpers() {
       taskFacts: taskNavigationFacts(),
     }),
     openPanel: openPanelById,
+    initialTab: panelMountTab,
+    openSessionAt,
+    openAgentTask: openAgentTaskById,
+    openEvidence,
+    openHome: () => showHomeView({ preserveSelection: true }),
+    taskCenter: taskCenterStore(),
+    formatTime: localTimeText,
     workspaceKey: workspacePathKey,
+    workspaceName: path => owoProjectAlias(pathLabel(path)) || workspaceLabel(pathLabel(path)),
+    workspacePathLabel: pathLabel,
+    pickCollaborationFolder: window.owo?.pickCollaborationFolder,
+    recentCollaborationFolders: () => {
+      const recent = (state.owobotLinks?.tasks || []).map(task => task.workspace);
+      const folders = new Map();
+      for (const path of recent.concat(recentWorkspaces())) {
+        const key = workspacePathKey(pathLabel(path));
+        if (key && !folders.has(key)) folders.set(key, path);
+        if (folders.size >= 8) break;
+      }
+      return [...folders.values()];
+    },
+    openCollabTask,
     // 面板里发起模型请求（如 AI 生成工作流）时要带上当前选择的模型连接：桌面端把
     // 密钥放在核心进程环境里，核心默认 provider 在只配了桌面自定义模型时是未配置的。
     selectedModel: getComposerModel,
     selectedModelConnection,
+    owobotModels: () => {
+      const catalog = composerModelCatalog();
+      return {
+        home: getHomeModel(catalog),
+        entries: window.OwoModelDisplay.orderEntries(catalog.entries)
+          .map(item => ({ ...item, label: window.OwoModelDisplay.label(item.id) })),
+      };
+    },
+    setHomeModel: rememberHomeModel,
+    openModelSettings: () => {
+      setSettingsPageVisible(true);
+      setSettingsTab("models");
+    },
     modelConnection: () => {
       try {
         return selectedModelConnection();
@@ -4100,9 +4578,12 @@ function panelHelpers() {
       const blob = await window.OwoApi.download("/artifacts/" + encodeURIComponent(id) + "/content?raw=true");
       const url = URL.createObjectURL(blob), link = document.createElement("a"); link.href = url; link.download = String(fileName || "artifact").split(/[\\/]/).pop().replace(/[<>:"|?*\x00-\x1f]/g, "_").slice(0, 180) || "artifact"; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
-    openChat: async () => { setSettingsPageVisible(false); showHomeView({ keepMode: true }); $("prompt").focus(); },
+    openChat: async () => { showHomeView({ mode: "chat" }); },
     openSession: async id => { setSettingsPageVisible(false); await selectSession(id); },
-    openTeam: id => { openPanelById("workswarm"); window.OwoPanels.workswarm.open(id); },
+    openTeam: (id, options) => {
+      if (!openPanelById("workswarm", { back: options && options.back })) throw new Error("团队详情页面不可用");
+      return window.OwoPanels.workswarm.open(id, options);
+    },
     openOwobot: task => { enterOwobotMode(task || null); },
     get(path, options) {
       const requestOptions = Object.assign({}, options || {});
@@ -4154,18 +4635,204 @@ function unmountActivePanel() {
 }
 
 /// 主侧栏的工作入口跟随当前功能页高亮（功能页内主侧栏常驻，用户始终知道自己在哪）。
-/// 工作台内部的页面统一点亮「工作台」；OwOBot 与自动化各自点亮对应的一级入口。
+/// 页面按所在位置点亮一级入口：任务中心、OwOBot、定时任务、工作流，或底部的设置。
 function markSidebarPanel(id) {
+  const rail = id ? window.OwoWorkbenchNavigation.railFor(id) : null;
   for (const button of document.querySelectorAll("#sidebar .codex-rail [data-workbench-panel], #sidebar .codex-sidebar [data-workbench-panel]")) {
     const panelId = button.dataset.workbenchPanel;
-    const current = Boolean(id) && (
-      panelId === id || (panelId === "home" && window.OwoWorkbenchNavigation.isWorkbenchPanel(id))
-    );
+    const current = Boolean(id) && (panelId === id || panelId === rail);
     button.classList.toggle("is-current", current);
     if (current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
+  const settings = $("codexSettingsEntry");
+  if (settings) {
+    settings.classList.toggle("is-current", rail === "settings");
+    if (rail === "settings") settings.setAttribute("aria-current", "page");
+    else settings.removeAttribute("aria-current");
+  }
   window.syncSidebarHome?.();
+}
+
+// ---------- 单层导航：页面标题、返回位置与旧路由 ----------
+// openPanelById 在调用 mountPanel 前写入本次挂载的上下文（返回目标、标题覆盖）。
+let nextMountOptions = null;
+let panelMountTab = "";
+
+function panelBackTarget(id, options) {
+  const back = options && options.back;
+  if (back && typeof back === "object" && typeof back.run === "function") return back;
+  if (back === "task-center") return { label: "任务中心", run: () => openPanelById("task-center") };
+  if (back === "owobot") return { label: "OwOBot", run: () => enterOwobotMode(null) };
+  if (back === "session" && options.sessionId) return { label: "当前任务", run: () => openSessionAt(options.sessionId) };
+  const parent = window.OwoWorkbenchNavigation.parentOf(id);
+  if (!parent) return null;
+  if (parent.kind === "settings") return { label: parent.label, run: () => openSettingsCategory(parent.tab) };
+  if (parent.kind === "owobot") return { label: parent.label, run: () => enterOwobotMode(null) };
+  if (parent.kind === "panel") return { label: parent.label, run: () => openPanelById(parent.id) };
+  if (parent.kind === "home") return { label: parent.label, run: () => showHomeView({ preserveSelection: true }) };
+  return null;
+}
+
+function framePanelHeader(id, panel, entry, options) {
+  const title = $("workbenchPanelTitle");
+  const description = $("workbenchPanelDescription");
+  if (title) title.textContent = (options && options.title) || entry?.title || panel.title || id;
+  if (description) description.textContent = (options && options.description) || entry?.description || "";
+  const back = panelBackTarget(id, options || {});
+  const button = $("workbenchPanelBack");
+  if (!button) return;
+  button.hidden = !back;
+  button.onclick = back ? () => { void Promise.resolve().then(() => back.run()).catch(error => showToast(friendlyError(error), "error")); } : null;
+  const label = $("workbenchPanelBackLabel");
+  if (label) label.textContent = back ? back.label : "";
+  button.setAttribute("aria-label", back ? "返回" + back.label : "返回");
+}
+
+/// 设置分类：旧权限链接与设置页内的入口都落在这里。
+function openSettingsCategory(tab) {
+  if (owobotModeActive) exitOwobotMode();
+  setSettingsPageVisible(true);
+  if (tab && typeof setSettingsTab === "function") setSettingsTab(tab);
+  return true;
+}
+
+/// 打开某个会话并定位到具体卡片（审批按请求 ID、提问按问题 ID）。
+async function openSessionAt(sessionId, options = {}) {
+  const id = String(sessionId || "");
+  if (!id) throw new Error("缺少会话标识");
+  if (options.focus === "approval" && options.requestId && !state.pendingApprovals.has(options.requestId)) {
+    const selection = state.selectionVersion;
+    const panel = currentPanel;
+    const approvalSynced = await syncPendingApprovals();
+    if (selection !== state.selectionVersion || panel !== currentPanel) return false;
+    if (!approvalSynced && !state.pendingApprovals.has(options.requestId)) {
+      throw new Error("暂时无法确认这项审批的状态，请刷新任务中心后重试");
+    }
+  }
+  const known = (state.sessionIndex || []).some(item => item && item.id === id) || state.activeTurns.has(id) ||
+    [...state.pendingApprovals.values()].some(entry => entry.sessionId === id);
+  if (!known) throw new Error("找不到这条会话，可能已被删除或归档");
+  if (owobotModeActive) exitOwobotMode();
+  if (document.body.classList.contains("tools-open") || document.body.classList.contains("settings-open") || document.body.classList.contains("panel-open")) {
+    setSettingsPageVisible(false);
+  }
+  if (state.sessionId !== id) await selectSession(id);
+  if (state.sessionId !== id) return false;
+  requestAnimationFrame(() => locateSessionTarget(id, options));
+  return true;
+}
+
+function locateSessionTarget(sessionId, options = {}) {
+  if (state.sessionId !== sessionId) return;
+  const flash = node => {
+    node.classList.add("is-located");
+    setTimeout(() => node.classList.remove("is-located"), 1800);
+  };
+  if (options.focus === "approval") {
+    renderApprovals();
+    const bar = $("approvalBar");
+    const rows = bar ? [...bar.querySelectorAll(".approval-item")] : [];
+    const entry = state.pendingApprovals.get(options.requestId);
+    const row = entry?.sessionId === sessionId && rows.find(item => item.dataset.rid === options.requestId);
+    if (!row) { showToast("这项审批已处理或已超时，结论留在原任务的时间线里。"); return; }
+    row.scrollIntoView({ block: "nearest" });
+    flash(row);
+    row.focus({ preventScroll: true });
+    return;
+  }
+  if (options.focus === "question") {
+    const view = sessionView(sessionId);
+    const cards = view ? [...view.querySelectorAll(".msg.question:not(.is-answered)")] : [];
+    const pendingId = state.activeTurns.get(sessionId)?.pendingQuestion;
+    const card = pendingId && pendingId === options.questionId && cards.find(item => item.dataset.questionId === pendingId);
+    if (!card) { showToast("这条提问已回答或已失效，结论留在原任务的时间线里。"); return; }
+    card.scrollIntoView({ block: "center" });
+    flash(card);
+    (card.querySelector(".question-options button, .question-form input") || card).focus({ preventScroll: true });
+  }
+}
+
+async function openAgentTaskById(id, options) {
+  if (!openPanelById("agent-tasks", Object.assign({ back: "task-center" }, options || {}))) throw new Error("持久任务页面不可用");
+  await window.OwoPanels["agent-tasks"].open(id);
+  return true;
+}
+
+/// 成果页始终带着来源身份打开：会话（及回合）、团队项目和产物版本；不再落到默认的团队页。
+function openEvidence(request) {
+  const panel = window.OwoPanels?.evidence;
+  if (!panel) return false;
+  const req = request && typeof request === "object" ? request : null;
+  if (typeof panel.open === "function") panel.open(req);
+  const options = { direct: true };
+  if (req && req.mode === "session") {
+    options.title = "任务成果";
+    options.description = "这次任务的文件变更、完成记录与验证依据";
+    options.back = req.back === "task-center" ? "task-center" : { label: "当前任务", run: () => openSessionAt(req.id) };
+  } else if (req && req.mode === "project") {
+    options.title = "团队交付";
+    options.description = "团队任务的产物、版本与评审记录";
+    options.back = req.back || "owobot";
+  }
+  return openPanelById("evidence", options);
+}
+
+/// 项目菜单 → 项目目标 / 项目笔记：沿用现有页面，返回时回到首页。
+function openProjectPage(id, workspace, label) {
+  const name = label || window.OwoWorkspaceDisplay?.alias(workspace) || "首页";
+  return openPanelById(id, {
+    back: { label: name, run: () => showHomeView({ mode: "agent", preserveSelection: true }) },
+    description: id === "notes" ? "笔记保存在本机，所有项目共用同一个笔记库" : "目标与执行计划保存在本机核心",
+  });
+}
+
+/// 协作任务：首页「新建」、输入区菜单与 OwOBot 都打开同一张表单，沿用现有启动方式。
+function openCollabTask(prefill) {
+  const launcher = window.OwoPanels?.["project-launcher"];
+  // 预填在挂载时读取：页面已挂着也会被这次挂载消费（mountPanel 总是重新挂载）。
+  if (launcher && typeof launcher.open === "function") launcher.open(prefill || null);
+  return openPanelById("project-launcher", { back: prefill && prefill.back });
+}
+
+// ---------- 任务中心数据：角标与列表共用同一个 store ----------
+let taskCenter = null;
+let taskCenterRecomputeTimer = null;
+function taskCenterUser() {
+  try { return String(localStorage.getItem("owo.user") || "").trim() || "本地用户"; } catch (_) { return "本地用户"; }
+}
+function taskCenterFacts() {
+  const approvals = [...state.pendingApprovals.entries()].map(([requestId, entry]) => ({
+    requestId, sessionId: entry.sessionId, tool: entry.tool, reason: entry.reason,
+    requestedAt: entry.requestedAt, submitting: entry.submitting || false,
+  }));
+  const activeTurns = [], questions = [];
+  for (const [sessionId, turn] of state.activeTurns) {
+    activeTurns.push({ sessionId, phase: turn.phase, mode: turn.mode, startedAt: turn.startedAt, prompt: turn.prompt, turnId: turn.turnId });
+    if (turn.pendingQuestion) {
+      questions.push({ sessionId, questionId: turn.pendingQuestion, text: turn.pendingQuestionText || "", askedAt: turn.pendingQuestionAt || 0 });
+    }
+  }
+  const sessions = Array.isArray(state.sessionIndex) ? state.sessionIndex : [];
+  const projects = [...new Set(sessions.filter(item => item && !item.archived && item.mode !== "chat" && item.workspace).map(item => item.workspace))];
+  return {
+    sessions, prompts: state.lastSessionPrompts, owobot: state.owobotLinks || null,
+    approvals, activeTurns, questions, projects, user: taskCenterUser(),
+    toolLabel: typeof toolLabel === "function" ? toolLabel : undefined,
+  };
+}
+function taskCenterStore() {
+  if (!taskCenter && window.OwoTaskCenterStore && window.OwoTaskWorkbench?.buildCenter) {
+    taskCenter = window.OwoTaskCenterStore.createTaskCenterStore({ get: path => api(path), facts: taskCenterFacts });
+  }
+  return taskCenter;
+}
+function scheduleTaskCenterRecompute() {
+  if (!taskCenter || taskCenterRecomputeTimer) return;
+  taskCenterRecomputeTimer = setTimeout(() => {
+    taskCenterRecomputeTimer = null;
+    taskCenter?.recompute();
+  }, 60);
 }
 const panelObserverScope = window.OwoObserverScope.createObserverScope();
 let stopPanelAccessibility = null;
@@ -4180,16 +4847,16 @@ function clearPanelLayoutObservers() {
 
 function mountPanel(id, writeHash = true) {
   clearPanelLayoutObservers();
+  if (id === "flow-studio" && flowDockMountedId) setFlowDockVisible(false);
   const panel = window.OwoPanels && window.OwoPanels[id];
   const previousRoot = $("panelRoot");
   if (!panel || !previousRoot) return;
   if (currentPanel) panelScrollPositions.set(currentPanel, previousRoot.scrollTop);
   document.body.classList.add("panel-open");
   const description = window.OwoWorkbenchNavigation.find(id);
-  const newTaskButton = $("workbenchPanelNewTask");
-  if (newTaskButton) newTaskButton.hidden = id === "project-launcher" || id === "owobot";
-  if ($("workbenchPanelTitle")) $("workbenchPanelTitle").textContent = description?.title || panel.title || id;
-  if ($("workbenchPanelDescription")) $("workbenchPanelDescription").textContent = description?.description || "";
+  const mountOptions = nextMountOptions || {};
+  nextMountOptions = null;
+  framePanelHeader(id, panel, description, mountOptions);
   // 每次替换根节点前都释放上一个实例，即使用户再次点开同一面板。
   // 工作流、目标云端订阅和 WorkSwarm 都有监听/SSE；同面板重挂载也必须 dispose。
   if (currentPanel) {
@@ -4204,21 +4871,6 @@ function mountPanel(id, writeHash = true) {
   // 引导时的默认挂载传 writeHash=false：否则地址栏被钉上 #notes，刷新后
   // applyDeepLink 又把它当深链 → 每次打开工作台都停在工具视图（用户实测反馈）。
   if (writeHash) workbenchView.setRoute(id);
-  // 切换页面时清掉上一页的筛选，避免新页面的主入口被旧关键词藏起来。
-  const panelSearch = $("panelSearch");
-  if (panelSearch && panelSearch.value) {
-    panelSearch.value = "";
-    filterPanelNavigation($("panelNav"), "");
-  }
-  for (const button of document.querySelectorAll("#panelNav button")) {
-    button.classList.toggle("active", button.dataset.panel === id);
-    if (button.dataset.panel === id) {
-      const section = button.closest("details");
-      if (section) { section.open = true; if (section.dataset.searchWasOpen != null) section.dataset.searchWasOpen = "true"; }
-    }
-    if (button.dataset.panel === id) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-  }
   const root = previousRoot.cloneNode(false);
   root.classList.toggle("owobot-panel-root", id === "owobot");
   previousRoot.replaceWith(root);
@@ -4239,12 +4891,14 @@ function mountPanel(id, writeHash = true) {
     retry.type = "button";
     retry.className = "secondary";
     retry.textContent = "重新加载此页面";
-    retry.addEventListener("click", () => mountPanel(id, writeHash));
+    retry.addEventListener("click", () => { nextMountOptions = mountOptions; mountPanel(id, writeHash); });
     card.append(title, detail, retry);
     root.appendChild(card);
     console.error("[panel] mount failed:", id, error && error.message ? error.message : "unknown");
   };
   try {
+    // 设置分类里的入口可直接打开页面内的某个分区（例如权限页的「已有授权」）。
+    panelMountTab = mountOptions.tab || "";
     window.OwoPanelRuntime.mount(panel, root, panelHelpers(), showMountError);
     if (id !== "owobot") layoutPanel(root);
     stopPanelAccessibility = window.OwoAccessibility?.watch(root);
@@ -4517,12 +5171,20 @@ function panelBlockIsWide(el) {
 
 function panelFromHash() {
   const id = (location.hash || "").replace(/^#/, "");
-  return id && window.OwoPanels && window.OwoPanels[id] ? id : null;
+  const route = id ? window.OwoWorkbenchNavigation.resolve(id) : null;
+  if (!route) return null;
+  if (route.kind === "settings") return id;
+  return window.OwoPanels && window.OwoPanels[route.id] ? id : null;
 }
 
-// 深链打开：确保工具视图可见，再把对应面板挂上。
-function openPanelById(id) {
-  if (!id || !window.OwoPanels || !window.OwoPanels[id]) return false;
+// 深链打开：确保工具视图可见，再把对应面板挂上。旧路由先映射到新位置：
+// 项目概览 / 待我处理 → 任务中心，权限中心 → 设置「工具与权限」（options.direct 打开具体页面）。
+function openPanelById(id, options = {}) {
+  const route = window.OwoWorkbenchNavigation.resolve(id, { direct: Boolean(options && options.direct) });
+  if (!route) return false;
+  if (route.kind === "settings") return openSettingsCategory(route.tab);
+  id = route.id;
+  if (!window.OwoPanels || !window.OwoPanels[id]) return false;
   // 输入区弹出菜单换页后不会自己关闭，会压在新面板上（截图里"选择模型"浮在OwOBot 上方）。
   if (typeof closeComposerMenu === "function") closeComposerMenu();
   // OwOBot 不进工作台工作区：导航、快捷搜索与 #owobot 深链都切换整窗模式。
@@ -4534,6 +5196,7 @@ function openPanelById(id) {
   window.OwoWorkbenchView.clearGroupFilters(document.body);
   setToolsVisible(true, true);
   // The focused page does not hydrate the hidden tools overview.
+  nextMountOptions = options && typeof options === "object" ? options : null;
   mountPanel(id);
   // 深链落到面板本身：扩展面板区在工具视图下方，需要滚动过去才算"打开"。
   const target = $("panelRoot");
@@ -4541,61 +5204,14 @@ function openPanelById(id) {
   return true;
 }
 
-function filterPanelNavigation(nav, query) {
-  const searching = Boolean(String(query || "").trim());
-  const matches = new Set(window.OwoWorkbenchNavigation.search(query, PANEL_ORDER).map(item => item.id));
-  for (const button of nav.querySelectorAll("button[data-panel]")) button.hidden = !matches.has(button.dataset.panel);
-  for (const section of nav.querySelectorAll(".workbench-nav-section")) {
-    if (searching && section.dataset.searchWasOpen == null) section.dataset.searchWasOpen = String(section.open);
-    const visible = Array.from(section.querySelectorAll("button[data-panel]")).some(button => !button.hidden);
-    section.hidden = !visible;
-    if (searching) section.open = visible;
-    else if (section.dataset.searchWasOpen != null) {
-      section.open = section.dataset.searchWasOpen === "true";
-      delete section.dataset.searchWasOpen;
-    }
-  }
-  const primary = nav.querySelector?.(".workbench-nav-primary");
-  if (primary) {
-    primary.hidden = !Array.from(primary.querySelectorAll("button[data-panel]")).some(button => !button.hidden);
-  }
-}
-
+// 工作台只有一层导航：左侧图标栏直达任务中心、OwOBot、定时任务和工作流，其余页面从
+// 新建菜单、OwOBot 协作菜单、设置分类或项目菜单进入。
 function initPanels() {
-  const nav = $("panelNav");
-  if (!nav) return;
   window.OwoPanels = window.OwoPanels || {};
   window.OwoPanels.baseUrl = API_BASE;
-  nav.innerHTML = "";
-  for (const group of window.OwoWorkbenchNavigation.sections(PANEL_ORDER)) {
-    if (!group.entries.length) continue;
-    const section = document.createElement(group.primary ? "div" : "details");
-    section.className = group.primary ? "workbench-nav-primary" : "workbench-nav-section";
-    if (group.primary) {
-      const heading = document.createElement("div");
-      heading.className = "workbench-nav-heading";
-      heading.textContent = group.label;
-      section.appendChild(heading);
-    } else {
-      const summary = document.createElement("summary");
-      summary.textContent = group.label;
-      section.appendChild(summary);
-    }
-    for (const entry of group.entries) {
-      const id = entry.id;
-      if (!window.OwoPanels[id]) continue;
-      const button = document.createElement("button");
-      button.textContent = entry.title;
-      button.title = entry.description;
-      button.dataset.panel = id;
-      button.addEventListener("click", () => openPanelById(id));
-      section.appendChild(button);
-    }
-    nav.appendChild(section);
-  }
-  $("panelSearch")?.addEventListener("input", (event) => filterPanelNavigation(nav, event.target.value));
-  // 保留有效的工具/设置深链；旧面板、拼错的 hash 不得劫持默认会话页。
-  const initialRoute = window.OwoWorkbenchView.resolveInitialRoute(location.hash, PANEL_ORDER);
+  // 保留有效的工具/设置深链；旧面板、拼错的 hash 不得劫持默认会话页。旧路由（home、
+  // action-center）按新位置处理。
+  const initialRoute = window.OwoWorkbenchView.resolveInitialRoute(location.hash, PANEL_ORDER.concat(window.OwoWorkbenchNavigation.legacyRoutes()));
   // 面板 hash 只用于当前会话内导航；工作台重新加载/重启后回到聊天首页，避免把上次的分栏布局误当成首屏。
   // 例外：#owobot 是整窗模式而非分栏布局，刷新后应留在 OwOBot。
   const rawHash = (location.hash || "").replace(/^#/, "");
@@ -4619,14 +5235,16 @@ window.addEventListener("popstate", () => {
   if (!applyDeepLink()) setSettingsPageVisible(false);
 });
 
+// 命令面板（Ctrl+K）：跨功能查找的唯一入口，每项注明它在新结构里的位置。
 function openWorkbenchSearch() {
-  const entries = window.OwoWorkbenchNavigation.search("", PANEL_ORDER).filter(item => window.OwoPanels?.[item.id]);
-  openModal({ title: "查找功能", body: '<label><span class="sr-only">搜索功能</span><input id="workbenchQuickSearch" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="workbenchQuickResults" autocomplete="off" placeholder="搜索任务、笔记、权限或工具…"></label><div id="workbenchQuickResults" class="workbench-quick-results" role="listbox" aria-label="功能列表">' + entries.map(item => '<button type="button" role="option" id="quick-panel-' + esc(item.id) + '" data-quick-panel="' + esc(item.id) + '"><strong>' + esc(item.title) + '</strong><span>' + esc(item.description) + '</span></button>').join("") + '</div><p id="workbenchQuickStatus" class="quick-navigation-status" role="status" aria-live="polite"></p><div class="quick-navigation-help"><span>↑ ↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></div>' });
+  const available = PANEL_ORDER.concat(["owobot", "custom-workflows", "automations"]);
+  const entries = window.OwoWorkbenchNavigation.search("", available).filter(item => window.OwoPanels?.[item.id]);
+  openModal({ title: "查找功能", body: '<label><span class="sr-only">搜索功能</span><input id="workbenchQuickSearch" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="workbenchQuickResults" autocomplete="off" placeholder="搜索任务中心、协作、权限或诊断…"></label><div id="workbenchQuickResults" class="workbench-quick-results" role="listbox" aria-label="功能列表">' + entries.map(item => '<button type="button" role="option" id="quick-panel-' + esc(item.id) + '" data-quick-panel="' + esc(item.id) + '"><strong>' + esc(item.title) + '</strong><span>' + esc(item.description) + " · " + esc(item.group) + '</span></button>').join("") + '</div><p id="workbenchQuickStatus" class="quick-navigation-status" role="status" aria-live="polite"></p><div class="quick-navigation-help"><span>↑ ↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></div>' });
   const body = $("modalBody");
   const buttons = Array.from(body.querySelectorAll("[data-quick-panel]"));
-  for (const button of buttons) button.addEventListener("click", () => { closeModal(); openPanelById(button.dataset.quickPanel); });
+  for (const button of buttons) button.addEventListener("click", () => { closeModal(); openPanelById(button.dataset.quickPanel, { direct: true }); });
   window.OwoQuickNavigation.bind($("workbenchQuickSearch"), buttons, $("workbenchQuickStatus"), query => {
-    const matches = new Set(window.OwoWorkbenchNavigation.search(query, PANEL_ORDER).map(item => item.id));
+    const matches = new Set(window.OwoWorkbenchNavigation.search(query, available).map(item => item.id));
     return button => matches.has(button.dataset.quickPanel);
   });
 }

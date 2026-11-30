@@ -595,7 +595,7 @@
   function provenanceLabel(provenance) {
     if (!provenance || typeof provenance !== "object") return "";
     var importedAt = String(provenance.imported_at || "");
-    var stamp = importedAt.length >= 16 ? importedAt.slice(5, 16).replace("T", " ") : importedAt;
+    var stamp = compactStamp(importedAt);
     var sha = String(provenance.sha256 || "").slice(0, 8);
     var parts = [];
     if (stamp) parts.push("导入@" + stamp);
@@ -603,9 +603,15 @@
     return parts.join(" · ");
   }
 
-  /** RFC3339 → `MM-DD HH:MM`（不足长度原样返回；不臆造本地时区）。 */
+  /** RFC3339 → 共享本地时间（core/local-time.js，与其他页面同一格式）；时间模块未加载时
+   *  回退为截取 `MM-DD HH:MM`；无法解析的值原样返回，不臆造日期。 */
   function compactStamp(value) {
     var text = String(value == null ? "" : value);
+    var clock = global.OwoLocalTime;
+    if (clock && typeof clock.format === "function") {
+      var local = clock.format(text, "short");
+      if (local) return local;
+    }
     return text.length >= 16 ? text.slice(5, 16).replace("T", " ") : text;
   }
 

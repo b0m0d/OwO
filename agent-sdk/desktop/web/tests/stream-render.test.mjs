@@ -127,7 +127,7 @@ test("app 的流式渲染接入合并器，终态与收尾都正确落盘", () =
   assert.match(app, /if \(answerRenderer\) answerRenderer\.flush\(\);/);
   // 恢复态（重放历史页）也走同一个合并器，并在中断时落盘。
   assert.match(app, /const renderer = window\.OwoStreamRender/);
-  assert.match(app, /if \(renderer\) \{\s*renderer\.update\(bubble, text\);/);
+  assert.match(app, /if \(renderer\) \{\s*renderer\.update\(body, text\);/);
   assert.match(app, /if \(renderer\) renderer\.reset\(\);/);
   assert.match(app, /if \(renderer\) renderer\.flush\(\);/);
 });

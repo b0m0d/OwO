@@ -2,6 +2,7 @@
 
 pub(crate) mod delegation;
 mod delivery;
+mod history;
 mod runtime;
 
 use crate::{auth_token::AuthToken, AppState};
@@ -90,12 +91,20 @@ pub(crate) struct WorkerTurn {
     pub(crate) role: WorkerRole,
     pub(crate) model: Option<String>,
     dispatcher: Option<delegation::Delegate>,
-    delivery: delivery::Store,
+    delivery: Option<delivery::Store>,
     scope: CollaborationTurn,
     readonly: bool,
 }
 
 impl WorkerTurn {
+    pub(crate) fn is_chat(&self) -> bool {
+        self.delivery.is_none()
+    }
+
+    pub(crate) fn chat_dispatch(&self) -> bool {
+        self.is_chat() && self.dispatcher.is_some()
+    }
+
     pub(crate) async fn project_tools(
         self,
         session_id: &str,
@@ -109,7 +118,13 @@ impl WorkerTurn {
             assignment_id: self.scope.assignment_id,
         };
         let thread = self.scope.thread_id;
-        let store = self.delivery;
+        let Some(store) = self.delivery else {
+            let mut tools: Vec<Arc<dyn owo_agent_core::tools::Tool>> = Vec::new();
+            if let Some(dispatcher) = self.dispatcher {
+                tools.push(Arc::new(dispatcher));
+            }
+            return Ok(tools);
+        };
         let mut tools = tokio::task::spawn_blocking(move || {
             store.bind(&thread, actor.clone())?;
             Ok::<_, delivery::DeliveryError>(delivery::tools::for_role(
@@ -147,9 +162,11 @@ struct CollaborationTurn {
     group_id: String,
     thread_id: String,
     depth: u32,
+    team_role: Option<String>,
     assignment_id: Option<String>,
     #[serde(default)]
     custom_bot: bool,
+    owobot_model: Option<String>,
     #[serde(default)]
     collaborators: Vec<Collaborator>,
 }
@@ -167,7 +184,25 @@ pub(crate) struct ModelSelection {
     connection: Option<CustomModelConnection>,
 }
 
+const UNAVAILABLE_MODEL_CONNECTION: &str = "OwOBot 模型连接不可用，请检查桌面端模型设置";
+
 impl ModelSelection {
+    fn catalog(choices: Vec<Self>) -> GatewayResult<HashMap<String, Self>> {
+        let mut models = HashMap::new();
+        for choice in choices {
+            match choice.validate() {
+                Ok(selection) => {
+                    if let Some(id) = &selection.model {
+                        models.insert(id.clone(), selection);
+                    }
+                }
+                Err(GatewayError::Refused(_, UNAVAILABLE_MODEL_CONNECTION)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(models)
+    }
+
     fn validate(mut self) -> GatewayResult<Self> {
         self.model = self.model.take().and_then(|model| {
             let model = model.trim();
@@ -197,10 +232,7 @@ impl ModelSelection {
                 ));
             }
             owo_agent_core::gateway::custom_model_provider(connection).map_err(|_| {
-                GatewayError::Refused(
-                    StatusCode::BAD_REQUEST,
-                    "OwOBot 模型连接不可用，请检查桌面端模型设置",
-                )
+                GatewayError::Refused(StatusCode::BAD_REQUEST, UNAVAILABLE_MODEL_CONNECTION)
             })?;
         }
         Ok(self)
@@ -228,11 +260,12 @@ pub(crate) struct Collaboration {
     home: Option<PathBuf>,
     client: reqwest::Client,
     browser_session: AuthToken,
-    live: Mutex<HashMap<PathBuf, runtime::Running>>,
+    live: Mutex<HashMap<Option<PathBuf>, runtime::Running>>,
     starting: Mutex<()>,
     delivery_gate: Arc<std::sync::Mutex<()>>,
     worker_links: std::sync::Mutex<HashMap<String, WorkerSessionLink>>,
     worker_links_path: PathBuf,
+    project_catalog_root: PathBuf,
 }
 
 impl Collaboration {
@@ -258,11 +291,11 @@ impl Collaboration {
             delivery_gate: Arc::new(std::sync::Mutex::new(())),
             worker_links: std::sync::Mutex::new(worker_links),
             worker_links_path,
+            project_catalog_root: data_root.join("owobot"),
         }
     }
 
-    /// 每次 worker 回合绑定成功后记录归属；标题取该会话首回合的目标文本，
-    /// 任务级标题在读取侧按线程内最早会话推导（组长先绑定）。
+    /// 角色会话归属随 worker 回合落盘，协作任务的用户可见标题取自 OwOBot 保存的线程。
     pub(crate) fn record_worker_turn(
         &self,
         session_id: &str,
@@ -280,7 +313,11 @@ impl Collaboration {
                 group_id: worker.scope.group_id.clone(),
                 thread_id: worker.scope.thread_id.clone(),
                 role: worker.role.name().to_owned(),
-                workspace: workspace.to_string_lossy().into_owned(),
+                workspace: if worker.is_chat() {
+                    String::new()
+                } else {
+                    workspace.to_string_lossy().into_owned()
+                },
                 title: prompt.chars().take(200).collect(),
                 created_at: now.to_owned(),
                 updated_at: now.to_owned(),
@@ -296,32 +333,31 @@ impl Collaboration {
         );
     }
 
-    pub(crate) fn worker_sessions_wire(&self) -> serde_json::Value {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Task {
-            thread_id: String,
-            group_id: String,
-            workspace: String,
-            title: String,
-            updated_at: String,
-            session_ids: Vec<String>,
-        }
+    pub(crate) async fn worker_sessions_wire(&self) -> serde_json::Value {
         let links = self
             .worker_links
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default();
-        let mut by_thread: HashMap<String, Task> = HashMap::new();
-        let mut title_stamp: HashMap<String, String> = HashMap::new();
+        let mut by_thread = HashMap::new();
+        let mut title_stamp = HashMap::new();
         for (session_id, link) in &links {
+            if link.workspace.is_empty() {
+                continue;
+            }
+            let identity = (link.group_id.clone(), link.thread_id.clone());
+            let label = if link.title.starts_with("你是 OwOBot") {
+                ""
+            } else {
+                &link.title
+            };
             let task = by_thread
-                .entry(link.thread_id.clone())
-                .or_insert_with(|| Task {
+                .entry(identity.clone())
+                .or_insert_with(|| history::Task {
                     thread_id: link.thread_id.clone(),
                     group_id: link.group_id.clone(),
                     workspace: link.workspace.clone(),
-                    title: link.title.clone(),
+                    title: label.to_owned(),
                     updated_at: link.updated_at.clone(),
                     session_ids: Vec::new(),
                 });
@@ -330,15 +366,16 @@ impl Collaboration {
                 task.updated_at = link.updated_at.clone();
             }
             let stamp = title_stamp
-                .entry(link.thread_id.clone())
+                .entry(identity)
                 .or_insert_with(|| link.created_at.clone());
             if link.created_at < *stamp {
                 *stamp = link.created_at.clone();
-                task.title = link.title.clone();
+                task.title = label.to_owned();
                 task.workspace = link.workspace.clone();
             }
         }
-        let mut tasks: Vec<Task> = by_thread.into_values().collect();
+        history::merge_saved_tasks(&self.project_catalog_root, &mut by_thread).await;
+        let mut tasks: Vec<_> = by_thread.into_values().collect();
         for task in &mut tasks {
             task.session_ids.sort();
         }
@@ -419,12 +456,23 @@ impl Collaboration {
         if scope.group_id != active.group || scope.depth > 3 || scope.thread_id.is_empty() {
             return Err(denied());
         }
-        let role = active
-            .role_for(&scope.bot_id)
-            .or(scope.custom_bot.then_some(WorkerRole::Worker))
-            .ok_or_else(denied)?;
-        request.model_connection = active.model.connection.clone();
-        let dispatcher = ((role == WorkerRole::Lead || scope.custom_bot)
+        let role = match scope.team_role.as_deref() {
+            Some("lead") => WorkerRole::Lead,
+            Some("worker") => WorkerRole::Worker,
+            Some("reviewer") => WorkerRole::Reviewer,
+            Some(_) => return Err(denied()),
+            None => active
+                .role_for(&scope.bot_id)
+                .or(scope.custom_bot.then_some(WorkerRole::Worker))
+                .ok_or_else(denied)?,
+        };
+        let model = active.model_for(scope.owobot_model.as_deref());
+        request.model_connection = model.connection.clone();
+        let group_chat_lead = active.delivery.is_none()
+            && scope.team_role.as_deref() == Some("lead")
+            && !scope.collaborators.is_empty();
+        let dispatcher = ((active.delivery.is_some() || group_chat_lead)
+            && (role == WorkerRole::Lead || (scope.team_role.is_none() && scope.custom_bot))
             && scope.depth < 3
             && request.read_only != Some(true))
         .then(|| {
@@ -437,6 +485,9 @@ impl Collaboration {
             ];
             if scope.custom_bot {
                 recipients.push(("lead".into(), active.member(WorkerRole::Lead).into()));
+            }
+            if scope.team_role.is_some() {
+                recipients.clear();
             }
             recipients.extend(
                 scope
@@ -455,7 +506,7 @@ impl Collaboration {
         });
         Ok(Some(WorkerTurn {
             role,
-            model: active.model.model.clone(),
+            model: model.model.clone(),
             dispatcher,
             delivery: active.delivery.clone(),
             scope,
@@ -474,9 +525,9 @@ impl Collaboration {
     }
 }
 
-/// GET /owobot/worker-sessions：侧栏聚合 OwOBot 任务、收起角色会话的归属索引。
+/// GET /owobot/worker-sessions：已保存的协作任务及其角色会话归属。
 pub(crate) async fn worker_sessions(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    Json(state.owobot.worker_sessions_wire())
+    Json(state.owobot.worker_sessions_wire().await)
 }
 
 #[derive(Default, Deserialize)]
@@ -485,6 +536,7 @@ pub(crate) struct OpenRequest {
     workspace: Option<PathBuf>,
     model: Option<String>,
     connection: Option<CustomModelConnection>,
+    model_catalog: Option<Vec<ModelSelection>>,
 }
 
 pub(crate) async fn open(
@@ -500,8 +552,10 @@ pub(crate) async fn open(
 }
 
 async fn open_desktop(state: &AppState, request: OpenRequest) -> GatewayResult<Response> {
-    let workspace = request.workspace.as_deref().unwrap_or(&state.workspace);
-    let workspace = canonical_project(workspace).await?;
+    let workspace = match request.workspace {
+        Some(path) => Some(canonical_project(&path).await?),
+        None => None,
+    };
     let model = if request.model.is_some() || request.connection.is_some() {
         Some(
             ModelSelection {
@@ -513,6 +567,10 @@ async fn open_desktop(state: &AppState, request: OpenRequest) -> GatewayResult<R
     } else {
         None
     };
+    let catalog = request
+        .model_catalog
+        .map(ModelSelection::catalog)
+        .transpose()?;
     let collaboration = &state.owobot;
     let home = collaboration
         .home
@@ -535,7 +593,7 @@ async fn open_desktop(state: &AppState, request: OpenRequest) -> GatewayResult<R
             &collaboration.client,
             home,
             &state.data_root,
-            &workspace,
+            workspace.as_deref(),
             Arc::clone(&collaboration.delivery_gate),
         )
         .await?;
@@ -546,12 +604,18 @@ async fn open_desktop(state: &AppState, request: OpenRequest) -> GatewayResult<R
     if let Some(model) = model {
         active.model = model;
     }
+    if let Some(catalog) = catalog {
+        active.model_catalog = catalog;
+    }
     let group = &active.group;
+    let mut models: Vec<_> = active.model_catalog.keys().collect();
+    models.sort_unstable();
     let cookie = format!(
         "{COOKIE}={}; Path=/owobot/api/; HttpOnly; SameSite=Strict",
         collaboration.browser_session.token(),
     );
-    let mut response = Json(json!({"url": "/owobot/", "groupId": group})).into_response();
+    let mut response =
+        Json(json!({"url": "/owobot/", "groupId": group, "models": models})).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
         HeaderValue::from_str(&cookie).expect("generated cookie is ASCII"),
@@ -604,17 +668,10 @@ async fn browser_project<T>(
             "OwOBot 仅接受桌面工作台请求",
         ));
     }
-    let default_workspace = if group.is_none() {
-        Some(canonical_project(&state.workspace).await?)
-    } else {
-        None
-    };
     let mut live = collaboration.live.lock().await;
-    let running = match default_workspace {
-        Some(workspace) => live.get_mut(&workspace),
-        None => live
-            .values_mut()
-            .find(|project| group == Some(project.group.as_str())),
+    let running = match group {
+        None => live.get_mut(&None),
+        Some(group) => live.values_mut().find(|running| group == running.group),
     }
     .ok_or(GatewayError::Unavailable("请重新打开 OwOBot"))?;
     if !running.is_alive() {
@@ -651,7 +708,12 @@ pub(crate) async fn read_delivery(
         &Method::GET,
         &headers,
         lookup.owo_project.as_deref(),
-        |running| Ok(running.delivery.clone()),
+        |running| {
+            running.delivery.clone().ok_or(GatewayError::Refused(
+                StatusCode::FORBIDDEN,
+                "请先打开指定了项目目录的协作任务",
+            ))
+        },
     )
     .await
     {
@@ -677,7 +739,12 @@ pub(crate) async fn decide_delivery(
         &parts.method,
         &parts.headers,
         project.owo_project.as_deref(),
-        |running| Ok(running.delivery.clone()),
+        |running| {
+            running.delivery.clone().ok_or(GatewayError::Refused(
+                StatusCode::FORBIDDEN,
+                "请先打开指定了项目目录的协作任务",
+            ))
+        },
     )
     .await
     {
@@ -833,7 +900,10 @@ fn route_allowed(method: &Method, path: &str, group: &str) -> bool {
     match (method, segments.as_slice()) {
         (&Method::GET, ["bots" | "events" | "instances" | "search"]) => true,
         (&Method::GET, ["threads", _, "messages"]) => true,
-        (&Method::GET, ["groups", id]) => *id == group,
+        (&Method::GET, ["groups", id] | ["groups", id, "teams"]) => *id == group,
+        (&Method::POST, ["groups", id, "teams"] | ["groups", id, "teams", _, "threads"]) => {
+            *id == group
+        }
         (&Method::POST, ["groups", id, "messages" | "read" | "interrupt" | "tasks" | "bots"]) => {
             *id == group
         }
@@ -1006,28 +1076,32 @@ mod tests {
         assert_eq!(mcp_reader_names_for(&specs, &["*"]).len(), 2);
     }
 
-    #[test]
-    fn worker_links_aggregate_tasks_and_survive_reload() {
+    #[tokio::test]
+    async fn worker_links_aggregate_tasks_and_survive_reload() {
         let temp = tempfile::TempDir::new().unwrap();
         let collaboration = Collaboration::new(temp.path().to_path_buf());
         let make_turn = |role: WorkerRole, bot_id: &str, depth: u32| WorkerTurn {
             role,
             model: None,
             dispatcher: None,
-            delivery: delivery::Store::new(
-                temp.path(),
-                PathBuf::from("D:/proj"),
-                "group-1".to_owned(),
-                Arc::new(std::sync::Mutex::new(())),
-            )
-            .unwrap(),
+            delivery: Some(
+                delivery::Store::new(
+                    temp.path(),
+                    PathBuf::from("D:/proj"),
+                    "group-1".to_owned(),
+                    Arc::new(std::sync::Mutex::new(())),
+                )
+                .unwrap(),
+            ),
             scope: CollaborationTurn {
+                team_role: None,
                 bot_id: bot_id.to_owned(),
                 group_id: "group-1".to_owned(),
                 thread_id: "thread-1".to_owned(),
                 depth,
                 assignment_id: None,
                 custom_bot: false,
+                owobot_model: None,
                 collaborators: Vec::new(),
             },
             readonly: false,
@@ -1048,8 +1122,19 @@ mod tests {
             "子任务：核对文件",
             "2026-11-17T10:01:00+00:00",
         );
-        let wire = collaboration.worker_sessions_wire();
-        assert_eq!(wire["sessions"].as_object().unwrap().len(), 2);
+        let mut chat = make_turn(WorkerRole::Lead, "bot-chat", 0);
+        chat.delivery = None;
+        chat.scope.thread_id = "chat-thread".to_owned();
+        collaboration.record_worker_turn(
+            "session-chat",
+            &chat,
+            FsPath::new("D:/private-chat-cwd"),
+            "你好",
+            "2026-11-17T10:02:00+00:00",
+        );
+        let wire = collaboration.worker_sessions_wire().await;
+        assert_eq!(wire["sessions"].as_object().unwrap().len(), 3);
+        assert_eq!(wire["sessions"]["session-chat"]["workspace"], "");
         let tasks = wire["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 1, "同线程的角色会话必须聚合成一个任务");
         assert_eq!(tasks[0]["threadId"], "thread-1");
@@ -1062,14 +1147,45 @@ mod tests {
             tasks[0]["sessionIds"],
             serde_json::json!(["session-lead", "session-worker"])
         );
+        let project = temp.path().to_str().unwrap();
+        let registry = temp
+            .path()
+            .join("owobot")
+            .join(runtime::project_key(project));
+        std::fs::create_dir_all(&registry).unwrap();
+        let group = json!([{
+            "id": "group-1",
+            "cwd": project,
+            "tasks": [
+                {"threadId": "thread-1", "title": "整理工作资料", "updatedAt": 1794909600000_i64},
+                {"threadId": "pending", "title": "等待执行的任务", "updatedAt": 1794909600001_i64},
+                {"threadId": "placeholder", "title": "New task", "updatedAt": 1794909600002_i64}
+            ]
+        }]);
+        std::fs::write(registry.join("groups.json"), group.to_string()).unwrap();
+        let wire = collaboration.worker_sessions_wire().await;
+        let tasks = wire["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 2);
+        let indexed = tasks
+            .iter()
+            .find(|task| task["threadId"] == "thread-1")
+            .unwrap();
+        assert_eq!(indexed["title"], "整理工作资料");
+        assert_eq!(indexed["sessionIds"].as_array().unwrap().len(), 2);
+        let pending = tasks
+            .iter()
+            .find(|task| task["threadId"] == "pending")
+            .unwrap();
+        assert_eq!(pending["sessionIds"], json!([]));
+        assert_eq!(pending["workspace"], project);
         drop(collaboration);
         let reloaded = Collaboration::new(temp.path().to_path_buf());
-        let wire = reloaded.worker_sessions_wire();
+        let wire = reloaded.worker_sessions_wire().await;
         assert_eq!(
             wire["sessions"].as_object().unwrap().len(),
-            2,
+            3,
             "归属落盘后重启不丢"
         );
-        assert_eq!(wire["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(wire["tasks"].as_array().unwrap().len(), 2);
     }
 }

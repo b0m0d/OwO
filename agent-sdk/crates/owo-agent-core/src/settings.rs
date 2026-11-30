@@ -303,9 +303,18 @@ pub struct Settings {
     pub team: TeamSettings,
 }
 
+/// Optional external settings file path override (`OWO_SETTINGS_PATH`).
+/// When unset or empty, falls back to `<workspace>/settings.json` (unchanged default).
+fn settings_path_override() -> Option<std::path::PathBuf> {
+    std::env::var_os("OWO_SETTINGS_PATH")
+        .map(|raw| raw.to_string_lossy().trim().to_string())
+        .filter(|trimmed| !trimmed.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 impl Settings {
     pub fn load(workspace: &Path) -> Self {
-        let path = workspace.join("settings.json");
+        let path = settings_path_override().unwrap_or_else(|| workspace.join("settings.json"));
         std::fs::read_to_string(path)
             .ok()
             // Windows 编辑器常写 UTF-8 BOM，serde 不识别，先剥离。
@@ -340,7 +349,11 @@ impl Settings {
 
     /// 加密读取（R9）：优先加密文件（解密读取，损坏显式报错不静默回退），
     /// 无加密文件时回退明文 `settings.json`（兼容既有安装）。
+    /// 若显式设置 `OWO_SETTINGS_PATH`，则直接按该路径读取，不读取工作区 `settings.json`。
     pub fn load_encrypted(workspace: &Path) -> Result<Self, String> {
+        if settings_path_override().is_some() {
+            return Ok(Self::load(workspace));
+        }
         let encrypted = workspace.join("settings.json.owo-crypt");
         if encrypted.exists() {
             let content = crate::storage_crypto::decrypt_file_envelope(&encrypted)
@@ -747,5 +760,46 @@ mod tests {
         assert!(legacy.team.parallel.is_none());
         assert!(legacy.team.roles.is_empty());
         let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn settings_path_env_override_loads_outside_workspace_and_defaults_to_workspace() {
+        let workspace =
+            std::env::temp_dir().join(format!("owo-settings-ws-{}", uuid::Uuid::new_v4()));
+        let external_dir =
+            std::env::temp_dir().join(format!("owo-settings-ext-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&external_dir).unwrap();
+        std::fs::write(
+            workspace.join("settings.json"),
+            r#"{"usage":{"token_budget":111111}}"#,
+        )
+        .unwrap();
+        let external_path = external_dir.join("settings.json");
+        std::fs::write(&external_path, r#"{"usage":{"token_budget":222222}}"#).unwrap();
+
+        let prev = std::env::var_os("OWO_SETTINGS_PATH");
+        std::env::remove_var("OWO_SETTINGS_PATH");
+        let default_loaded = Settings::load(&workspace);
+        assert_eq!(default_loaded.usage.token_budget, Some(111111));
+
+        // Workspace without settings.json still loads external file when OWO_SETTINGS_PATH is set.
+        std::fs::remove_file(workspace.join("settings.json")).unwrap();
+        std::env::set_var("OWO_SETTINGS_PATH", &external_path);
+        let override_loaded = Settings::load(&workspace);
+        assert_eq!(override_loaded.usage.token_budget, Some(222222));
+        let encrypted_fallback = Settings::load_encrypted(&workspace).unwrap();
+        assert_eq!(encrypted_fallback.usage.token_budget, Some(222222));
+        assert!(
+            !workspace.join("settings.json").exists(),
+            "workspace must remain free of settings.json"
+        );
+
+        match prev {
+            Some(val) => std::env::set_var("OWO_SETTINGS_PATH", val),
+            None => std::env::remove_var("OWO_SETTINGS_PATH"),
+        }
+        let _ = std::fs::remove_dir_all(&workspace);
+        let _ = std::fs::remove_dir_all(&external_dir);
     }
 }

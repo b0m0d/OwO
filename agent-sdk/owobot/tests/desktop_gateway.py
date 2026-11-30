@@ -19,7 +19,15 @@ from threading import Event, Thread
 from urllib.request import Request
 from uuid import uuid4
 
-from windows_smoke import HTTP, UPSTREAM, expect, isolated_environment, process, until
+from windows_smoke import HTTP, UPSTREAM, expect as http_expect, isolated_environment, process, until
+
+
+def expect(port, path, status, *, headers=None, **kwargs):
+    headers = dict(headers or {})
+    project = headers.pop("fixture_project", None)
+    if project and path.startswith("/owobot/api/") and "owoProject=" not in path:
+        path += ("&" if "?" in path else "?") + f"owoProject={project}"
+    return http_expect(port, path, status, headers=headers, **kwargs)
 
 
 demo_spec = importlib.util.spec_from_file_location(
@@ -56,13 +64,20 @@ def browser_session(origin, auth, model=None):
         assert attributes["httponly"] and attributes["samesite"] == "Strict"
         assert attributes["path"] == "/owobot/api/"
         body = json.load(response)
-        assert set(body) == {"groupId", "url"} and body["url"] == "/owobot/"
-        return body["groupId"], {"Cookie": f"owo_collaboration={attributes.value}"}
+        assert set(body) == {"groupId", "url", "models"} and body["url"] == "/owobot/"
+        if model and "model_catalog" in model:
+            assert body["models"] == sorted(choice["model"] for choice in model["model_catalog"]), body
+        group = body["groupId"]
+        return group, {"Cookie": f"owo_collaboration={attributes.value}", "fixture_project": group}
 
 
 def event_hello(origin, auth, project=None, cursor=None):
+    headers = dict(auth)
+    default_project = headers.pop("fixture_project", None)
+    project = project or default_project
     query = "?screens=off" + (f"&owoProject={project}" if project else "")
-    headers = {**auth, "Last-Event-ID": cursor} if cursor else auth
+    if cursor:
+        headers["Last-Event-ID"] = cursor
     request = Request(origin + "/owobot/api/events" + query, headers=headers)
     with HTTP.open(request, timeout=10) as stream:
         assert stream.headers.get_content_type() == "text/event-stream"
@@ -112,6 +127,8 @@ def stage_fixture(node, destination):
 
 class SelectedModel:
     name = "owobot-desktop-selection"
+    specialist_model = "owobot-specialist-selection"
+    specialist_credential = "owobot-specialist-loopback-fixture-key"
     text = "已核对当前项目材料。"
     credential = "owobot-loopback-fixture-key"
     scenario = "\u6574\u7406\u6d3b\u52a8\u62a5\u540d\u8868\uff0c\u751f\u6210\u5206\u7ec4\u7edf\u8ba1\u548c\u8131\u654f\u660e\u7ec6\u3002"
@@ -141,14 +158,28 @@ class SelectedModel:
         endpoint = f"http://127.0.0.1:{port}/v1"
         reference = "1" * 32
         name = "OWO_CUSTOM_MODEL_SECRET_" + reference
-        self.selection = {"model": self.name, "connection": {
+        main = {"model": self.name, "connection": {
             "model": self.name, "base_url": endpoint, "api_format": "openai", "api_key_env": name,
         }}
-        self.env = {name: self.credential, "OWO_CUSTOM_MODEL_BINDING_" + reference: json.dumps({
-            "model": self.name, "base_url": endpoint, "api_format": "openai",
-        })}
+        specialist_reference = "2" * 32
+        specialist_key = "OWO_CUSTOM_MODEL_SECRET_" + specialist_reference
+        specialist = {"model": self.specialist_model, "connection": {
+            "model": self.specialist_model, "base_url": endpoint, "api_format": "openai", "api_key_env": specialist_key,
+        }}
+        self.selection = {**main, "model_catalog": [main, specialist]}
+        self.env = {
+            name: self.credential,
+            "OWO_CUSTOM_MODEL_BINDING_" + reference: json.dumps({
+                "model": self.name, "base_url": endpoint, "api_format": "openai",
+            }),
+            specialist_key: self.specialist_credential,
+            "OWO_CUSTOM_MODEL_BINDING_" + specialist_reference: json.dumps({
+                "model": self.specialist_model, "base_url": endpoint, "api_format": "openai",
+            }),
+        }
+        self.keys_by_model = {self.name: self.credential, self.specialist_model: self.specialist_credential}
 
-    def check(self, daemon, data, thread, port, cookie, call_offset, role):
+    def check(self, daemon, data, thread, port, cookie, call_offset, role, model=None):
         expected_readers = {
             "lead": {"read_file", "list_dir", "search_files", "owobot_delegate", "owobot_read_delivery"},
             "worker": {"read_file", "list_dir", "search_files", "grep", "find_symbol", "owobot_read_delivery", "owobot_stage_delivery"},
@@ -165,7 +196,7 @@ class SelectedModel:
         completed = until(daemon, "OwOBot's selected-model turn did not complete", terminal)
         assert completed.get("ok") is True, (completed, self.calls)
         calls = self.calls[call_offset:]
-        assert calls and all(call["model"] == self.name and call["credential_bound"] for call in calls), calls
+        assert calls and all(call["model"] == (model or self.name) and call["credential_bound"] for call in calls), calls
         assert all(set(call["tools"]) == expected_readers for call in calls), calls
         answer = until(daemon, "Selected-model text did not reach the conversation", lambda:
                        next((group for group in expect(port, "/owobot/api/bots?messages=20", 200, headers=cookie)["groups"]
@@ -179,6 +210,20 @@ class SelectedModel:
 
     def response(self, messages, tools):
         text = json.dumps(messages, ensure_ascii=False)
+        if "channel-fixture-private" in text:
+            assert "fixture-skill" in text and "fixture-knowledge" in text
+            assert "owobot_delegate" not in tools
+            return self.text_response("private-fixture-result")
+        if "channel-fixture-brief" in text:
+            if "owobot_delegate" not in tools:
+                assert "fixture-knowledge" in text
+                return self.text_response("member-fixture-result")
+            if "member-fixture-result" in text:
+                return self.text_response("leader-fixture-report")
+            if not getattr(self, "issued_channel_assignment", False):
+                self.issued_channel_assignment = True
+                return self.tool_response("channel-task", "owobot_delegate",
+                                          {"recipient": "群聊测试员", "task": "核对 channel-fixture-brief 并回报"})
         if "owobot_read_delivery" in tools:
             assert "OwOBot" in text and "当前项目成员" in text
             assert "For actual OpenMausBot teamwork" not in text
@@ -269,15 +314,17 @@ def selected_provider():
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            bound = self.headers.get("Authorization") == f"Bearer {provider.credential}"
+            model = body["model"]
+            key = provider.keys_by_model.get(model)
+            bound = key is not None and self.headers.get("Authorization") == f"Bearer {key}"
             tools = [tool["function"]["name"] for tool in body.get("tools", [])]
-            provider.calls.append({"model": body["model"], "credential_bound": bound, "tools": tools})
-            if self.path != "/v1/chat/completions" or not bound or body["model"] != provider.name:
+            provider.calls.append({"model": model, "credential_bound": bound, "tools": tools})
+            if self.path != "/v1/chat/completions" or not bound:
                 self.send_error(400)
                 return
             chunks = provider.response(body["messages"], tools)
             frames = ["data: " + json.dumps({
-                "id": "owo-model-fixture", "model": provider.name, "object": "chat.completion.chunk",
+                "id": "owo-model-fixture", "model": model, "object": "chat.completion.chunk",
                 "choices": [chunk],
             }) for chunk in chunks]
             wire = ("\n\n".join(frames + ["data: [DONE]", ""])).encode("utf-8") + b"\n"
@@ -314,13 +361,16 @@ def check_wrong_worker(port, auth, session, provider):
     print("PASS forged ACP worker capability was rejected before reaching the model", flush=True)
 
 
-def run_browser(electron, root, origin, thread=None, launcher_workspace=None):
+def run_browser(electron, root, origin, thread=None, launcher_workspace=None, delivery_workspace=None):
     args = [electron, Path(__file__).with_name("workbench_browser.cjs"), root, origin]
     browser_env = os.environ.copy()
     browser_env.pop("OWOBOT_SMOKE_DELIVERY_THREAD", None)
+    browser_env.pop("OWOBOT_SMOKE_DELIVERY_WORKSPACE", None)
     browser_env.pop("OWOBOT_SMOKE_LAUNCHER_WORKSPACE", None)
     if thread:
+        assert delivery_workspace
         browser_env["OWOBOT_SMOKE_DELIVERY_THREAD"] = thread
+        browser_env["OWOBOT_SMOKE_DELIVERY_WORKSPACE"] = str(delivery_workspace)
     if launcher_workspace:
         browser_env["OWOBOT_SMOKE_LAUNCHER_WORKSPACE"] = str(launcher_workspace)
     result = subprocess.run(
@@ -346,9 +396,9 @@ def verify_reopened_delivery(agent, workspace, env, root, data, selection, group
         snapshot = expect(port, "/owobot/api/bots", 200, headers=cookie)
         members = next(row["memberIds"] for row in snapshot["groups"] if row["id"] == group)
         assert all(bot_id in members for bot_id in custom_bots)
-        styles = {bot["id"]: bot["color"] for bot in snapshot["bots"]}
-        assert all(styles[bot_id] == color for bot_id, color in custom_bots.items())
-        print("PASS reopened project restored custom Bot membership and appearance", flush=True)
+        profiles = {bot["id"]: (bot["color"], bot.get("owobotModel")) for bot in snapshot["bots"]}
+        assert all(profiles[bot_id] == profile for bot_id, profile in custom_bots.items())
+        print("PASS reopened project restored custom Bot membership, appearance and model", flush=True)
         saved = expect(port, delivery_route, 200, headers=cookie)
         assert saved["taskId"] == approved["taskId"]
         assert saved["files"] == approved["files"] and saved["review"] == approved["review"]
@@ -367,13 +417,14 @@ def verify_custom_bot_exchange(daemon, port, origin, cookie, group_id, provider)
     headers = {**cookie, "Origin": origin}
     research = {"requestId": str(uuid4()), "name": provider.researcher, "style": "grove",
                 "instructions": "整理本机项目资料，并向其他成员核对。"}
-    planning = {"requestId": str(uuid4()), "name": provider.planner, "style": "tide"}
+    planning = {"requestId": str(uuid4()), "name": provider.planner, "style": "tide", "model": provider.specialist_model}
     expect(port, roster, 403, headers={**cookie, "Origin": "http://other.invalid"}, body=research)
     expect(port, "/owobot/api/groups/other-project/bots", 403, headers=headers, body=research)
     expect(port, roster, 400, headers=headers, body={**research, "modelSelection": {}})
     researcher = expect(port, roster, 200, headers=headers, body=research)["bot"]
     planner = expect(port, roster, 200, headers=headers, body=planning)["bot"]
     assert researcher["color"] == "green" and planner["color"] == "teal"
+    assert researcher["owobotModel"] is None and planner["owobotModel"] == provider.specialist_model
     assert expect(port, roster, 200, headers=headers, body=research)["bot"]["id"] == researcher["id"]
     expect(port, roster, 409, headers=headers, body={**research, "requestId": str(uuid4())})
     expect(port, roster + "/unknown-bot", 404, headers=headers, body={"style": "ember"})
@@ -383,6 +434,7 @@ def verify_custom_bot_exchange(daemon, port, origin, cookie, group_id, provider)
     task = expect(port, route + "/tasks", 201, headers=headers, body={"title": "自定义 Bot 接力"})["task"]
     thread = task["threadId"]
     prompt = f"@{provider.researcher} {provider.bot_prompt}"
+    offset = len(provider.calls)
     expect(port, route + "/messages", (200, 202), headers=headers,
            body={"threadId": thread, "text": prompt, "sendId": str(uuid4())})
 
@@ -393,8 +445,11 @@ def verify_custom_bot_exchange(daemon, port, origin, cookie, group_id, provider)
 
     until(daemon, "The named custom Bots did not exchange and return a reply", relayed)
     assert provider.issued_bot_assignment
-    print("PASS two custom Bots joined the project and exchanged an actual delegated reply", flush=True)
-    return {researcher["id"]: "orange", planner["id"]: "teal"}
+    calls = provider.calls[offset:]
+    assert {call["model"] for call in calls} == {provider.name, provider.specialist_model}, calls
+    assert all(call["credential_bound"] for call in calls), calls
+    print("PASS two custom Bots exchanged a delegated reply using their own model selections", flush=True)
+    return {researcher["id"]: ("orange", None), planner["id"]: ("teal", provider.specialist_model)}
 
 
 def verify_worker_cancellation(daemon, port, origin, auth, cookie, route, provider):
@@ -469,6 +524,62 @@ def verify_second_project(daemon, port, origin, auth, cookie, selection, group_i
     print("PASS two projects used isolated workspaces, live streams, threads, and delivery records", flush=True)
 
 
+def verify_workspace_free_chat(daemon, port, origin, auth, data, project, provider):
+    selection = provider.selection if provider else None
+    group, cookie = browser_session(origin, auth, selection)
+    assert group != project and browser_session(origin, auth, selection)[0] == group
+    unscoped = {"Cookie": cookie["Cookie"]}
+    room = http_expect(port, "/owobot/api/bots", 200, headers=unscoped)["groups"][0]
+    assert room["id"] == group
+    http_expect(port, f"/owobot/api/groups/{project}", 403, headers=unscoped)
+    expect(port, f"/owobot/api/delivery/{room['threadId']}", 403, headers=cookie)
+
+    offset = len(provider.calls) if provider else 0
+    expect(port, f"/owobot/api/groups/{group}/messages", (200, 202), headers={**cookie, "Origin": origin},
+           body={"text": "你好，介绍一下你自己。", "threadId": room["threadId"], "sendId": str(uuid4())})
+    chat_cwd = data / "owobot" / "chat" / "cwd"
+
+    def chat_session():
+        sessions = expect(port, "/sessions", 200, headers=auth)
+        return next((session for session in sessions if session["mode"] == "chat"
+                     and Path(session["workspace"]).samefile(chat_cwd)), None)
+
+    until(daemon, "The regular chat did not create an isolated Chat session", chat_session)
+    if provider:
+        until(daemon, "The selected model did not reply in regular chat", lambda:
+              any(provider.text in (row.get("text") or "") for row in
+                  expect(port, f"/owobot/api/threads/{room['threadId']}/messages", 200, headers=cookie)["messages"]))
+        assert provider.calls[offset:] and all(
+            call["model"] == provider.name and call["credential_bound"]
+            and not (set(call["tools"]) - {"web_search", "web_fetch", "ask_user", "owobot_delegate"})
+            for call in provider.calls[offset:]
+        )
+    if provider:
+        headers = {**cookie, "Origin": origin}
+        base = f"/owobot/api/groups/{group}"
+        def post(path, body):
+            return expect(port, base + path, (200, 202), headers=headers, body=body)
+        bot = post("/bots", {"requestId":str(uuid4()), "name":"群聊测试员", "style":"sky",
+                             "owobotSkill":"fixture-skill","owobotKnowledge":"fixture-knowledge"})["bot"]
+        def exchange(thread, prompt, result):
+            post("/messages", {"text":prompt, "threadId":thread, "sendId":str(uuid4())})
+            until(daemon, "Missing channel reply: " + result, lambda: any(
+                result in (m.get("text") or "") for m in expect(
+                    port, f"/owobot/api/threads/{thread}/messages", 200, headers=cookie)["messages"]))
+        dm = post("/teams", {"open":"dm","id":bot["id"]})["thread"]
+        exchange(dm,"channel-fixture-private","private-fixture-result")
+        assert post("/teams", {"open":"dm","id":bot["id"]})["thread"] == dm
+        team = str(uuid4())
+        lead = room["defaultResponder"]["botId"]
+        post("/teams", {"id":team,"name":"群聊测试","lead":lead,"members":[lead,bot["id"]],
+                        "reviewer":None,"revision":0,"memory":"在群里交付"})
+        thread = post("/teams", {"open":"group","id":team})["thread"]
+        exchange(thread,"channel-fixture-brief","leader-fixture-report")
+    links = expect(port, "/owobot/worker-sessions", 200, headers=auth)
+    assert not any(task["threadId"] == room["threadId"] for task in links["tasks"])
+    print("PASS regular OwOBot chat kept the Daemon workspace and project tools out of the conversation", flush=True)
+
+
 def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
     workspace = root / "Project with spaces"
     workspace.mkdir()
@@ -478,9 +589,11 @@ def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
     home_dir.mkdir()
     data = root / "owo"
     env = dict(isolated_environment(home_dir), OWO_AGENT_DATA=str(data),
-               OWO_CLOUD_ENABLED="false", OWOBOT_HOME=str(home), OWO_WEB_UI_DIR=str(desktop))
+               OWO_CLOUD_ENABLED="false", OWOBOT_HOME=str(home), OWO_WEB_UI_DIR=str(desktop),
+               OPENAI_BASE_URL="http://127.0.0.1:1/v1", OPENAI_MODEL="owobot-offline-preview")
     if provider:
-        env.update(provider.env)
+        env.update(provider.env, OPENAI_BASE_URL=provider.selection["connection"]["base_url"],
+                   OPENAI_MODEL=provider.name, OPENAI_API_KEY=provider.credential)
     with process([agent, "serve", "--port", "0", "--workspace", workspace],
                  cwd=workspace, env=env, log=root / "daemon.log") as daemon:
         port = daemon_port(daemon, data)
@@ -489,7 +602,7 @@ def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
         auth = {"Authorization": "Bearer " + token}
         expect(port, "/owobot/open", 401, body={})
         expect(port, "/owobot/api/bots", 401, headers=auth)
-        selection = provider.selection if provider else None
+        selection = {**(provider.selection if provider else {}), "workspace": str(workspace)}
         group_id, cookie = browser_session(origin, auth, selection)
         assert browser_session(origin, auth, selection)[0] == group_id
         sidecar, = running_sidecar_ports(daemon, data)
@@ -505,14 +618,11 @@ def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
 
         group = expect(port, "/owobot/api/bots", 200, headers=cookie)["groups"][0]
         assert group["id"] == group_id and len(group["memberIds"]) == 3
-        if electron:
-            run_browser(electron, root, origin)
-        else:
-            expect(port, f"/owobot/api/groups/{group_id}/messages", (200, 202),
-                   headers={**cookie, "Origin": origin}, body={
-                       "text": "查看当前项目目录。",
-                       "threadId": group["threadId"], "sendId": str(uuid4()),
-                   })
+        expect(port, f"/owobot/api/groups/{group_id}/messages", (200, 202),
+               headers={**cookie, "Origin": origin}, body={
+                   "text": "查看当前项目目录。",
+                   "threadId": group["threadId"], "sendId": str(uuid4()),
+               })
         sessions = until(daemon, "The manager did not dispatch to OwO ACP", lambda:
                          expect(port, "/sessions", 200, headers=auth))
         assert len(sessions) == 1 and Path(sessions[0]["workspace"]).samefile(workspace)
@@ -522,6 +632,10 @@ def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
             check_wrong_worker(port, auth, sessions[0]["id"], provider)
             outbound = {**cookie, "Origin": origin}
             thread_route = f"/owobot/api/groups/{group_id}"
+            worker_route = f"{thread_route}/bots/{group['memberIds'][1]}"
+            worker = expect(port, worker_route, 200, headers=outbound,
+                            body={"style": "ember", "model": provider.specialist_model})["bot"]
+            assert worker["owobotModel"] == provider.specialist_model
             for index, (role, mention) in enumerate((("worker", "\u6267\u884c\u5458"), ("reviewer", "\u8bc4\u5ba1\u5458")), start=1):
                 task = expect(port, thread_route + "/tasks", (200, 201), headers=outbound, body={})["group"]
                 offset = len(provider.calls)
@@ -529,7 +643,10 @@ def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
                     "text": f"@{mention} 查看当前项目材料。",
                     "mentions": [group["memberIds"][index]], "threadId": task["threadId"], "sendId": str(uuid4()),
                 })
-                provider.check(daemon, data, task["threadId"], port, cookie, offset, role)
+                provider.check(daemon, data, task["threadId"], port, cookie, offset, role,
+                               provider.specialist_model if role == "worker" else None)
+            worker = expect(port, worker_route, 200, headers=outbound, body={"style": "ember", "model": None})["bot"]
+            assert worker["owobotModel"] is None
             task = expect(port, thread_route + "/tasks", (200, 201), headers=outbound, body={})["group"]
             send = {"text": provider.scenario, "threadId": task["threadId"], "sendId": str(uuid4())}
             for _ in range(2):
@@ -558,7 +675,7 @@ def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
             expect(port, delivery_route + "/decision", 403, headers={**cookie, "Origin": "http://foreign.invalid"}, body={})
             decision = {"revision": 1, "action": "apply", "idempotencyKey": "desktop-apply-1"}
             if delivery_electron:
-                run_browser(delivery_electron, root, origin, task["threadId"])
+                run_browser(delivery_electron, root, origin, thread=task["threadId"], delivery_workspace=workspace)
                 approved = expect(port, delivery_route, 200, headers=cookie)
             else:
                 approved = expect(port, delivery_route + "/decision", 200, headers=outbound, body=decision)
@@ -574,12 +691,14 @@ def run(agent, home, root, desktop, electron, provider, delivery_electron=None):
             verify_worker_cancellation(daemon, port, origin, auth, cookie, thread_route, provider)
             custom_bots = verify_custom_bot_exchange(daemon, port, origin, cookie, group_id, provider)
 
-        sidecars = [sidecar]
         if provider and delivery_electron:
             verify_second_project(daemon, port, origin, auth, cookie, selection, group_id,
                                   delivery_route, root, delivery_electron)
-            sidecars = running_sidecar_ports(daemon, data)
-            assert len(sidecars) == 2 and sidecar in sidecars
+        verify_workspace_free_chat(daemon, port, origin, auth, data, group_id, provider)
+        if electron:
+            run_browser(electron, root, origin)
+        sidecars = running_sidecar_ports(daemon, data)
+        assert len(sidecars) == (3 if provider and delivery_electron else 2) and sidecar in sidecars
         expect(port, "/server/shutdown", (200, 202), headers=auth, body={"confirm": True})
         assert daemon.wait(timeout=18) == 0
         for listener in sidecars:

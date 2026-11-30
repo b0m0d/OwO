@@ -6,6 +6,29 @@
   padding: 0 !important;
 }
 
+#panelRoot.owobot-panel-root .owobot-panel-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+#panelRoot .owobot-scope {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  gap: 12px;
+  padding: 6px clamp(12px, 2vw, 24px);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+.owobot-scope-context { display: flex; align-items: baseline; min-width: 0; gap: 10px; color: var(--text); font-size: 13px; }
+.owobot-scope-context strong { flex: none; font-weight: 600; }
+.owobot-scope-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+#panelRoot .owobot-scope-action { flex: none; min-height: 30px; padding: 0 10px; font-size: 13px; }
+
 .owobot-panel-frame {
   display: block;
   flex: 1 1 auto;
@@ -14,17 +37,13 @@
   border: 0;
 }
 
-/* 启动 / 失败状态：骨架与结构化错误，均在工作区盒模型内居中铺陈。 */
-.owobot-panel-state,
-.owobot-panel-error {
+.owobot-panel-state {
   flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
+  display: grid;
+  place-items: center;
   min-height: 0;
-  padding: 24px;
+  overflow: auto;
+  padding: clamp(16px, 4vw, 36px);
 }
 .owobot-panel-loading {
   display: flex;
@@ -41,68 +60,89 @@
   line-height: 1.6;
   text-align: center;
 }
-.owobot-panel-error {
-  flex-direction: row;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: flex-start;
+.owobot-launch {
+  box-sizing: border-box;
+  display: grid;
+  width: min(100%, 440px);
   gap: 16px;
-  color: var(--text-2);
-}
-.owobot-panel-error-icon {
-  flex: none;
-  display: inline-flex;
-  color: var(--red);
-}
-.owobot-panel-error-text { max-width: 420px; }
-.owobot-panel-error-text strong {
-  display: block;
+  padding: clamp(20px, 4vw, 28px);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
   color: var(--text);
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.5;
 }
-.owobot-panel-error-text p {
-  margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
+.owobot-launch h1 { margin: 0; font-size: 20px; font-weight: 600; }
+.owobot-launch p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-2); }
+.owobot-launch p.owobot-launch-error { color: var(--red); overflow-wrap: anywhere; }
+.owobot-launch-heading { display: flex; align-items: center; gap: 12px; }
+.owobot-launch-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  color: var(--text);
 }
-.owobot-panel-error-hint { color: var(--text-3); }
-.owobot-panel-error > button { flex: none; align-self: center; }
-
-/* 模型连接回退提示：工作台照常铺满，这条只占顶部一行，可关闭。 */
-.owobot-panel-note {
-  flex: none;
+.owobot-launch-icon svg { width: 22px; height: 22px; }
+.owobot-launch-models {
+  display: grid;
+  min-inline-size: 0;
+  gap: 7px;
+  margin: 2px 0;
+  padding: 0;
+  border: 0;
+}
+.owobot-launch-models legend { padding: 0; margin-bottom: 8px; color: var(--text-2); font-size: 12px; font-weight: 550; }
+.owobot-launch-models label { position: relative; min-width: 0; }
+.owobot-launch-models label > input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.owobot-launch-model {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-.owobot-panel-note > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.owobot-panel-note-close {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-3);
-  font-family: inherit;
-  font-size: 14px;
-  line-height: 1;
+  gap: 10px;
+  min-height: 47px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg);
   cursor: pointer;
 }
-.owobot-panel-note-close:hover { background: var(--surface); color: var(--text); }
-.owobot-panel-note-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.owobot-launch-model:hover { border-color: var(--border); background: var(--surface); }
+.owobot-launch-models input:checked + .owobot-launch-model {
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+}
+.owobot-launch-models input:focus-visible + .owobot-launch-model { outline: 2px solid var(--accent); outline-offset: 2px; }
+.owobot-launch-model-glyph {
+  display: grid;
+  place-items: center;
+  flex: 0 0 27px;
+  height: 27px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 8%, var(--surface));
+  font-size: 12px;
+  font-weight: 650;
+}
+.owobot-launch-model-name { min-width: 0; color: var(--text); overflow-wrap: anywhere; font-size: 13px; font-weight: 550; }
+.owobot-launch-model-indicator {
+  flex: 0 0 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  margin-inline-start: auto;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+}
+.owobot-launch-models input:checked + .owobot-launch-model .owobot-launch-model-indicator { border-color: var(--accent); }
+.owobot-launch-models input:checked + .owobot-launch-model .owobot-launch-model-indicator::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.owobot-launch-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.owobot-launch-actions button { font-size: 13px; min-height: 34px; }
 
 #menubar #owobotReturn { display: none; }
 body.owobot-mode { overflow: hidden; }

@@ -157,7 +157,8 @@ const shellCommands = require("./shell-commands.js");
 // 「限时免费」试用密钥只存在主进程，渲染层拿不到明文（见 relay-trial.js 注释）。
 const relayTrial = require("./relay-trial.js");
 const { configuredWorkspacePath } = require("./workspace-state.js");
-const { CustomModelVault } = require("./custom-model-vault.js");
+const petPlacement = require("./pet-placement.js");
+const { CustomModelVault, PREFIX: MODEL_SECRET_PREFIX } = require("./custom-model-vault.js");
 const modelBroker = require("./custom-model-broker.js");
 const promptEnhancer = require("./prompt-enhancer.js");
 const { migrateOrigins } = require("./legacy-model-migration.js");
@@ -166,7 +167,7 @@ function modelVault() {
   if (!vaultInstance) vaultInstance = new CustomModelVault(path.join(dataRoot(), "custom-models.secure.json"), safeStorage);
   return vaultInstance;
 }
-async function syncModelCredentials(records, before) {
+async function syncModelCredentials(records, before, bindings) {
   if (!core?.token) throw Error("credentials/core_not_ready");
   const headers = { Authorization: "Bearer " + core.token };
   const caps = await httpGet(core.port, "/capabilities", headers);
@@ -174,8 +175,10 @@ async function syncModelCredentials(records, before) {
   const previousRefs = new Set(before.map(record => record.ref));
   for (const record of records) {
     if (record.disabled || !record.sealed || previousRefs.has(record.ref)) continue;
+    const key = bindings[MODEL_SECRET_PREFIX + record.ref];
+    if (!key) continue;
     const result = await httpPost(core.port, "/desktop/model-credentials", headers, {
-      credential_ref: record.ref, model: record.id, base_url: record.baseUrl, api_format: record.apiFormat, api_key: modelVault().secret(record),
+      credential_ref: record.ref, model: record.id, base_url: record.baseUrl, api_format: record.apiFormat, api_key: key,
     });
     if (result.status !== 200) throw Error("credentials/core_registration_failed");
   }
@@ -196,6 +199,7 @@ const {
   parseFatalLine,
   evaluateHealth,
   healthReasonText,
+  healthTransportReason,
   pollDelayMs,
   nextBackoffMs,
   shouldAutoRestart,
@@ -236,6 +240,8 @@ let petWindow = null;
 let petUiPort = null; // 与 uiPort 同理：核心重启换端口后必须重新导航
 let petWatchdog = null; // 显隐看门狗（见 startPetWatchdog）
 const PET_SIZE = { width: 270, height: 290 };
+// Windows 的 forward 会安装全局鼠标钩子。命中由主进程轮询坐标，Windows 无需转发。
+const PET_MOUSE_OPTIONS = { forward: process.platform === "darwin" };
 // 桌宠窗口必须**整窗**留在工作区内。旧版为了让模型贴边，允许周围透明留白溢出到
 // 屏幕外（按 PET_CONTENT_INSETS 放大上限）；一旦 DPI/界面缩放/显示器配置变化，
 // 溢出的就变成模型本身，屏幕上只剩右边一小条——「桌宠只显示一点点」。
@@ -548,7 +554,7 @@ function writeConfig(config) {
 
 function coreEnv(config, extra = {}) {
   let bindings = {};
-  try { bindings = modelVault().environment(); } catch { vaultStartupError = "credentials/unlock_failed"; }
+  try { bindings = modelVault().environment(); } catch { vaultStartupError = "credentials/store_unavailable"; }
   return shellCommands.applyModelEnvironment({
     ...process.env,
     ...bindings,
@@ -623,11 +629,13 @@ function sleep(ms) {
 async function probeHealth(port) {
   try {
     const result = await httpGet(port, "/health");
-    if (result.status !== 200) return null;
-    const parsed = JSON.parse(result.body);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch (_) {
-    return null;
+    if (result.status !== 200) return { health: null, detail: "HTTP " + result.status };
+    return { health: JSON.parse(result.body) };
+  } catch (error) {
+    // Keep only the OS error code, without logging request headers or response data.
+    const code = error?.code;
+    return { health: null, reason: healthTransportReason(error),
+      detail: typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : undefined };
   }
 }
 
@@ -635,16 +643,17 @@ async function probeHealth(port) {
 async function waitForInstance(port, instanceId, timeoutMs = HEALTH_TIMEOUT_MS) {
   const started = Date.now();
   let attempt = 0;
-  let lastReason = "no_response";
+  let failure = { ok: false, reason: "no_response" };
   while (Date.now() - started < timeoutMs) {
-    const health = await probeHealth(port);
+    const { health, reason, detail } = await probeHealth(port);
+    if (reason === "loopback_denied") return { ok: false, reason, detail };
     const verdict = evaluateHealth(health, { instanceId, apiVersion: CORE_API_VERSION });
     if (verdict.ok) return { ok: true, health };
-    lastReason = verdict.reason;
+    failure = { ok: false, reason: verdict.reason, detail };
     await sleep(pollDelayMs(attempt));
     attempt += 1;
   }
-  return { ok: false, reason: lastReason };
+  return failure;
 }
 
 // M5：壳崩溃后重启时，别把还活着的核心杀掉再拉一个——先尝试接管。
@@ -657,7 +666,7 @@ async function adoptExistingCore(myGeneration, apiVersion = CORE_API_VERSION) {
   }
   const port = discoveryPort(descriptor);
   if (!port) return false;
-  const health = await probeHealth(port);
+  const { health } = await probeHealth(port);
   // 接管的是"别人拉起的核心"，因此不能用实例身份校验，只校验健康与 API 版本。
   const verdict = evaluateHealth(health, { apiVersion });
   if (!verdict.ok) return false;
@@ -802,6 +811,9 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
   if (app.isPackaged) {
     extraEnv.OWO_WEB_UI_DIR = path.join(process.resourcesPath, "web");
     extraEnv.OWOBOT_HOME = path.join(process.resourcesPath, "owobot");
+  } else if (!process.env.OWOBOT_HOME) {
+    // stage-owobot.ps1 把本地组件放到 Electron 应用根目录下的 binaries/owobot。
+    extraEnv.OWOBOT_HOME = path.join(app.getAppPath(), "binaries", "owobot");
   }
 
   const proc = spawn(exe, ["serve", "--port", "0", "--workspace", workspace], {
@@ -859,7 +871,8 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
     if (!handshake.ok) {
       // 这条分支此前一行日志都不写：界面停在"核心启动失败 错误码：core/no_response"，
       // 日志里却什么都没有，只能靠猜。握手失败必须留下原因。
-      writeLogFile(`[shell] 实例握手失败（reason=${handshake.reason}，port=${ready.port}）\n`);
+      const detail = handshake.detail ? `，detail=${handshake.detail}` : "";
+      writeLogFile(`[shell] 实例握手失败（reason=${handshake.reason}${detail}，port=${ready.port}）\n`);
       coreState = {
         state: "failed",
         errorCode: `core/${handshake.reason}`,
@@ -1042,6 +1055,10 @@ function createWindow() {
   for (const event of ["focus", "blur", "move", "resize"]) {
     mainWindow.on(event, syncPetTopmost);
   }
+  // 工作台回到前台、最大化或改完大小后，桌宠不停在右上方的操作区（见 keepPetClearOfWorkbench）。
+  for (const event of ["focus", "maximize", "resized", "show"]) {
+    mainWindow.on(event, () => keepPetClearOfWorkbench({ requireFocus: event !== "show" }));
+  }
   if (process.argv.includes("--dev")) {
     mainWindow.webContents.openDevTools({ mode: "detach" });
   }
@@ -1170,6 +1187,30 @@ function syncPetTopmost() {
   if (behind) mainWindow.moveTop();
 }
 
+// 桌宠是窗口级提醒入口，但不能盖住工作台右上方的主要操作、首行待办和预览控制。
+// 落在这块区域时移到区域下方（或左侧），并记住新位置；拖动中不打断用户。
+function keepPetClearOfWorkbench(options = {}) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+  if (options.requireFocus && !mainWindow.isFocused()) return;
+  const windowBounds = mainWindow.getBounds();
+  const area = screen.getPrimaryDisplay().workArea;
+  let moved = false;
+  for (const win of [petWindow, ...agentPetWindows.values()]) {
+    if (!win || win.isDestroyed() || !win.isVisible() || petDragging.has(win)) continue;
+    const r = win.getBounds();
+    const insets = petContentInsets.get(win) || PET_CONTENT_INSETS;
+    const content = { x: r.x + insets.left, y: r.y + insets.top, width: r.width - insets.left - insets.right, height: r.height - insets.top - insets.bottom };
+    const shift = petPlacement.avoidance(content, windowBounds, area);
+    if (!shift) continue;
+    const next = clampToWorkArea(r.x + shift.dx, r.y + shift.dy, win);
+    win.setPosition(Math.round(next.x), Math.round(next.y));
+    if (win === petWindow) schedulePetBoundsSave();
+    else saveActorPosition(win);
+    moved = true;
+  }
+  if (moved) syncPetTopmost();
+}
+
 function watchPetVisibility(win) {
   const publish = () => {
     if (!win.isDestroyed()) win.webContents.send("pet:actor:visibility", win.isVisible());
@@ -1206,7 +1247,7 @@ function createPetWindow(port) {
   // 页面内的链接/新窗口一律不外开：桌宠不是浏览器。
   petWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   petContentInsets.set(petWindow, PET_CONTENT_INSETS);
-  petWindow.setIgnoreMouseEvents(true, { forward: true });
+  petWindow.setIgnoreMouseEvents(true, PET_MOUSE_OPTIONS);
   trustedWindows.add(petWindow.webContents);
   lockNavigation(petWindow);
   // 关闭桌宠 = 隐藏（与工作台同语义），真正的退出走托盘。
@@ -1322,7 +1363,7 @@ function petRegionOf(win) {
 function setPetPointerInside(win, inside) {
   if (petPointerInside.get(win) === inside) return;
   petPointerInside.set(win, inside);
-  win.setIgnoreMouseEvents(!inside, { forward: true });
+  win.setIgnoreMouseEvents(!inside, PET_MOUSE_OPTIONS);
   // 命中时去掉 Windows 的不可激活样式，否则 Chromium 会丢掉 mousedown（只剩 mouseup），
   // 单击/双击/右键就"时灵时不灵"；这里只放开可聚焦，不主动 focus，不抢键盘。
   if (inside) win.setFocusable(true);
@@ -1349,6 +1390,8 @@ function setPetDragging(win, value) {
   } else {
     petDragging.delete(win);
     petPointerInside.delete(win);
+    // 松手时若落在工作台右上方的操作区，移到旁边：可拖动范围避开主要操作。
+    keepPetClearOfWorkbench();
   }
   return { ok: true };
 }
@@ -1395,7 +1438,7 @@ function ensureAgentPets(ref) {
     const w=new BrowserWindow({...PET_SIZE,...position,show:false,frame:false,transparent:true,backgroundColor:'#00000000',resizable:false,movable:false,minimizable:false,maximizable:false,focusable:false,skipTaskbar:true,alwaysOnTop:'screen-saver',hasShadow:false,webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
     petContentInsets.set(w, PET_CONTENT_INSETS);
     agentPetWindows.set(role,w);prefs[role]={...prefs[role],skin};
-    w.setIgnoreMouseEvents(true,{forward:true});
+    w.setIgnoreMouseEvents(true, PET_MOUSE_OPTIONS);
     trustedWindows.add(w.webContents);
     lockNavigation(w);
     w.webContents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -1629,6 +1672,11 @@ ipcMain.handle("app:openExternal", (_event, url) => {
   return { ok: true };
 });
 
+ipcMain.handle("workspace:pick-collaboration", async (event) => {
+  if (event.sender !== mainWindow?.webContents) return null;
+  return pickDirectory("选择本次协作的工作区");
+});
+
 // ✨ 一键增强提示词：复用当前模型配置（含加密保管库里的自定义模型）发一次
 // 非流式补全，把改写结果交回渲染层直接替换输入框内容。不创建会话、不写历史、
 // 不触发工具执行；模型不可用时返回结构化错误，由前端降级到本地结构化补全。
@@ -1657,7 +1705,8 @@ ipcMain.handle("prompt:enhance", async (event, input = {}) => {
       if (custom.useFullUrl) return { ok: false, error: "prompt/full_url_unsupported" };
       baseUrl = custom.baseUrl;
       apiFormat = custom.apiFormat || "openai";
-      try { apiKey = modelVault().secret(custom) || apiKey; } catch { /* 沿用配置文件凭据 */ }
+      try { apiKey = modelVault().secret(custom) || apiKey; }
+      catch { return { ok: false, error: "credentials/unlock_failed" }; }
     }
   } catch { /* vault 不可读时沿用配置 */ }
   if (!baseUrl || !modelName) return { ok: false, error: "prompt/not_configured" };
@@ -1679,7 +1728,7 @@ for (const operation of ["list", "upsert", "remove", "migrate", "probe"]) {
     if (operation === "list") {
       const snapshot = modelVault().snapshot();
       // 逐条试解得到的问题（如凭据解不开）优先于启动期问题上报，页面据此提示重新保存密钥。
-      return { ...snapshot, error: snapshot.error || vaultStartupError || null };
+      return { ...snapshot, homeModel: readConfig().homeModel || "", error: snapshot.error || vaultStartupError || null };
     }
     if (operation === "probe") return modelBroker.probe(modelVault(), input);
     const result = operation === "upsert" ? await modelVault().upsert(input, syncModelCredentials)
@@ -1690,6 +1739,13 @@ for (const operation of ["list", "upsert", "remove", "migrate", "probe"]) {
     return result;
   });
 }
+ipcMain.handle("models:set-home", (event, model) => {
+  modelBroker.assertFrame(event, mainWindow, core);
+  if (typeof model !== "string" || Buffer.byteLength(model) > 256 || /[\x00-\x1f\x7f]/.test(model)) {
+    throw Error("models/invalid_home_model");
+  }
+  writeConfig({ ...readConfig(), homeModel: model.trim() });
+});
 const teamFiles=require('./team-files.js').createTeamFiles({
   get:async route=>{
     if(!core?.port||!core?.token)throw Error('核心服务未连接');
@@ -2140,6 +2196,7 @@ if (!gotSingleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   migrateLegacyProvider(); // M6：一次性迁移旧壳配置
   createTray();
   registerGlobalShortcut();
@@ -2149,6 +2206,15 @@ app.whenReady().then(async () => {
     if (result.conflicts) vaultStartupError = "credentials/migration_conflict";
   }
   catch { vaultStartupError = "credentials/legacy_migration_pending"; }
+  const modelToRemove = process.argv.find(arg => arg.startsWith("--remove-custom-model="))?.slice("--remove-custom-model=".length);
+  if (modelToRemove) {
+    try {
+      const vault = modelVault();
+      if (vault.read().models.some(model => model.id === modelToRemove && !model.disabled)) await vault.remove(modelToRemove);
+    } catch {
+      vaultStartupError = "credentials/model_removal_failed";
+    }
+  }
   await startCore({ reason: "launch" });
   startPetWatchdog();
   app.on("activate", () => {

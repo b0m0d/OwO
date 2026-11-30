@@ -9,7 +9,7 @@
     const needsInput = Boolean(input.pendingQuestion);
     const running = Boolean(input.running);
     const status = needsInput ? "需要补充信息" : pending ? "等待你确认" : running ? phaseLabels[input.phase] || "正在处理任务" : task.text === "空闲" || !task.text ? "等待任务" : task.text;
-    const hint = needsInput ? "请先回答对话中的问题，再继续执行。" : pending ? "请检查操作范围与影响，再决定是否允许。" : running ? "进展来自实际执行记录；你可以随时停止。" : status === "等待任务" ? "写下目标，或先规划任务的范围与执行方式。" : /未验证|待验证|候选/.test(status) ? "回答已经结束。请检查结果和验证依据后再确认交付。" : /失败|阻断|未确认/.test(status) ? "任务尚未顺利结束，请查看对话中的说明与恢复入口。" : /验收通过/.test(status) ? "已有宿主验收记录，来源可在成果页查看。" : "详细结果和执行记录保留在对话中。";
+    const hint = needsInput ? "请先回答对话中的问题，再继续执行。" : pending ? "请检查操作范围与影响，再决定是否允许。" : running ? "进展来自实际执行记录；你可以随时停止。" : status === "等待任务" ? "写下目标，或先规划任务的范围与执行方式。" : /未验证|待验证|候选/.test(status) ? "回答已经结束。请检查结果和验证依据后再确认交付。" : /失败|阻断|未确认/.test(status) ? "任务尚未顺利结束，请查看对话中的说明与恢复入口。" : /验收通过/.test(status) ? "已有宿主验收记录，可在运行详情中查看回执。" : "详细结果和执行记录保留在对话中。";
     const title = input.title && !/^会话\s+[a-f0-9-]+$/i.test(input.title) ? input.title : input.request ? input.request.split("\n")[0] : input.fallbackTitle || "新对话";
     return {
       title: String(title).slice(0, 100), status, hint,
@@ -26,10 +26,39 @@
     const el = doc.getElementById(id);
     if (el && el.textContent !== value) el.textContent = value;
   }
+  function renderCompletionEvidence(doc, facts) {
+    const details = doc.getElementById("taskResultEvidence");
+    const list = doc.getElementById("taskResultEvidenceFields");
+    if (!details || !list) return;
+    const record = root.OwoCompletionRecord?.summarize(facts?.lastCompletionRecord);
+    const fields = [
+      ...(facts?.turnId ? [["回合", facts.turnId]] : []),
+      ...(facts?.lastExecutionModel ? [["实际模型", facts.lastExecutionModel]] : []),
+      ...(record?.details || []),
+    ];
+    const signature = JSON.stringify(fields);
+    if (list.dataset.rendered !== signature) {
+      list.dataset.rendered = signature;
+      list.replaceChildren(...fields.flatMap(([label, value]) => {
+        const term = doc.createElement("dt"), definition = doc.createElement("dd");
+        term.textContent = label;
+        definition.textContent = value;
+        return [term, definition];
+      }));
+      details.open = false;
+    }
+    details.hidden = fields.length === 0;
+  }
+
   function render(doc, input) {
     const p = presentation(input);
     setText(doc, "chatTaskTitle", p.title);
-    setText(doc, "chatProjectAlias", input.workspace || "个人工作台");
+    const titleButton = doc.getElementById("sessionTitleButton");
+    if (titleButton && titleButton.title !== p.title) {
+      titleButton.title = p.title;
+      titleButton.setAttribute("aria-label", "会话操作：" + p.title);
+    }
+    setText(doc, "chatProjectAlias", input.sessionProject || "");
     setText(doc, "taskStatusText", p.status);
     setText(doc, "taskDetailStatus", p.status);
     setText(doc, "taskDetailHint", p.hint);
@@ -38,9 +67,10 @@
     setText(doc, "taskWorkspaceName", input.workspace || "未选择项目");
     setText(doc, "taskWorkspacePath", input.workspacePath || "普通对话无需本地目录");
     setText(doc, "taskFileCount", String(input.fileCount || 0));
-    setText(doc, "taskChangeSummary", input.fileCount ? `${input.fileCount} 个文件发生变化 · 当前会话累计` : "当前会话尚无文件变更。");
+    setText(doc, "taskChangeSummary", input.fileCount ? `${input.fileCount} 个文件发生变化 · 当前会话累计` : "文件变更按当前会话累计。");
     setText(doc, "taskCompletionStatus", input.completion?.label || "尚无完成记录");
-    setText(doc, "taskCompletionHint", input.completion?.hint || "执行结束后，在这里核对宿主记录与验证来源。");
+    setText(doc, "taskCompletionHint", input.completion?.hint || "执行结束后，在这里查看验收结果。");
+    renderCompletionEvidence(doc, input.resultFacts);
     const pill = doc.getElementById("taskStatusPill");
     if (pill) pill.dataset.tone = p.tone;
     // 运行态只来自宿主事实：running / 待确认 / 待回答；供样式表达"Agent 正在哪里工作"。
@@ -52,13 +82,27 @@
     const hasTask = Boolean(input.request || p.status !== "等待任务" || input.hasFileChanges || p.steps.length);
     const panel = doc.getElementById("right");
     if (panel) panel.dataset.mode = hasTask ? "task" : "idle";
-    const visibility = { taskRequestSection: !input.request, taskActivitySection: !input.running && !p.steps.length, taskFilesSection: !hasTask, taskExportSection: !hasTask, taskDetailsStart: hasTask };
+    const visibility = { taskRequestSection: !input.request, taskActivitySection: !input.running && !p.steps.length,
+      taskFilesSection: !input.hasSession && !hasTask, taskResultFiles: !input.hasSession, taskExportSection: !hasTask, taskDetailsStart: hasTask };
     for (const [id, hidden] of Object.entries(visibility)) {
       const section = doc.getElementById(id);
       if (section) section.hidden = hidden;
     }
     const review = doc.getElementById("taskDetailReview");
     if (review) { review.hidden = !p.canReview; review.textContent = input.pendingQuestion ? "回答问题" : "查看待确认操作"; }
+    const plan = Array.isArray(input.plan) ? input.plan : [];
+    const planSection = doc.getElementById("taskPlanSection");
+    if (planSection) planSection.hidden = !plan.length;
+    const planList = doc.getElementById("taskPlanSteps");
+    if (planList && planList.dataset.rendered !== JSON.stringify(plan)) {
+      const labels = {completed:"已完成", in_progress:"执行中", pending:"待执行"};
+      planList.dataset.rendered = JSON.stringify(plan);
+      planList.replaceChildren(...plan.map(item => {
+        const li = doc.createElement("li");
+        li.textContent = (labels[item?.status] || "未标注") + " · " + (item?.content || "");
+        return li;
+      }));
+    }
     const steps = doc.getElementById("taskDetailSteps");
     if (steps) {
       const serialized = JSON.stringify(p.steps);

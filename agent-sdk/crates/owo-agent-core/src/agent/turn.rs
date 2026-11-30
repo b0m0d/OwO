@@ -5,6 +5,41 @@
 
 use super::*;
 
+/// Opt-in helper (`OWO_AGENT_NO_PROGRESS_SKIP_BLOCKED=1`):
+/// returns `true` ONLY for:
+/// 1. Host permission denial (`prep.approval.is_none() && prep.guard_error.is_none()`);
+/// 2. Runtime command-guard or sandbox denial returned from execution;
+/// 3. `run_command` exiting with `127` (command not found).
+///
+/// Pre-execution `guard_error` rejections (schema validation failure, invalid JSON args,
+/// unknown/disabled tools, verification_plan preflight, `PreToolUse` hook blocks, loop guard)
+/// MUST return `false` so they still count toward `no_progress_model_calls`.
+fn is_blocked_or_command_not_found(
+    call: &crate::gateway::ToolCall,
+    prep: &PreparedCall,
+    result: &Result<serde_json::Value, String>,
+) -> bool {
+    if prep.guard_error.is_some() {
+        return false;
+    }
+    if prep.approval.is_none() {
+        return true;
+    }
+    match result {
+        Err(err) => {
+            err.starts_with("permission denied:")
+                || err.starts_with("命令命中危险模式")
+                || err.starts_with("沙箱拒绝执行")
+                || err.starts_with("搜索沙箱拒绝执行")
+                || err.starts_with("检索沙箱拒绝执行")
+        }
+        Ok(value) if call.name == "run_command" => {
+            value.get("exit_code").and_then(serde_json::Value::as_i64) == Some(127)
+        }
+        _ => false,
+    }
+}
+
 impl Agent {
     /// 回合执行主体：`run_turn` / `run_turn_with_asker` / `run_turn_with_images` 共用。
     #[allow(clippy::too_many_arguments)]
@@ -79,17 +114,41 @@ impl Agent {
             prompt.push_str("\n\n");
             prompt.push_str(&chat_time_context(chrono::Local::now()));
             prompt
+        } else if self.config.prompt_v2 {
+            let guidance = match self.config.verification_mode {
+                VerificationMode::Strict => PromptVerificationGuidance::Strict,
+                VerificationMode::Advisory => PromptVerificationGuidance::Advisory,
+                VerificationMode::Off => PromptVerificationGuidance::Off,
+            };
+            build_system_prompt_v2_with_options(
+                session.system_prompt.as_deref(),
+                &rules,
+                guidance,
+                self.config.prompt_rootfix,
+            )
         } else {
             build_system_prompt(session.system_prompt.as_deref(), &rules)
         };
-        // 技能会间接调用本地文件/命令，纯对话模式不注入技能目录。
-        if !chat_mode && !self.skills.list_enabled().is_empty() {
+        // 技能会间接调用本地文件/命令，纯对话模式（或 use_skill 被配置隐藏时）不注入技能目录。
+        if !chat_mode
+            && !self.tool_hidden_by_config("use_skill")
+            && !self.skills.list_enabled().is_empty()
+        {
             let mut catalog = vec!["可用技能（通过 use_skill 工具按名调用）：".to_string()];
             for skill in self.skills.list_enabled() {
                 catalog.push(format!("- {}：{}", skill.name, skill.description));
             }
             system.push_str("\n\n");
             system.push_str(&catalog.join("\n"));
+        }
+        // Opt-in (`OWO_AGENT_ENV_BOOTSTRAP=1`): append bounded <=2KB workspace snapshot
+        // AFTER static system prompt so cross-session static prefix stays intact.
+        if !chat_mode && self.config.env_bootstrap {
+            let bootstrap = build_environment_bootstrap(&session.workspace);
+            if !bootstrap.is_empty() {
+                system.push_str("\n\n");
+                system.push_str(&bootstrap);
+            }
         }
         let mut messages = vec![ChatMessage::system(system)];
         messages.extend(session.messages.iter().cloned());
@@ -138,7 +197,9 @@ impl Agent {
             // 纯对话模式：只留联网检索与提问；本地文件/命令/桌面工具既不下发也不可执行
             // （下面的 schema 校验会用本轮 tools 列表拒绝模型臆造的工具名）。
             .filter(|spec| {
-                !chat_mode || crate::agent::CHAT_MODE_TOOLS.contains(&spec.name.as_str())
+                !chat_mode
+                    || crate::agent::CHAT_MODE_TOOLS.contains(&spec.name.as_str())
+                    || (self.chat_dispatch_enabled && spec.name == "owobot_delegate")
             })
             .filter(|spec| {
                 !turn_policy.is_read_only()
@@ -157,9 +218,14 @@ impl Agent {
         let mut steps = 0usize;
         // 空回答静默重试计数（见 EMPTY_REPLY_RETRIES）。
         let mut empty_retries = 0usize;
+        // 非法工具参数 JSON 的工具级错误自修复计数（opt-in）。
+        let mut malformed_tool_arg_recoveries = 0usize;
         // 循环保护状态（本回合内）：工具调用总量 + 「同一 name/参数」重复计数。
         let mut tool_calls_seen = 0usize;
         let mut call_signatures: HashMap<String, usize> = HashMap::new();
+        // Opt-in (`OWO_AGENT_DEDUP_READS=1`): (path, offset, limit, number_opt) -> (step, sha256).
+        let mut read_dedup_cache: HashMap<(String, u64, u64, Option<bool>), (usize, String)> =
+            HashMap::new();
         // 事件出口共享单元：嵌套子代理（subagent/explore）要能在父回合 await 期间
         // **即时**回传工具进度与审批请求（审批卡必须立刻到达客户端，否则子代理会
         // 一直等一个到不了的决定，直到审批超时——"卡死"的根因）。
@@ -176,8 +242,14 @@ impl Agent {
 
         let mut model_turns = 0usize;
         let mut reached_model_turn_limit = false;
+        let mut budget_exhausted = false;
+        let mut budget_wrapup_announced: Option<BudgetWrapupStage> = None;
         let mut turn_completion_status = None;
         let mut validation_feedback_fingerprints = std::collections::BTreeSet::new();
+        // 无进展强制收敛状态（opt-in，默认 no_progress_turns == 0 关闭）：
+        // 统计连续未产生成功工作区文件写入的模型调用次数与当前催促阶段（0/1/2）。
+        let mut no_progress_model_calls = 0usize;
+        let mut no_progress_stage = 0u8;
         loop {
             if self.config.max_turns > 0 && model_turns >= self.config.max_turns {
                 reached_model_turn_limit = true;
@@ -196,13 +268,18 @@ impl Agent {
                 self.hooks_snapshot()
             };
             if !hooks.is_empty() {
+                let estimated_tokens = if self.config.compaction_v2 {
+                    estimate_tokens_with_tools(&messages, &tools)
+                } else {
+                    estimate_tokens(&messages)
+                };
                 let _ = hooks
                     .run(
                         crate::hooks::HookEvent::PreCompact,
                         &serde_json::json!({
                             "session_id": session.id,
                             "messages": messages.len(),
-                            "estimated_tokens": estimate_tokens(&messages),
+                            "estimated_tokens": estimated_tokens,
                         }),
                     )
                     .await;
@@ -211,7 +288,9 @@ impl Agent {
             // including a compaction request. A dropped future keeps this
             // checkpoint; it is not an authorization to replay unknown tools.
             checkpoint::checkpoint_messages(session, &messages, options)?;
-            let compaction = self.maybe_compact(&mut messages, &session.id, false).await;
+            let compaction = self
+                .maybe_compact_with_tools(&mut messages, &tools, &session.todos, &session.id, false)
+                .await;
             let summary = match compaction {
                 Ok(summary) => summary,
                 Err(error) => {
@@ -237,6 +316,61 @@ impl Agent {
             }
             if history_compacted || history_truncated {
                 checkpoint::checkpoint_messages(session, &messages, options)?;
+            }
+
+            if self.config.budget_wrapup {
+                if let Some(cap_tokens) = usage_token_budget_cap_from_env() {
+                    // Prefer provider's cumulative usage_snapshot() (the exact counter
+                    // gateway's usage_budget_check() enforces), falling back to this turn's
+                    // accumulated usage when a custom/mock provider does not track snapshots.
+                    let used_tokens = self
+                        .provider
+                        .usage_snapshot()
+                        .total_tokens
+                        .max(usage.total_tokens);
+                    if let Some(stage) = next_budget_wrapup_stage(
+                        used_tokens,
+                        Some(cap_tokens),
+                        self.config.budget_wrapup_ratios,
+                        budget_wrapup_announced,
+                    ) {
+                        budget_wrapup_announced = Some(stage);
+                        let reminder =
+                            format_budget_wrapup_reminder(stage, used_tokens, cap_tokens);
+                        messages.push(ChatMessage::user(reminder));
+                        let progress_message = format_budget_wrapup_nudge_progress(
+                            stage,
+                            self.config.budget_wrapup_ratios,
+                            used_tokens,
+                            cap_tokens,
+                        );
+                        emit(
+                            &mut events,
+                            &event_cell,
+                            TurnEvent::BudgetWrapup {
+                                kind: owo_agent_protocol::BudgetWrapupKind::Nudge,
+                                stage: Some(stage.as_u8()),
+                                message: progress_message,
+                            },
+                        );
+                        let note = format!(
+                            "budget_wrapup stage={} used_tokens={used_tokens} cap_tokens={cap_tokens}",
+                            stage.as_u8()
+                        );
+                        self.audit
+                            .lock()
+                            .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                            .record(&session.id, "budget_wrapup_nudge", None, None, note.clone());
+                        tracing::info!(
+                            session_id = %session.id,
+                            turn_id = %turn_id,
+                            stage = stage.as_u8(),
+                            used_tokens,
+                            cap_tokens,
+                            "{note}"
+                        );
+                    }
+                }
             }
 
             emit(&mut events, &event_cell, TurnEvent::ModelCall);
@@ -312,14 +446,75 @@ impl Agent {
             let observed = match output {
                 Ok(observed) => observed,
                 Err(error) => {
-                    session.transient_model_calls.push(ModelCallRecord {
+                    let failed_elapsed = model_started.elapsed();
+                    let request_record = ModelCallRecord {
                         metadata: ModelCallMetadata {
                             model: wire_model.clone(),
-                            latency_ms: Some(model_started.elapsed().as_millis() as u64),
+                            latency_ms: Some(failed_elapsed.as_millis() as u64),
                             ..ModelCallMetadata::default()
                         },
                         succeeded: false,
-                    });
+                    };
+                    session.transient_model_calls.push(request_record.clone());
+                    if self.config.budget_wrapup && is_usage_budget_agent_error(&error) {
+                        model_calls.push(request_record);
+                        usage_known = false;
+                        budget.record(Phase::Model, failed_elapsed);
+                        phase_timings.push(PhaseTiming {
+                            phase: Phase::Model.as_str().to_string(),
+                            elapsed_ms: failed_elapsed.as_millis() as u64,
+                            target: "budget_exhausted".to_string(),
+                            first_token_ms: None,
+                        });
+                        let error_detail = error.to_string();
+                        let used_tokens = self
+                            .provider
+                            .usage_snapshot()
+                            .total_tokens
+                            .max(usage.total_tokens);
+                        tracing::warn!(
+                            session_id = %session.id,
+                            turn_id = %turn_id,
+                            steps,
+                            used_tokens,
+                            error = %error_detail,
+                            "budget_wrapup_exhausted_fallback"
+                        );
+                        self.audit
+                            .lock()
+                            .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                            .record(
+                                &session.id,
+                                "budget_wrapup_exhausted",
+                                None,
+                                None,
+                                error_detail.clone(),
+                            );
+                        let exhausted_progress = format_budget_wrapup_exhausted_progress(
+                            used_tokens,
+                            usage_token_budget_cap_from_env(),
+                        );
+                        emit(
+                            &mut events,
+                            &event_cell,
+                            TurnEvent::BudgetWrapup {
+                                kind: owo_agent_protocol::BudgetWrapupKind::Exhausted,
+                                stage: None,
+                                message: exhausted_progress,
+                            },
+                        );
+                        let fallback =
+                            format_budget_exhausted_fallback(&messages, steps, &error_detail);
+                        messages.push(ChatMessage::assistant_text(fallback.clone()));
+                        final_text = Some(fallback.clone());
+                        emit(
+                            &mut events,
+                            &event_cell,
+                            TurnEvent::Final { text: fallback },
+                        );
+                        budget_exhausted = true;
+                        break;
+                    }
                     commit_turn_messages(session, &messages);
                     return Err(error);
                 }
@@ -358,9 +553,24 @@ impl Agent {
                 // 空回答（网关截断/模型超载）不再直接当正常完成：先静默重试一次，
                 // 仍为空则用「本回合已执行工具动作摘要」兜底，保证用户总有可见回复。
                 ModelOutput::Text(text) if text.trim().is_empty() => {
-                    if empty_retries < EMPTY_REPLY_RETRIES {
+                    let max_empty_retries = if self.config.empty_reply_keep_tools {
+                        EMPTY_REPLY_RETRIES + 1
+                    } else {
+                        EMPTY_REPLY_RETRIES
+                    };
+                    if empty_retries < max_empty_retries {
                         empty_retries += 1;
-                        messages.push(ChatMessage::user(EMPTY_REPLY_RETRY_PROMPT.to_string()));
+                        let next_is_last_turn = self.config.max_turns > 0
+                            && model_turns.saturating_add(1) >= self.config.max_turns;
+                        let retry_prompt = if self.config.empty_reply_keep_tools
+                            && empty_retries == 1
+                            && !next_is_last_turn
+                        {
+                            EMPTY_REPLY_KEEP_TOOLS_PROMPT
+                        } else {
+                            EMPTY_REPLY_RETRY_PROMPT
+                        };
+                        messages.push(ChatMessage::user(retry_prompt.to_string()));
                         continue;
                     }
                     let fallback = synthesize_fallback_reply(
@@ -386,7 +596,9 @@ impl Agent {
                     // Team Worker（subagent_depth > 0）的完成语义由各自的输出契约决定，
                     // 其工具面不含 verification_plan；若仍进入该门控，宿主要求的登记
                     // 无法执行，模型只能报 blocked 并让整步失败（长任务实测）。
-                    let mut completion_status = if self.config.subagent_depth > 0 {
+                    let mut completion_status = if self.config.subagent_depth > 0
+                        || self.config.verification_mode == VerificationMode::Off
+                    {
                         owo_agent_protocol::CompletionStatusV1::Accepted
                     } else {
                         assess_single_turn_completion(
@@ -426,6 +638,7 @@ impl Agent {
                     }
                     if completion_status == owo_agent_protocol::CompletionStatusV1::Accepted
                         && self.config.subagent_depth == 0
+                        && self.config.verification_mode != VerificationMode::Off
                     {
                         let candidate_paths =
                             single_review::accepted_candidate_paths(session, &turn_id);
@@ -547,27 +760,31 @@ impl Agent {
                                 && receipt.status == "executed"
                                 && !receipt.changed_files.is_empty()
                         });
-                    let retry_feedback = if can_retry_after_validation
-                        && plan_is_current
-                        && matches!(
-                            completion_status,
-                            owo_agent_protocol::CompletionStatusV1::Unverified
-                                | owo_agent_protocol::CompletionStatusV1::Blocked
-                        ) {
-                        single_validation_retry_feedback(session, &turn_id)
-                    } else if can_retry_after_validation
-                        && !plan_is_current
-                        && has_turn_file_candidate
-                        && matches!(
-                            completion_status,
-                            owo_agent_protocol::CompletionStatusV1::Candidate
-                                | owo_agent_protocol::CompletionStatusV1::Unverified
-                        )
-                    {
-                        single_missing_verification_plan_feedback(session, &turn_id)
-                    } else {
-                        None
-                    };
+                    let retry_feedback =
+                        if self.config.verification_mode != VerificationMode::Strict {
+                            None
+                        } else if can_retry_after_validation
+                            && plan_is_current
+                            && matches!(
+                                completion_status,
+                                owo_agent_protocol::CompletionStatusV1::Unverified
+                                    | owo_agent_protocol::CompletionStatusV1::Blocked
+                            )
+                        {
+                            single_validation_retry_feedback(session, &turn_id)
+                        } else if can_retry_after_validation
+                            && !plan_is_current
+                            && has_turn_file_candidate
+                            && matches!(
+                                completion_status,
+                                owo_agent_protocol::CompletionStatusV1::Candidate
+                                    | owo_agent_protocol::CompletionStatusV1::Unverified
+                            )
+                        {
+                            single_missing_verification_plan_feedback(session, &turn_id)
+                        } else {
+                            None
+                        };
                     if let Some((fingerprint, feedback)) = retry_feedback {
                         let repeated_failure =
                             !validation_feedback_fingerprints.insert(fingerprint.clone());
@@ -624,6 +841,22 @@ impl Agent {
                         ChatMessage::assistant_tool_calls(calls.clone())
                             .with_reasoning_replay(reasoning_replay.clone()),
                     );
+                    if let Some(first_malformed_error) = calls
+                        .iter()
+                        .find_map(crate::gateway::extract_malformed_tool_args_error)
+                    {
+                        let recovery_enabled = self.config.recover_invalid_tool_args
+                            || crate::gateway::recover_invalid_tool_args_enabled();
+                        malformed_tool_arg_recoveries =
+                            malformed_tool_arg_recoveries.saturating_add(1);
+                        if !recovery_enabled
+                            || malformed_tool_arg_recoveries
+                                > self.config.max_invalid_tool_arg_recoveries
+                        {
+                            commit_turn_messages(session, &messages);
+                            return Err(AgentError::Gateway(first_malformed_error.to_string()));
+                        }
+                    }
                     // §9.1 阶段一——权限判定保持原始 tool-call 顺序：Ask 的独立审批
                     // 与用户审批仍按原序逐个交互，先得到每个调用的 Allow/Deny。
                     let mut prepared: Vec<PreparedCall> = Vec::with_capacity(calls.len());
@@ -631,6 +864,38 @@ impl Agent {
                         if abort.load(Ordering::Relaxed) {
                             commit_turn_messages(session, &messages);
                             return Err(AgentError::Aborted);
+                        }
+                        if let Some(parse_error) =
+                            crate::gateway::extract_malformed_tool_args_error(call)
+                        {
+                            let error = format!(
+                                "tool/invalid_arguments_json: 工具 {} 参数不是有效 JSON（{parse_error}）。本次调用未执行，请检查 JSON 转义与括号/逗号语法，输出合法的 JSON 对象后重新调用该工具。",
+                                call.name
+                            );
+                            tracing::warn!(
+                                session_id = %session.id,
+                                turn_id = %turn_id,
+                                tool = %call.name,
+                                recovery_attempt = malformed_tool_arg_recoveries,
+                                error = %parse_error,
+                                "recovered invalid tool arguments JSON as tool error"
+                            );
+                            self.audit
+                                .lock()
+                                .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                .record(
+                                    &session.id,
+                                    "tool_args_json_invalid",
+                                    Some(call.name.clone()),
+                                    Some(false),
+                                    error.clone(),
+                                );
+                            prepared.push(PreparedCall {
+                                approval: None,
+                                reason: error.clone(),
+                                guard_error: Some(error),
+                            });
+                            continue;
                         }
                         // 循环保护：同一 name + 规范化参数重复超过上限 → 拦截，不审批不执行。
                         let signature = tool_call_signature(call);
@@ -705,6 +970,7 @@ impl Agent {
                         // registered after writes is deliberately rejected by ToolHost;
                         // catching this here lets the model plan and retry without undo.
                         if self.config.subagent_depth == 0
+                            && self.config.verification_mode == VerificationMode::Strict
                             && matches!(
                                 call.name.as_str(),
                                 "write_file" | "edit_file" | "multi_edit" | "apply_patch"
@@ -907,6 +1173,7 @@ impl Agent {
                     let group_events: Arc<Mutex<Vec<TurnEvent>>> = Arc::new(Mutex::new(Vec::new()));
                     let mut results: Vec<Result<serde_json::Value, String>> =
                         Vec::with_capacity(calls.len());
+                    let mut run_command_fs_changed = false;
                     let mut index = 0;
                     while index < calls.len() {
                         if abort.load(Ordering::Relaxed) {
@@ -1196,6 +1463,16 @@ impl Agent {
                                     questioner,
                                 };
                                 let tool_started = std::time::Instant::now();
+                                let fs_before = if call.name == "run_command"
+                                    && self.config.no_progress_turns > 0
+                                    && self.config.no_progress_count_fs_changes
+                                    && !chat_mode
+                                    && !turn_policy.is_read_only()
+                                {
+                                    Some(capture_workspace_fs_snapshot(&workspace))
+                                } else {
+                                    None
+                                };
                                 let command_before = crate::command_evidence::capture_for_tool(
                                     ctx.session,
                                     &call.name,
@@ -1239,6 +1516,15 @@ impl Agent {
                                     Err(error) => Err(error),
                                 };
                                 let tool_elapsed = tool_started.elapsed();
+                                if let Some(before) = fs_before {
+                                    if crate::tools::execution_error(&call.name, &outcome).is_none()
+                                    {
+                                        let after = capture_workspace_fs_snapshot(&workspace);
+                                        if after != before {
+                                            run_command_fs_changed = true;
+                                        }
+                                    }
+                                }
                                 budget.record(Phase::Tool, tool_elapsed);
                                 phase_timings.push(PhaseTiming {
                                     phase: Phase::Tool.as_str().to_string(),
@@ -1282,6 +1568,19 @@ impl Agent {
                         }
                     }
                     // —— 回填：按原 tool-call 顺序生成 tool 消息 + 审计 + 计步 ——
+                    let only_rejected_verification_plan = self.config.no_progress_count_fs_changes
+                        && !calls.is_empty()
+                        && calls.iter().zip(results.iter()).all(|(call, result)| {
+                            call.name == "verification_plan" && result.is_err()
+                        });
+                    let only_blocked_or_not_found = self.config.no_progress_skip_blocked
+                        && !calls.is_empty()
+                        && calls.iter().zip(prepared.iter()).zip(results.iter()).all(
+                            |((call, prep), result)| {
+                                is_blocked_or_command_not_found(call, prep, result)
+                            },
+                        );
+                    let mut had_workspace_write_progress = run_command_fs_changed;
                     for (call, result) in calls.iter().zip(results) {
                         // A2-1 PostToolUse：通知型钩子。工具已执行，结果不可撤销；
                         // exit 2 只记审计（附 stderr），不改变本次工具结果。
@@ -1315,19 +1614,120 @@ impl Agent {
                                     );
                             }
                         }
-                        if crate::tools::execution_error(&call.name, &result).is_none()
-                            && !self.call_is_concurrent_eligible(call)
-                        {
-                            reset_loop_guard_after_progress(
-                                &mut call_signatures,
-                                &tool_call_signature(call),
-                            );
+                        if crate::tools::execution_error(&call.name, &result).is_none() {
+                            if self.is_workspace_write_progress_tool(&call.name) {
+                                had_workspace_write_progress = true;
+                            }
+                            if !self.call_is_concurrent_eligible(call) {
+                                reset_loop_guard_after_progress(
+                                    &mut call_signatures,
+                                    &tool_call_signature(call),
+                                );
+                            }
                         }
                         let raw_content = match &result {
-                            Ok(value) => value.to_string(),
+                            Ok(value) => {
+                                let force_read = call
+                                    .arguments
+                                    .get("force")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(false);
+                                if self.config.dedup_reads
+                                    && call.name == "read_file"
+                                    && !force_read
+                                    && value
+                                        .get("sha256")
+                                        .and_then(serde_json::Value::as_str)
+                                        .is_some()
+                                {
+                                    let file_path = value
+                                        .get("path")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or_default()
+                                        .to_string();
+                                    let sha256 = value
+                                        .get("sha256")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or_default()
+                                        .to_string();
+                                    let offset = call
+                                        .arguments
+                                        .get("offset")
+                                        .and_then(serde_json::Value::as_u64)
+                                        .unwrap_or(1)
+                                        .max(1);
+                                    let limit = call
+                                        .arguments
+                                        .get("limit")
+                                        .and_then(serde_json::Value::as_u64)
+                                        .unwrap_or(400)
+                                        .clamp(1, 2000);
+                                    let number_arg = call
+                                        .arguments
+                                        .get("number")
+                                        .and_then(serde_json::Value::as_bool);
+                                    let key = (file_path.clone(), offset, limit, number_arg);
+                                    if let Some((prev_step, prev_sha)) = read_dedup_cache.get(&key)
+                                    {
+                                        if prev_sha == &sha256 {
+                                            serde_json::json!({
+                                                "path": file_path,
+                                                "deduplicated": true,
+                                                "sha256": sha256,
+                                                "start_line": value.get("start_line"),
+                                                "end_line": value.get("end_line"),
+                                                "previous_step": prev_step,
+                                                "note": format!(
+                                                    "文件内容未变化，与此前第 {prev_step} 步读取结果一致（{sha256}）；如需重看请显式传 force=true"
+                                                ),
+                                            })
+                                            .to_string()
+                                        } else {
+                                            read_dedup_cache.insert(key, (steps + 1, sha256));
+                                            value.to_string()
+                                        }
+                                    } else {
+                                        read_dedup_cache.insert(key, (steps + 1, sha256));
+                                        value.to_string()
+                                    }
+                                } else {
+                                    if self.config.dedup_reads
+                                        && call.name == "read_file"
+                                        && force_read
+                                    {
+                                        if let (Some(file_path), Some(sha256)) = (
+                                            value.get("path").and_then(serde_json::Value::as_str),
+                                            value.get("sha256").and_then(serde_json::Value::as_str),
+                                        ) {
+                                            let offset = call
+                                                .arguments
+                                                .get("offset")
+                                                .and_then(serde_json::Value::as_u64)
+                                                .unwrap_or(1)
+                                                .max(1);
+                                            let limit = call
+                                                .arguments
+                                                .get("limit")
+                                                .and_then(serde_json::Value::as_u64)
+                                                .unwrap_or(400)
+                                                .clamp(1, 2000);
+                                            let number_arg = call
+                                                .arguments
+                                                .get("number")
+                                                .and_then(serde_json::Value::as_bool);
+                                            read_dedup_cache.insert(
+                                                (file_path.to_string(), offset, limit, number_arg),
+                                                (steps + 1, sha256.to_string()),
+                                            );
+                                        }
+                                    }
+                                    value.to_string()
+                                }
+                            }
                             Err(error) => format!("工具错误：{error}"),
                         };
-                        let truncated = truncate_tool_result(&raw_content, MAX_TOOL_RESULT_CHARS);
+                        let max_tool_result_chars = self.config.max_tool_result_chars.max(256);
+                        let truncated = truncate_tool_result(&raw_content, max_tool_result_chars);
                         let content = match (&self.artifact_store, raw_content != truncated) {
                             // §9.3：完整结果入 CAS，模型拿「指针+预览」而非盲截断；
                             // MIME/大小/截断原因/ref 一并携带（hash 即 CAS ref）。
@@ -1343,7 +1743,7 @@ impl Agent {
                                             "size_bytes": raw_content.len(),
                                             "truncation_reason": format!(
                                                 "工具结果超过 {} 字符上限，完整内容已存 artifact：用 read_artifact(ref=<下面 artifact.ref>) 分页读取",
-                                                MAX_TOOL_RESULT_CHARS
+                                                max_tool_result_chars
                                             ),
                                             "preview": safe_preview,
                                         }
@@ -1368,12 +1768,106 @@ impl Agent {
                         steps += 1;
                     }
                     // Keep the batch the model is about to read intact; only
-                    // compress reads that are already outside the recent window.
-                    age_old_read_observations(
+                    // compress observations that are already outside the recent window
+                    // according to the configured aging policy (default: Sliding).
+                    age_old_observations_with_policy(
                         &mut messages,
-                        AGED_READ_KEEP_RECENT + calls.len(),
-                        AGED_READ_MAX_CHARS,
+                        &tools,
+                        calls.len(),
+                        self.config.age_command_outputs,
+                        self.config.aging_policy,
+                        self.config.aging_batch_stride,
+                        self.config.token_budget,
                     );
+                    // 无进展强制收敛（opt-in，默认 no_progress_turns == 0 关闭）：
+                    // 成功的工作区文件写入会重置连续计数与阶段；否则累计连续无进展模型调用次数，
+                    // 分别在 N（阶段一）与 N+M（阶段二）各注入一条收敛提示，且始终保持工具可用。
+                    if self.config.no_progress_turns > 0
+                        && !chat_mode
+                        && !turn_policy.is_read_only()
+                    {
+                        if had_workspace_write_progress {
+                            no_progress_model_calls = 0;
+                            no_progress_stage = 0;
+                        } else if only_rejected_verification_plan || only_blocked_or_not_found {
+                            // Opt-in: rejected-only verification_plan calls or turns where all
+                            // tool calls were permission-denied / runtime command-guard or
+                            // sandbox-rejected / exited with 127 (command not found) do not
+                            // increment no_progress_model_calls.
+                        } else {
+                            no_progress_model_calls = no_progress_model_calls.saturating_add(1);
+                            let has_next_model_turn =
+                                self.config.max_turns == 0 || model_turns < self.config.max_turns;
+                            if has_next_model_turn {
+                                let threshold = self.config.no_progress_turns;
+                                let grace = self.config.no_progress_grace_turns;
+                                let stage1_prompt = if self.config.nudge_soft {
+                                    NO_PROGRESS_STAGE1_SOFT_PROMPT
+                                } else {
+                                    NO_PROGRESS_STAGE1_PROMPT
+                                };
+                                let stage2_prompt = if self.config.nudge_soft {
+                                    NO_PROGRESS_STAGE2_SOFT_PROMPT
+                                } else {
+                                    NO_PROGRESS_STAGE2_PROMPT
+                                };
+                                let nudge = if no_progress_stage == 0
+                                    && no_progress_model_calls >= threshold
+                                {
+                                    no_progress_stage = 1;
+                                    Some((
+                                        stage1_prompt,
+                                        format!(
+                                            "no_progress_nudge stage=1 model_calls={no_progress_model_calls} threshold={threshold}"
+                                        ),
+                                    ))
+                                } else if no_progress_stage == 1
+                                    && grace > 0
+                                    && no_progress_model_calls >= threshold.saturating_add(grace)
+                                {
+                                    no_progress_stage = 2;
+                                    Some((
+                                        stage2_prompt,
+                                        format!(
+                                            "no_progress_nudge stage=2 model_calls={no_progress_model_calls} threshold={} grace={grace}",
+                                            threshold.saturating_add(grace)
+                                        ),
+                                    ))
+                                } else {
+                                    None
+                                };
+                                if let Some((prompt_text, progress_message)) = nudge {
+                                    messages.push(ChatMessage::user(prompt_text.to_string()));
+                                    // 复用既有 TurnEvent::Compaction 变体携带稳定前缀 `no_progress_nudge `，
+                                    // 避免改动 TurnEvent 枚举破坏外部穷举匹配（如 devtools/product-eval）；
+                                    // Daemon 侧 turn_api/wire.rs 将此前缀映射为既有 SseEvent::Progress，
+                                    // 直达 CLI `--output jsonl` 流而不改动线协议或 OpenAPI。
+                                    emit(
+                                        &mut events,
+                                        &event_cell,
+                                        TurnEvent::Compaction {
+                                            summary: progress_message.clone(),
+                                        },
+                                    );
+                                    self.audit
+                                        .lock()
+                                        .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                        .record(
+                                            &session.id,
+                                            "no_progress_nudge",
+                                            None,
+                                            None,
+                                            progress_message.clone(),
+                                        );
+                                    tracing::info!(
+                                        session_id = %session.id,
+                                        turn_id = %turn_id,
+                                        "{progress_message}"
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1564,7 +2058,7 @@ impl Agent {
         let completion_status = if self.config.subagent_depth > 0 {
             // 子代理 / Team Worker 不进入 Single 验收门控（见 Text 分支说明）。
             turn_completion_status.unwrap_or(owo_agent_protocol::CompletionStatusV1::Accepted)
-        } else if reached_model_turn_limit {
+        } else if reached_model_turn_limit || budget_exhausted {
             assess_single_turn_completion(
                 session,
                 prompt,

@@ -50,6 +50,7 @@ function modeWith() {
   layout.insertBefore = (node, ref) => { calls.restored.push(node); node.parentNode = layout; assert.equal(ref, null); };
   const root = element("div");
   root.id = "panelRoot";
+  root.querySelector = selector => selector === '[data-owobot-scope="project"]' && root.project ? {} : null;
   root.parentNode = layout;
   const document = {
     body,
@@ -98,8 +99,17 @@ test("已在整窗时无任务不重载 iframe，带任务才重挂载消费", (
   api.enterOwobotMode(null);
   api.enterOwobotMode(null);
   assert.deepEqual(calls.mount, ["owobot"], "重复点入口不得重建画面");
-  api.enterOwobotMode({ thread: "t2" });
-  assert.deepEqual(calls.open, [{ thread: "t2" }]);
+  api.enterOwobotMode({ thread: "t2", workspace: "w2" });
+  assert.deepEqual(calls.open, [{ thread: "t2", workspace: "w2" }]);
+  assert.deepEqual(calls.mount, ["owobot", "owobot"]);
+});
+
+test("the ordinary entry leaves an already-open project without passing its workspace", () => {
+  const { api, calls, root } = modeWith();
+  api.enterOwobotMode({ thread: "t2", workspace: "w2" });
+  root.project = true;
+  api.enterOwobotMode(null);
+  assert.deepEqual(calls.open, [{ thread: "t2", workspace: "w2" }]);
   assert.deepEqual(calls.mount, ["owobot", "owobot"]);
 });
 

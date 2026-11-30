@@ -270,6 +270,7 @@ pub(crate) async fn start_run(
 }
 
 pub(crate) struct RunRecovery {
+    pub task_id: String,
     pub store: Arc<dyn WorkflowRecoveryStore>,
     pub work_root: PathBuf,
     pub approved_revision: Option<serde_json::Value>,
@@ -328,7 +329,8 @@ pub(crate) async fn start_run_with_recovery(
         let health = owo_agent_core::skill_health::SkillHealthStore::new(None);
         match backend_choice {
             BackendChoice::Real => {
-                let backend = ServerActionBackend::new(state.clone());
+                let mut backend = ServerActionBackend::new(state.clone());
+                backend.task_id = recovery.as_ref().map(|r| r.task_id.clone());
                 let wrapped = EventBackend::new(backend, events.clone(), run_id.clone());
                 let timeout = std::time::Duration::from_millis(
                     request.approval_timeout_ms.unwrap_or(120_000),

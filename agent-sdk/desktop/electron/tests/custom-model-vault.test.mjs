@@ -29,7 +29,8 @@ test("encrypted persistence survives a new vault and exposes references only",as
 test("endpoint binding tampering cannot decrypt or return the secret",async t=>{
  const f=fixture(t);await f.vault.upsert({...f.model,apiKey:f.secret});
  const data=JSON.parse(fs.readFileSync(f.file));data.models[0].baseUrl="http://127.0.0.1:4000/";fs.writeFileSync(f.file,JSON.stringify(data));
- assert.throws(()=>f.vault.environment(),/binding_mismatch/);
+ assert.throws(()=>f.vault.secret(f.vault.read().models[0]),/binding_mismatch/);
+ assert.deepEqual(f.vault.environment(), {});
 });
 test("new endpoint requires explicit reentry and failed save preserves old data",async t=>{
  const f=fixture(t);await f.vault.upsert({...f.model,apiKey:f.secret});const before=fs.readFileSync(f.file,"utf8");
@@ -94,10 +95,68 @@ test("image declarations survive encrypted model storage and cannot move to anot
  assert.equal(f.vault.snapshot().models[0].inputCapabilities,undefined);
 });
 
-test("解不开的旧密文要上报，而不是继续显示已保存密钥",async t=>{
- const f=fixture(t);await f.vault.upsert({...f.model,apiKey:f.secret});
- const data=JSON.parse(fs.readFileSync(f.file));data.models[0].sealed=Buffer.from("foreign-ciphertext").toString("base64");fs.writeFileSync(f.file,JSON.stringify(data));
- const snapshot=f.vault.snapshot();
- assert.equal(snapshot.error,"credentials/unlock_failed");
- assert.equal(snapshot.models[0].unlockFailed,true);
+test("unreadable keys do not block healthy credentials, and models can recover one at a time", async t => {
+  const {vault, file, model, secret} = fixture(t);
+  const brokenIds = [model.id, "second-locked"];
+  for (const id of [...brokenIds, "healthy"]) await vault.upsert({...model, id, apiKey: secret});
+  const data = vault.read();
+  const broken = data.models.filter(record => brokenIds.includes(record.id));
+  for (const record of broken) record.sealed = Buffer.from("foreign-ciphertext").toString("base64");
+  fs.writeFileSync(file, JSON.stringify(data));
+
+  const saved = await vault.upsert({...model, id: "new", apiKey: secret}, async (next, _before, bindings) => {
+    for (const record of next) {
+      assert.equal(bindings[PREFIX + record.ref], brokenIds.includes(record.id) ? undefined : secret);
+    }
+  });
+  assert.equal(saved.error, "credentials/unlock_failed");
+  assert.deepEqual(saved.models.filter(record => record.unlockFailed).map(record => [record.id, record.hasKey, record.apiKeyEnv]),
+    brokenIds.map(id => [id, false, null]));
+  assert.deepEqual(vault.read().models.filter(record => brokenIds.includes(record.id)), broken);
+  assert.equal(Object.keys(vault.environment()).length, 4);
+  await assert.rejects(vault.upsert(model), /credentials\/unlock_failed/);
+
+  const migrated = await vault.migrate([model, {...model, id: "legacy-new"}], {[model.id]: secret, "legacy-new": secret});
+  assert.deepEqual(migrated.conflictedIds, [model.id]);
+  assert.deepEqual(migrated.migratedIds, ["legacy-new"]);
+
+  const beforeFailure = vault.read();
+  let syncCalls = 0;
+  await assert.rejects(vault.upsert({...model, apiKey: secret}, async (next, _before, bindings) => {
+    const record = next.find(item => item.id === model.id);
+    if (++syncCalls === 1) {
+      assert.equal(bindings[PREFIX + record.ref], secret);
+      throw Error("host_failed");
+    }
+    assert.equal(bindings[PREFIX + record.ref], undefined);
+  }), /host_failed/);
+  assert.equal(syncCalls, 2);
+  assert.deepEqual(vault.read(), beforeFailure);
+
+  const repair = await vault.upsert({...model, apiKey: secret});
+  assert.deepEqual(repair.models.filter(record => record.unlockFailed).map(record => record.id), [brokenIds[1]]);
+  assert.equal(repair.models.find(record => record.id === model.id).hasKey, true);
+  assert.equal((await vault.remove(brokenIds[1])).error, null);
+});
+
+test("native encryption failure preserves the current store and never changes the host", async t => {
+  const {vault, codec, file, model, secret} = fixture(t);
+  await vault.upsert({...model, apiKey: secret});
+  const before = fs.readFileSync(file, "utf8");
+  const sync = t.mock.fn();
+  for (const encryptString of [() => { throw Error("internal OS error"); }, () => Buffer.alloc(0)]) {
+    codec.encryptString = encryptString;
+    await assert.rejects(vault.upsert({...model, apiKey: secret}, sync), { message: "credentials/encryption_failed" });
+  }
+  assert.equal(sync.mock.callCount(), 0);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
+test("a freshly sealed key must unlock before the host changes", async t => {
+  const {vault, codec, file, model, secret} = fixture(t);
+  codec.encryptString = () => Buffer.from("unreadable");
+  const sync = t.mock.fn();
+  await assert.rejects(vault.upsert({...model, apiKey: secret}, sync), /credentials\/unlock_failed/);
+  assert.equal(sync.mock.callCount(), 0);
+  assert.equal(fs.existsSync(file), false);
 });

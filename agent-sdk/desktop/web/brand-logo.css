@@ -1,29 +1,3 @@
-/* Transparent user artwork: shared by the title bar, sidebar and welcome area. */
-.owo-brand-img, .sidebar-logo-img, .owo-mascot-img {
-  object-fit: contain;
-  filter: brightness(0);
-}
-body.dark-theme .owo-brand-img,
-body.dark-theme .sidebar-logo-img,
-body.dark-theme .owo-mascot-img {
-  filter: brightness(0) invert(1);
-}
-body.empty-conversation #emptyState .codex-empty-logo {
-  display: grid !important;
-  place-items: center;
-  width: 80px !important;
-  height: 80px !important;
-}
-body.empty-conversation #emptyState .owo-mascot-slot {
-  display: grid;
-  place-items: center;
-  width: 80px !important;
-  height: 80px !important;
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-}
-body.empty-conversation #emptyState .owo-mascot-img {
-  width: 80px !important;
-  height: 80px !important;
-}
+/* 保留品牌标志的透明边缘，让深色主题使用高对比度的浅紫色标志。 */
+.owo-welcome-mark, .owo-sidebar-app-icon, .sidebar-logo-img { object-fit: contain; }
+body.dark-theme .owo-welcome-mark { filter: brightness(0) invert(89%) sepia(23%) saturate(572%) hue-rotate(200deg); }

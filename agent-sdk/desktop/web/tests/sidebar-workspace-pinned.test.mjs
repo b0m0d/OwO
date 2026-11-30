@@ -21,12 +21,12 @@ test("owo 品牌静态展示，工作区入口统一走 composer 托盘", () => 
 });
 
 test("没有工作区时不从历史会话猜一个目录，空状态引导到顶部入口", () => {
-  assert.match(domain, /if \(!currentWorkspace\) return;/);
-  assert.match(domain, /请先在顶部文件夹入口选择项目工作区/);
+  assert.match(domain, /const workspace = mode === "chat" \? "" : String\(workspaceOverride \?\? selectedWorkspace\)/);
+  assert.match(domain, /请先选择项目文件夹/);
   assert.match(app, /function clearWorkspaceSelection\(\)/);
   assert.match(app, /localStorage\.removeItem\("owo\.workspace"\)/);
   assert.match(app, /data-project-action="clear"/);
-  assert.match(app, /在顶部选择工作区/);
+  assert.match(app, /选择项目文件夹/);
 });
 
 test("置顶会话单独成区，不再只依赖红色贴图纸", () => {
@@ -88,7 +88,8 @@ test("悬浮直接显示内容说明；推理档位与模型合并为同一控�
   // 独立「推理」chip 收起，思考强度仍留在模型菜单里。
   assert.match(html, /id="effortChip"[^>]*hidden/);
   assert.match(css, /#chatForm#chatForm #effortChip \{\s*display: none !important;/);
-  assert.match(app, /composer-model-effort/);
+  assert.match(html, /views\/model-picker\.view\.js/);
+  assert.match(app, /effortModes: EFFORT_MODES/);
 });
 
 test("侧栏文字比图标更深一级，分组与会话标题可读性更高", () => {

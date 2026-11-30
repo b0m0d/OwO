@@ -38,66 +38,196 @@ test("纯对话模式必须给出「不碰本机文件」的可见提示", () =>
   assert.equal(options[1].id, "chat");
 });
 
-test("输入区模式入口与切换调用已接线", () => {
-  const html = readFileSync(join(web, "index.html"), "utf8");
-  assert.match(html, /id="modeChip"/, "缺少模式 chip");
-  // 输入区上方的纯对话提示条已按用户要求移除，模式说明只留在模式菜单里。
-  assert.doesNotMatch(html, /id="modeNotice"/, "纯对话提示条不应再出现在输入区");
-  assert.match(html, /<script src="core\/session-mode.js"><\/script>/, "未注册脚本");
+const app = readFileSync(join(web, "app.js"), "utf8").replace(/\r\n/g, "\n");
+const domain = readFileSync(join(web, "app-domain.js"), "utf8").replace(/\r\n/g, "\n");
+const html = readFileSync(join(web, "index.html"), "utf8");
 
-  const app = readFileSync(join(web, "app.js"), "utf8");
-  assert.match(app, /function openModeMenu\(\)/, "缺少菜单函数");
-  assert.match(app, /function setSessionMode\(mode\)/, "缺少切换函数");
-  // 关键：必须先写服务端再改本地显示，失败时不能"看起来切了"。
-  assert.match(
-    app,
-    /await api\(`\/session\/\$\{state\.sessionId\}\/mode`[\s\S]{0,120}state\.sessionMode = target/,
-    "切换模式必须服务端先行",
-  );
-  assert.match(app, /sessionMode: "chat",/, "缺少默认对话模式");
-  assert.match(html, /id="modeSwitch" class="mode-switch"/, "缺少顶部模式切换");
-  // 偏好只影响新建会话：不得覆盖已有会话从服务端读回的模式。
-  assert.match(app, /localStorage\.setItem\(MODE_PREF_KEY, mode\)/);
-  // 命令面板可直接新建纯对话 / Agent 会话，且不改动当前会话模式。
-  assert.match(app, /async function newSessionWithMode\(mode\)/);
-  assert.match(app, /run: \(\) => newSessionWithMode\("chat"\)/);
-  assert.match(app, /run: \(\) => newSessionWithMode\("agent"\)/);
-  assert.match(app, /restoreSessionModePreference\(\);/);
-  // 切会话先回显缓存，再以服务端为准：避免 chip 慢半拍。
-  assert.match(app, /function restoreCachedSessionMeta/);
-  assert.match(app, /cacheSessionMeta\(state\.sessionId, \{ mode: target \}\)/);
-  const domain = readFileSync(join(web, "app-domain.js"), "utf8");
-  // 切回会话要还原阅读位置，不能被甩到底部。
-  assert.match(app, /sessionScroll: new Map\(\)/);
-  assert.match(app, /function restoreSessionScroll\(sessionId\)/);
-  assert.match(domain, /restoreSessionScroll\(id\)/);
-  assert.match(domain, /restoreCachedSessionMeta\(id\)/);
-  // 侧栏要能一眼区分纯对话会话。
-  // 助手回答的整条复制入口（悬停操作）。
-  assert.match(app, /aria-label", "复制回答"/);
-  assert.match(app, /await copyText\(String\(text \|\| ""\)\)/);
-  assert.match(domain, /class="mode-badge"/);
-  assert.match(domain, /对话模式：不读写本地文件/);
+function functionSource(source, declaration) {
+  const start = source.indexOf(declaration);
+  assert.ok(start >= 0, declaration);
+  return source.slice(start, source.indexOf("\n}", start) + 2);
+}
 
+function navigationFixture() {
+  const sessions = [
+    { id: "chat-one", mode: "chat", title: "对话历史", workspace: "D:/legacy" },
+    { id: "work-one", mode: "agent", title: "工作历史", workspace: "D:/project" },
+  ];
+  const reads = [];
+  const stored = new Map([
+    ["owo.lastSession.chat", "chat-one"],
+    ["owo.lastSession.agent", "work-one"],
+  ]);
+  const views = new Map(sessions.map(session => [session.id, { replaceChildren() {} }]));
+  const input = {
+    value: "继续聊天", selectionStart: 2, selectionEnd: 4, focus() {},
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+  };
+  const scroll = { scrollTop: 74, querySelector: selector => views.get(selector.split('"')[1]) };
+  const chatAttachment = { id: "draft-attachment" };
+  const activeTurns = new Map([["work-one", { startedAt: 42 }]]);
+  const state = {
+    sessionId: "chat-one", sessionMode: "chat", sessionWorkspace: "D:/legacy", selectionVersion: 0,
+    composerDrafts: new Map([["work-one", { text: "继续任务", start: 0, end: 0, attachments: [] }]]),
+    sessionIndex: sessions, sessionMeta: new Map(), sessionScroll: new Map([["work-one", 119]]), sessionsKnown: true,
+    sessionPlans: new Map(), lastSessionPrompts: new Map(), activeTurns, attachments: [chatAttachment],
+  };
+  const shown = [];
+  const details = new Map();
+  const nav = {
+    modeSwitch: { dataset: {}, hidden: true, querySelectorAll: () => [], contains: () => false },
+    sessionHeader: { hidden: false },
+    sessionKindMark: { dataset: {} },
+  };
+  const ctx = {
+    state, window: { OwoSessionMode: mode },
+    document: { body: { classList: { contains: () => false, toggle() {} } } },
+    localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
+    $: id => nav[id] || ({ prompt: input, messages: scroll, workspace: { value: "D:/project" } }[id]),
+    api: path => {
+      reads.push(path);
+      const entry = sessions.find(item => path === "/session/" + item.id);
+      assert.ok(entry, "only the destination session is read; there is no mode write");
+      return details.get(entry.id) || Promise.resolve({ ...entry, messages: [] });
+    },
+    closeComposerMenu() {}, closeSessionTitleMenu() {}, renderAttachmentChips() {}, updateComposerHint() {}, renderSessionList() {},
+    refreshComposerModeChip: () => run.refreshModeSwitch(state.sessionMode),
+    refreshComposerModelChip() {}, refreshComposerPromptChip() {},
+    setTaskDetailsVisible() {}, syncTaskDetails() {}, syncSessionWelcome() {}, renderApprovals() {},
+    showSessionView: id => shown.push(id), restoreSessionFacts: () => ({}), restoreSessionScroll: id => {
+      scroll.scrollTop = state.sessionScroll.get(id) ?? 0;
+      state.restoringScroll = false;
+    },
+    sessionView: id => views.get(id), currentTurn: () => activeTurns.get(state.sessionId),
+    startRunStatus() {}, stopRunStatus() {}, updateComposerRunning() {}, updateScrollBottomBtn() {},
+    refreshSessionPanels: async () => {}, sendQueuedFollowup() {}, friendlyError: error => error.message,
+    showToast(message) { throw new Error(message); }, owoSessionHasAutoTitle: () => false,
+    workspacePathKey: path => path,
+  };
+  const sources = [
+    [app, 'function rememberSessionMode('], [app, 'function currentSessionMode('],
+    [app, 'function cacheSessionMeta('], [app, 'function showHomeView('], [app, 'function switchSessionMode('],
+    [app, 'function refreshModeSwitch('],
+    [domain, 'function composerDraftKey('], [domain, 'function saveComposerDraft('], [domain, 'function restoreComposerDraft('],
+    [domain, 'function rememberModeSession('], [domain, 'function rememberedModeSession('], [domain, 'async function selectSession('],
+    [domain, 'function withTurnOutput('],
+  ].map(([source, header]) => functionSource(source, header));
+  const run = vm.runInNewContext('const MODE_PREF_KEY = "owo.homeMode.v2";\nlet writeTargetSid = null;\n' +
+    sources.join("\n") + "\n({switchSessionMode, showHomeView, refreshModeSwitch, withTurnOutput, writeTarget: () => writeTargetSid});", ctx);
+  return { ...run, nav, reads, state, input, scroll, shown, stored, details, chatAttachment, activeTurns };
+}
 
-  assert.match(domain, /state\.sessionMode = window\.OwoSessionMode/, "切会话未同步模式");
-  // 参数已跨行（新增自定义提示词），逐项断言更稳。
-  assert.match(domain, /buildCreateSessionRequest\(\s*workspace,/, "新建会话未带模式");
-  assert.match(domain, /state\.pendingModelOverride,\s*state\.sessionMode,/, "新建会话未带模式");
+test("tabs navigate to independent sessions without modifying their mode or dropping composer state", async () => {
+  assert.equal((app.match(/switchSessionMode\(button\.dataset\.modeSwitch\)/g) || []).length, 1);
+  assert.doesNotMatch(app, /\/session\/\$\{state\.sessionId\}\/mode/);
+  assert.match(html, /id="modeSwitch" class="mode-switch" role="tablist"/);
+  const ui = navigationFixture();
+  ui.switchSessionMode("agent");
+  await new Promise(setImmediate);
+  assert.deepEqual(ui.shown, ["work-one"]);
+  assert.equal(ui.state.sessionMode, "agent");
+  assert.equal(ui.input.value, "继续任务");
+  assert.equal(ui.scroll.scrollTop, 119);
+  assert.equal(ui.state.attachments.length, 0);
 
-  const routing = readFileSync(join(web, "core", "model-routing.js"), "utf8");
-  assert.match(routing, /if \(normalizedMode === "chat"\) request\.mode = "chat";/, "建会话未带 chat");
+  ui.input.value = "任务草稿更新";
+  ui.switchSessionMode("chat");
+  await new Promise(setImmediate);
+  assert.equal(ui.state.sessionId, "chat-one");
+  assert.equal(ui.input.value, "继续聊天");
+  assert.equal(ui.input.selectionStart, 2);
+  assert.equal(ui.state.attachments[0], ui.chatAttachment);
+  assert.equal(ui.scroll.scrollTop, 74);
+  assert.equal(ui.activeTurns.get("work-one").startedAt, 42);
+  ui.switchSessionMode("agent");
+  await new Promise(setImmediate);
+  assert.equal(ui.input.value, "任务草稿更新");
+  assert.deepEqual(ui.reads, ["/session/work-one", "/session/chat-one", "/session/work-one"]);
 });
 
-test("纯对话模式不会假装禁用媒体入口", () => {
-  // 媒体入口属于本地工具，纯对话下模型拿不到；前端只提示，不做假禁用。
-  const app = readFileSync(join(web, "app.js"), "utf8");
-  assert.match(app, /is-chat-mode/, "缺少纯对话视觉标记");
-  assert.match(app, /classList\.toggle\("is-unavailable"/, "媒体入口缺少不可用态");
-  // 输入框提示语跟随模式（问答 vs 执行）。
-  assert.match(app, /问点什么…/);
-  assert.match(app, /promptEl\.placeholder = mode === "chat"/);
-  const css = readFileSync(join(web, "experience.css"), "utf8");
-  assert.match(css, /\.mode-notice \{/, "缺少提示条样式");
-  assert.match(css, /\.codex-model-chip\.is-chat-mode \{/, "缺少 chip 样式");
+test("returning home restores the mode tabs and keeps both remembered sessions", async () => {
+  const ui = navigationFixture();
+  ui.showHomeView({ focus: false, preserveSelection: true });
+  assert.equal(ui.nav.modeSwitch.hidden, false);
+  assert.equal(ui.nav.sessionHeader.hidden, true);
+  assert.equal(ui.stored.get("owo.lastSession.chat"), "chat-one");
+  assert.equal(ui.stored.get("owo.lastSession.agent"), "work-one");
+
+  ui.switchSessionMode("agent");
+  await new Promise(setImmediate);
+  assert.equal(ui.nav.modeSwitch.hidden, true);
+  assert.equal(ui.nav.sessionHeader.hidden, false);
+  assert.equal(ui.nav.sessionKindMark.dataset.kind, "agent");
+});
+
+test("a late Work response cannot change the active chat or its draft", async () => {
+  const ui = navigationFixture();
+  let finish;
+  ui.details.set("work-one", new Promise(resolve => { finish = resolve; }));
+  ui.switchSessionMode("agent");
+  ui.switchSessionMode("chat");
+  finish({ mode: "agent", workspace: "D:/project", messages: [] });
+  await new Promise(setImmediate);
+  assert.equal(ui.state.sessionId, "chat-one");
+  assert.equal(ui.state.sessionMode, "chat");
+  assert.equal(ui.input.value, "继续聊天");
+  assert.equal(ui.shown.at(-1), "chat-one");
+});
+
+test("a new Work draft stays blank on first visit and returns independently of a Chat draft", async () => {
+  const ui = navigationFixture();
+  ui.stored.set("owo.lastSession.agent", "");
+  ui.switchSessionMode("agent");
+  assert.equal(ui.state.sessionId, null);
+  assert.equal(ui.input.value, "");
+  ui.input.value = "新任务草稿";
+  ui.switchSessionMode("chat");
+  await new Promise(setImmediate);
+  ui.switchSessionMode("agent");
+  assert.equal(ui.input.value, "新任务草稿");
+  assert.deepEqual(ui.reads, ["/session/chat-one"]);
+});
+
+test("background execution keeps its own transcript target and tool timeline", () => {
+  const ui = navigationFixture();
+  const work = { toolRun: { owner: "work-one" } };
+  const chat = { toolRun: { owner: "chat-one" } };
+  ui.withTurnOutput("work-one", work, () => {
+    assert.equal(ui.writeTarget(), "work-one");
+    assert.equal(ui.state.toolRun.owner, "work-one");
+    ui.withTurnOutput("chat-one", chat, () => {
+      assert.equal(ui.writeTarget(), "chat-one");
+      assert.equal(ui.state.toolRun.owner, "chat-one");
+      ui.state.toolRun = { owner: "new-chat-output" };
+    });
+    assert.equal(ui.state.toolRun.owner, "work-one");
+  });
+  assert.equal(ui.writeTarget(), null);
+  assert.equal(chat.toolRun.owner, "new-chat-output");
+  assert.notEqual(work.toolRun, chat.toolRun);
+});
+
+test("title actions apply to the selected conversation even if navigation changes while a dialog is open", async () => {
+  const requests = [];
+  const state = { sessionId: "chat-one" };
+  const run = vm.runInNewContext(functionSource(domain, "async function runSessionAction(") + "\nrunSessionAction;", {
+    state,
+    owoSessionHasAutoTitle: () => false,
+    setDeferredTitle() {},
+    owoSessionDisplayTitle: session => session.title,
+    askText: async () => {
+      state.sessionId = "work-one";
+      return "新标题";
+    },
+    askConfirm: async () => false,
+    api: async (path, options) => requests.push([path, options.method, options.body]),
+    refreshSessions: async id => requests.push(["refresh", id]),
+  });
+  const opened = { id: "chat-one", title: "旧标题", mode: "chat" };
+  await run("rename", opened);
+  await run("delete", opened);
+  assert.deepEqual(requests, [
+    ["/session/chat-one/rename", "POST", '{"title":"新标题"}'],
+    ["refresh", "work-one"],
+  ]);
 });

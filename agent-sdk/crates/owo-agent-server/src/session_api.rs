@@ -11,7 +11,7 @@
 //! 类型一律写全限定名 `owo_agent_server::AppState`（根私有项如
 //! `acquire_session_lock` 经 crate 名全限定访问——本模块为其后代可见）。
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -491,10 +491,22 @@ pub(super) async fn attachment_upload(
     Ok(Json(uploaded))
 }
 
+#[derive(Deserialize)]
+pub(super) struct AttachmentQuery {
+    preview: Option<String>,
+}
+
 pub(super) async fn attachments_list(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
+    Query(query): Query<AttachmentQuery>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    if let Some(asset) = query.preview {
+        load_session(&state, &id)?;
+        return crate::artifact_review_api::input_assets::preview(state, &id, &asset)
+            .await
+            .map(Json);
+    }
     let _session_guard = owo_agent_server::acquire_session_lock(&state, &id).await?;
     let session = load_session(&state, &id)?;
     let dir = attachment_dir(&session.workspace, &id);
@@ -518,7 +530,7 @@ pub(super) async fn attachments_list(
         }
     }
     attachments.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
-    Ok(Json(attachments))
+    Ok(Json(json!(attachments)))
 }
 
 pub(super) async fn abort_turn(
@@ -660,18 +672,69 @@ fn session_revert_error(status: StatusCode, message: String) -> axum::response::
     owo_agent_server::api_error_response(&code, message).into_response()
 }
 
+#[derive(Deserialize)]
+pub(super) struct SessionForkRequest {
+    #[serde(flatten)]
+    fork: owo_agent_protocol::ForkRequest,
+    /// For edit-and-branch, clone this user's attachments and return the message as a draft.
+    #[serde(default)]
+    edit_input: bool,
+    expected_prompt: Option<String>,
+}
+
 pub(super) async fn fork_session(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-    Json(request): Json<owo_agent_protocol::ForkRequest>,
-) -> Result<Json<SessionInfo>, (StatusCode, String)> {
+    Json(request): Json<SessionForkRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
     let _session_guard = owo_agent_server::acquire_session_lock(&state, &id).await?;
     let session = load_session(&state, &id)?;
     // Only retained inputs belong to this fork. A damaged later message must
     // not prevent branching from an earlier, intact point.
-    let mut child = session.fork(request.message_index);
+    let index = request.fork.message_index;
+    if request.edit_input {
+        let message = session
+            .messages
+            .get(index)
+            .filter(|m| m.role == "user")
+            .ok_or((StatusCode::BAD_REQUEST, "请选择一条原始用户消息".into()))?;
+        let prompt = message
+            .input
+            .as_ref()
+            .map(|input| input.prompt.as_str())
+            .or(message.content.as_deref())
+            .unwrap_or_default();
+        if request.expected_prompt.as_deref() != Some(prompt) {
+            return Err((StatusCode::CONFLICT, "该消息已变化，请刷新后重试".into()));
+        }
+        if message
+            .input
+            .as_ref()
+            .is_some_and(|input| !input.legacy_attachments.is_empty())
+            || (message.input.is_none()
+                && (!message.images.is_empty()
+                    || message
+                        .content
+                        .as_deref()
+                        .is_some_and(|text| text.contains(".owo-attachments"))))
+        {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "这条消息的旧附件需要重新上传".into(),
+            ));
+        }
+    }
+    let mut child = session.fork(index);
     crate::artifact_review_api::input_assets::clone_history_for_fork(&state, &id, &mut child)
         .await?;
+    let draft = request.edit_input.then(|| child.messages.pop()).flatten();
+    if request.edit_input {
+        child.todos.clear();
+        child.goal = None;
+        child.single_verification_plan = None;
+        child.single_verification_plan_input_sha256 = None;
+        child.single_verification_plan_turn_id = None;
+    }
     state
         .store
         .save(&child)
@@ -683,7 +746,11 @@ pub(super) async fn fork_session(
         .insert(child.id.clone(), child.clone());
     owo_agent_server::event_stream::hub()
         .publish_invalidate(owo_agent_server::event_stream::InvalidateDomain::Sessions);
-    Ok(Json(to_session_info(&child)))
+    let mut result = json!(to_session_info(&child));
+    if let Some(message) = draft {
+        result["draft"] = json!({"role":"user","content":message.content,"input":message.input});
+    }
+    Ok(Json(result))
 }
 
 pub(super) async fn rewind_session(

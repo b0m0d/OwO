@@ -261,6 +261,10 @@ export const helperModelAllowed = (bot: { helperModel?: unknown }): boolean => b
 /** A bot as a client may see it. avatarUrl is always present (null when the
  * bot has none). */
 export interface WireBot extends DefaultBotFields, BotAccessFields {
+  /** OwO extension: desktop model id; null follows the OwO home model. */
+  owobotSkill?: string;
+  owobotKnowledge?: string;
+  owobotModel?: string | null;
   waitingForTeammates?: boolean;
   id: string;
   /** The task selected in the UI; running turns keep their own thread id. */

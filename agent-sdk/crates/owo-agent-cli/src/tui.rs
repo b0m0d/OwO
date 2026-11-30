@@ -1132,6 +1132,10 @@ impl TuiApp {
             SseEvent::Compaction { summary } => {
                 self.push_line(format!("  ✦（上下文已压缩：{summary}）"), yellow());
             }
+            SseEvent::BudgetWrapup { message, .. } => {
+                self.flush_streaming();
+                self.push_line(format!("  ⏳（预算收尾：{message}）"), yellow());
+            }
             SseEvent::PermissionRequest { .. } => {}
             SseEvent::PermissionResolved { .. } => {}
             SseEvent::UserQuestion { .. } => {}

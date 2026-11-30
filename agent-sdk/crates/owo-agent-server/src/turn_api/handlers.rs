@@ -146,14 +146,16 @@ pub(crate) async fn turn(
         .map(owo_agent_core::gateway::custom_model_provider)
         .transpose()
         .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    let owobot_chat = worker.as_ref().is_some_and(|worker| worker.is_chat());
+    let group_chat_lead = worker.as_ref().is_some_and(|worker| worker.chat_dispatch());
     let mut effective_prompt = match &worker {
-        Some(worker) => format!(
+        Some(worker) if !owobot_chat => format!(
             "OwOBot 角色：{}。{}\n\n{}",
             worker.role.name(),
             worker.role.instructions(),
             request.prompt
         ),
-        None => request.prompt.clone(),
+        _ => request.prompt.clone(),
     };
     if request
         .attachments
@@ -418,7 +420,7 @@ pub(crate) async fn turn(
 
     let mut authorized = Vec::new();
     let agent = match (worker, turn_provider) {
-        (Some(worker), provider) => {
+        (Some(worker), provider) if !owobot_chat || group_chat_lead => {
             let role = worker.role;
             let tools = worker.project_tools(&session.id, &turn_id).await?;
             authorized.extend(tools.iter().map(|tool| tool.spec()).filter_map(|spec| {
@@ -435,6 +437,9 @@ pub(crate) async fn turn(
             reader_names.extend(crate::owobot::mcp_reader_names(
                 &state.agent.visible_tool_specs(),
             ));
+            if owobot_chat {
+                reader_names = vec!["web_search".into(), "web_fetch".into()];
+            }
             let reader_names: Vec<&str> = reader_names.iter().map(String::as_str).collect();
             Arc::new(
                 state
@@ -443,18 +448,19 @@ pub(crate) async fn turn(
                         provider.unwrap_or_else(|| state.agent.provider()),
                         &reader_names,
                         tools,
+                        group_chat_lead,
                     )
                     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?,
             )
         }
 
-        (None, Some(provider)) => Arc::new(
+        (_, Some(provider)) => Arc::new(
             state
                 .agent
                 .with_turn_provider(provider)
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?,
         ),
-        (None, None) => Arc::clone(&state.agent),
+        (_, None) => Arc::clone(&state.agent),
     };
     let store = Arc::clone(&state.store);
     let sessions = Arc::clone(&state.sessions);
@@ -488,6 +494,7 @@ pub(crate) async fn turn(
         let producer_session_id = producer_session_id.clone();
         let producer_turn_id = producer_turn_id.clone();
         crate::activity_api::begin_activity(&state_for_activity, &current.id);
+        let mut observed_tool_steps = 0usize;
         let mut on_event = |event: &owo_agent_core::TurnEvent| {
             // A8-2：活跃回合快照随事件推进（thinking/tool/waiting_approval…）。
             crate::activity_api::update_activity(&state_for_activity, &producer_session_id, event);
@@ -498,6 +505,7 @@ pub(crate) async fn turn(
                     tool_starts.insert(id.clone(), std::time::Instant::now());
                 }
                 owo_agent_core::TurnEvent::ToolResult { id, .. } => {
+                    observed_tool_steps = observed_tool_steps.saturating_add(1);
                     if let Some(started) = tool_starts.remove(id) {
                         crate::observability_api::record_tool_duration_ms(
                             started.elapsed().as_millis() as u64,
@@ -543,8 +551,11 @@ pub(crate) async fn turn(
             )),
             read_only: request.read_only.unwrap_or(false),
             turn_id: Some(producer_turn_id.clone()),
-            // 模式是会话属性：纯对话模式只下发联网检索工具，且执行层拒绝其它工具。
-            mode: current.mode,
+            mode: if owobot_chat {
+                owo_agent_core::SessionMode::Chat
+            } else {
+                current.mode
+            },
             input: Some(owo_agent_protocol::StoredUserInput {
                 prompt: request.prompt.clone(),
                 content_parts: content_parts.clone(),
@@ -691,6 +702,23 @@ pub(crate) async fn turn(
                 let _ = owo_agent_core::save_trace(&traces_dir, &trace);
                 crate::event_stream::hub()
                     .publish_invalidate(crate::event_stream::InvalidateDomain::Traces);
+                if turn_stats_on_error_enabled() {
+                    let error_stats = build_error_turn_stats(
+                        &trace.model_calls,
+                        observed_tool_steps,
+                        trace_started.elapsed().as_millis() as u64,
+                        completion_status,
+                        completion_record.clone(),
+                    );
+                    let _ = persist_and_queue_event(
+                        producer_store.as_ref(),
+                        &producer_session_id,
+                        &producer_turn_id,
+                        &producer_queue,
+                        &producer_receiver,
+                        error_stats,
+                    );
+                }
                 let _ = persist_and_queue_event(
                     producer_store.as_ref(),
                     &producer_session_id,
@@ -923,4 +951,72 @@ pub(crate) fn turn_watchdog_budget() -> std::time::Duration {
         .filter(|value| (30..=86_400).contains(value))
         .unwrap_or(1_800);
     std::time::Duration::from_secs(secs)
+}
+
+/// Opt-in switch: when `OWO_TURN_STATS_ON_ERROR=1`, emit the existing `SseEvent::TurnStats`
+/// (same schema) before `SseEvent::TurnFailed` using model calls recorded so far.
+pub(super) fn turn_stats_on_error_enabled() -> bool {
+    std::env::var("OWO_TURN_STATS_ON_ERROR")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+pub(super) fn build_error_turn_stats(
+    model_calls: &[owo_agent_core::ModelCallRecord],
+    steps: usize,
+    duration_ms: u64,
+    completion_status: owo_agent_protocol::CompletionStatusV1,
+    completion_record: Option<owo_agent_protocol::TaskCompletionRecordV1>,
+) -> SseEvent {
+    let mut usage = owo_agent_core::TokenUsage::default();
+    for call in model_calls {
+        if let Some(call_usage) = call.metadata.usage {
+            usage.add(&call_usage);
+        }
+    }
+    let cost_usd = if usage.total_tokens > 0 {
+        let input_price = std::env::var("OWO_MODEL_INPUT_PRICE_PER_MTOK")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let output_price = std::env::var("OWO_MODEL_OUTPUT_PRICE_PER_MTOK")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        usage.cost_estimate_usd(input_price, output_price)
+    } else {
+        0.0
+    };
+    SseEvent::TurnStats {
+        steps,
+        duration_ms,
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+        cost_usd,
+        completion_status,
+        completion_record,
+        model_calls: model_calls
+            .iter()
+            .map(|call| owo_agent_protocol::ModelRequestMetricV1 {
+                request_id: call.metadata.request_id.clone(),
+                model: call.metadata.model.clone(),
+                usage: call
+                    .metadata
+                    .usage
+                    .map(|u| owo_agent_protocol::ModelTokenUsageV1 {
+                        prompt_tokens: u.prompt_tokens,
+                        completion_tokens: u.completion_tokens,
+                        total_tokens: u.total_tokens,
+                    }),
+                latency_ms: call.metadata.latency_ms,
+                succeeded: call.succeeded,
+            })
+            .collect(),
+    }
 }

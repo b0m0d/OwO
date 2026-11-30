@@ -6,6 +6,7 @@ type Decision = "apply" | "reject";
 
 interface Delivery {
   taskId: string;
+  turns?: {turnId:string; botId:string; role:string; assignmentId?:string|null}[];
   revision: number;
   revisions: number[];
   status: "working" | "staged" | "changesRequested" | "reviewed" | "applying" | "applied" | "rejected";
@@ -31,7 +32,7 @@ const errorText: Record<string, string> = {
   delivery_requires_review: "请先完成评审。",
 };
 
-export function DeliveryPanel({ thread, working, message }: { thread: string; working: boolean; message?: string }) {
+export function DeliveryPanel({ thread, working, message, names }: { thread: string; working: boolean; message?: string; names?: Map<string,string> }) {
   const [delivery, setDelivery] = useState<Delivery | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -69,7 +70,8 @@ export function DeliveryPanel({ thread, working, message }: { thread: string; wo
     };
   }, [path, working, message, shownRevision]);
 
-  if (!delivery || delivery.revision === 0) return null;
+  const assigned = delivery?.turns?.filter(turn => turn.assignmentId) ?? [];
+  if (!delivery || (delivery.revision === 0 && !assigned.length)) return null;
   const isLatest = !shownRevision && delivery.revision === (delivery.revisions.at(-1) ?? 0);
   const decide = async (action: Decision) => {
     if (!isLatest || deciding.current) return;
@@ -104,12 +106,13 @@ export function DeliveryPanel({ thread, working, message }: { thread: string; wo
   };
 
   return <aside className="owobot-delivery" aria-label="产物与审批">
-    <details open={delivery.revision > 0 || undefined}>
+    <details open>
       <summary>
-        <span>产物与审批</span>
+        <span>{delivery.revision ? "产物与审批" : "派单记录"}</span>
         <span className="owobot-delivery-status" role="status">{statusText[delivery.status]}</span>
       </summary>
       <div className="owobot-delivery-content">
+        {assigned.map(turn => <p key={turn.turnId}>{names?.get(turn.botId) || turn.role} 已接单 · {turn.assignmentId?.slice(0,8)}</p>)}
         <p className="owobot-task-id" title={delivery.taskId}>{delivery.taskId}</p>
         {delivery.revision > 0 && <p>版本 {delivery.revision} · {delivery.files.length} 个文件</p>}
         {delivery.revisions.length > 1 && <label className="owobot-delivery-versions">

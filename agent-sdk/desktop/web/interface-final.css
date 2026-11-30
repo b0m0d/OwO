@@ -314,16 +314,6 @@ body.settings-open #sidebar > section.settings-section { width: min(var(--settin
 #panelRoot .owo-ac-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 #panelRoot .owo-ac-badge { border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 500; }
 
-/* Model picker: fixed header + independently scrolling choices. */
-.composer-menu-model { width: min(420px, calc(100vw - 32px)) !important; max-height: min(560px, calc(100vh - 24px)) !important; overflow: hidden !important; padding: 12px !important; }
-.composer-menu-model .composer-menu-title { font-size: 16px !important; font-weight: 600 !important; }
-.composer-menu-model .composer-model-search-wrap { position: sticky; top: 0; z-index: 1; padding: 8px 0 10px; background: var(--surface); }
-.composer-menu-model .composer-model-search { height: 38px !important; border-radius: 8px !important; }
-.composer-menu-model .composer-model-choice-group { max-height: 390px; overflow-y: auto; padding-right: 2px; }
-.composer-menu-model .composer-menu-item { min-height: 48px !important; padding: 8px 10px !important; border-radius: 8px !important; }
-.composer-menu-model .composer-menu-item.active { color: var(--brand) !important; background: var(--brand-soft) !important; }
-.composer-menu-model .composer-model-warning { margin: 8px 0; padding: 10px 12px; border: 1px solid #e8c36a; border-radius: 8px; color: var(--warning); background: #fff8e8; font-size: 12px; }
-.composer-menu-model .composer-menu-foot { padding-top: 8px; border-top: 1px solid var(--border-subtle); }
 .codex-model-chip.is-model-incompatible { color: var(--text-secondary) !important; background: #fff8e8 !important; border-color: #e8c36a !important; }
 .codex-model-chip .model-warning-badge { color: var(--warning) !important; background: #fff0c7 !important; }
 

@@ -703,7 +703,8 @@
             changeSetBadge(c.status) +
             "<b><code>" + esc(c.change_set_id) + "</code></b>" +
             '<span class="hint">' + esc(c.role || "—") + " · 步骤 " + esc(c.step_id || "—") +
-            (c.created_at ? " · " + esc(String(c.created_at).replace("T", " ").slice(0, 19)) : "") +
+            (c.created_at ? " · " + esc(typeof window !== "undefined" && window.OwoLocalTime && window.OwoLocalTime.full(c.created_at)
+              ? window.OwoLocalTime.full(c.created_at) : String(c.created_at).replace("T", " ").slice(0, 19)) : "") +
             (c.diff_ref ? " · patch " + esc(c.diff_ref) : "") + "</span>" +
             (statusHint ? '<span class="hint" data-cs-status-hint="' + esc(c.status) + '">（' + esc(statusHint) + "）</span>" : "") +
             "</div>" +

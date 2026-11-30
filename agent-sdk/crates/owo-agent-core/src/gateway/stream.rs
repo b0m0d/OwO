@@ -45,10 +45,15 @@ pub fn parse_sse_payload(payload: &str) -> Option<StreamDelta> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let usage = value
-        .get("usage")
-        .map(parse_usage_value)
-        .filter(|usage| usage.total_tokens > 0 || usage.prompt_tokens > 0);
+    let usage = value.get("usage").and_then(|raw| {
+        let parsed = parse_usage_value(raw);
+        if parsed.total_tokens > 0 || parsed.prompt_tokens > 0 {
+            log_cached_prompt_tokens_if_present(raw, &parsed);
+            Some(parsed)
+        } else {
+            None
+        }
+    });
     let request_id = value.get("id").and_then(Value::as_str).map(str::to_string);
     let model = value
         .get("model")
@@ -119,6 +124,13 @@ pub(super) fn accumulate_tool_fragments(
 pub(super) fn build_tool_calls(
     accumulators: &mut HashMap<usize, ToolCallAccumulator>,
 ) -> Result<Option<Vec<ToolCall>>, String> {
+    build_tool_calls_with_recovery(accumulators, recover_invalid_tool_args_enabled())
+}
+
+pub(super) fn build_tool_calls_with_recovery(
+    accumulators: &mut HashMap<usize, ToolCallAccumulator>,
+    recover_invalid_json: bool,
+) -> Result<Option<Vec<ToolCall>>, String> {
     if accumulators.is_empty() {
         return Ok(None);
     }
@@ -132,25 +144,58 @@ pub(super) fn build_tool_calls(
     let mut calls: Vec<(usize, ToolCall)> = accumulators
         .drain()
         .map(|(index, accum)| {
-            let arguments = if accum.arguments.trim().is_empty() {
-                Value::Object(serde_json::Map::new())
+            let call_id = if accum.id.is_empty() {
+                format!("call_{index}")
             } else {
-                serde_json::from_str(&accum.arguments).map_err(|error| {
-                    format!("模型返回的工具 {} 参数不是有效 JSON：{error}", accum.name)
-                })?
+                accum.id
             };
-            Ok((
-                index,
-                ToolCall {
-                    id: if accum.id.is_empty() {
-                        format!("call_{index}")
-                    } else {
-                        accum.id
+            if accum.arguments.trim().is_empty() {
+                return Ok((
+                    index,
+                    ToolCall {
+                        id: call_id,
+                        name: accum.name,
+                        arguments: Value::Object(serde_json::Map::new()),
                     },
-                    name: accum.name,
-                    arguments,
-                },
-            ))
+                ));
+            }
+            match serde_json::from_str::<Value>(&accum.arguments) {
+                Ok(arguments) if arguments.is_object() => Ok((
+                    index,
+                    ToolCall {
+                        id: call_id,
+                        name: accum.name,
+                        arguments,
+                    },
+                )),
+                Ok(_) if recover_invalid_json => {
+                    let error = format!("模型返回的工具 {} arguments 必须是 JSON 对象", accum.name);
+                    Ok((
+                        index,
+                        malformed_tool_call(call_id, accum.name, error, &accum.arguments),
+                    ))
+                }
+                Ok(arguments) => Ok((
+                    index,
+                    ToolCall {
+                        id: call_id,
+                        name: accum.name,
+                        arguments,
+                    },
+                )),
+                Err(error) if recover_invalid_json => {
+                    let message =
+                        format!("模型返回的工具 {} 参数不是有效 JSON：{error}", accum.name);
+                    Ok((
+                        index,
+                        malformed_tool_call(call_id, accum.name, message, &accum.arguments),
+                    ))
+                }
+                Err(error) => Err(format!(
+                    "模型返回的工具 {} 参数不是有效 JSON：{error}",
+                    accum.name
+                )),
+            }
         })
         .collect::<Result<Vec<_>, String>>()?;
     calls.sort_by_key(|(index, _)| *index);

@@ -1,8 +1,33 @@
 (function (root) {
   "use strict";
   root.OwoPanels = root.OwoPanels || {};
-  let host, H, gen = 0, handlers;
-  const state = { mode: "project", projects: [], sessions: [], selected: "", manifest: [], artifactId: "", detail: null, content: null, session: null, diffs: [], error: "", notice: "", busy: false, previewBusy: false, previewError: "", historyError: "", filter: "", tab: "preview" };
+  let host, H, gen = 0, handlers, pendingRequest = null;
+  // context：从会话或团队打开时的来源身份（会话 / 回合 / 项目 / 产物）；为空表示跨任务查找。
+  const state = { mode: "project", projects: [], sessions: [], selected: "", manifest: [], artifactId: "", detail: null, content: null, session: null, diffs: [], error: "", notice: "", busy: false, previewBusy: false, previewError: "", historyError: "", filter: "", tab: "preview", context: null, preferredArtifact: "" };
+  function normalizeRequest(request) {
+    if (!request || typeof request !== "object") return null;
+    const mode = request.mode === "session" ? "session" : request.mode === "project" ? "project" : "";
+    if (!mode) return null;
+    return { mode, id: String(request.id || ""), turnId: String(request.turnId || ""), artifactId: String(request.artifactId || ""),
+      teamId: String(request.teamId || ""), title: String(request.title || "") };
+  }
+  function contextHtml() {
+    const ctx = state.context;
+    if (!ctx) return "";
+    let source;
+    if (ctx.mode === "session") {
+      const session = state.sessions.find(item => item && item.id === ctx.id);
+      source = "会话 · " + (ctx.title || (session && session.title) || "未命名任务");
+    } else {
+      const project = state.projects.find(item => item.id === ctx.id);
+      source = ctx.id ? "团队项目 · " + (ctx.title || (project && project.title) || "未命名项目") : "团队交付 · 全部团队项目";
+    }
+    const detail = ctx.mode === "session"
+      ? (ctx.turnId ? "回合 " + ctx.turnId.slice(0, 8) : "最近一轮")
+      : (ctx.artifactId ? "指定产物 " + ctx.artifactId.slice(0, 12) : "");
+    return '<div class="evidence-context" role="note"><div class="evidence-context-text"><span class="evidence-context-label">来源</span><strong>' + escape(source) + "</strong>" +
+      (detail ? "<span>" + escape(detail) + "</span>" : "") + '</div><button type="button" data-evidence-browse>查找其他任务成果</button></div>';
+  }
   const keys = new Map(), drafts = new Map(), pending = new Set();
   const tabs = [["preview", "正文"], ["evidence", "版本与证据"], ["review", "人工评审"]];
   const normalize = value => String(value || "").toLowerCase().replace(/[_\s-]/g, "");
@@ -35,6 +60,7 @@
     if (state.previewBusy) return '<p role="status" class="hint">正在读取正文…</p>';
     if (state.previewError) return '<div class="panel-notice" role="alert">' + escape(state.previewError) + '<button data-artifact-preview>重试正文预览</button></div>';
     if (state.content == null) return '<div class="panel-empty-state"><strong>正文尚未读取</strong><span>可预览不超过 256 KiB 的正文，也可下载原文件。</span><button data-artifact-preview>读取正文</button></div>';
+    if (state.content && typeof state.content === "object") return '<div data-file-preview></div>';
     if (!state.content) return '<p class="hint">此版本正文为空。</p>';
     return '<div class="evidence-preview">' + (normalize(meta.format) === "markdown" ? H.renderMarkdown(state.content.replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1（图片未自动加载）")) : '<pre>' + escape(state.content) + "</pre>") + "</div>";
   }
@@ -69,6 +95,12 @@
         (id === "preview" ? previewHtml(meta) : id === "evidence" ? metadataHtml(meta, history) : reviewHtml(meta, history)) + "</section>").join("") +
       '<footer class="evidence-validation">' + escape(validationText(meta.validation)) + '<span>格式校验不代表任务已通过功能验收。</span></footer></article>';
   }
+  function sessionHistory() {
+    const history = state.session?.turn_history;
+    const turnId = state.context?.mode === "session" && state.context.turnId;
+    return !turnId || history?.last_turn_id === turnId ? history : null;
+  }
+
   function view() {
     const options = state.mode === "project" ? state.projects : state.sessions.map(s => ({ id: s.id, title: s.title || s.id }));
     const selector = '<div class="evidence-toolbar"><div class="evidence-source" role="group" aria-label="数据来源">' +
@@ -76,14 +108,16 @@
       '</div><label>' + (state.mode === "project" ? "项目" : "会话") + '<select data-evidence-select aria-label="' + (state.mode === "project" ? "项目" : "会话") + '"><option value="">选择…</option>' + options.map(p => '<option value="' + escape(p.id) + '"' + (p.id === state.selected ? " selected" : "") + ">" + escape(p.title) + "</option>").join("") + '</select></label><button class="evidence-refresh" data-evidence-refresh aria-label="刷新证据" title="刷新证据">' + icon("refresh") + "</button></div>";
     let body;
     if (state.mode === "session") {
-      const facts = state.session ? root.OwoSessionFacts.fromDetail(state.session) : null;
+      const history = sessionHistory();
+      const facts = history ? root.OwoSessionFacts.fromDetail(state.session) : null;
       const record = root.OwoCompletionRecord.summarize(facts?.lastCompletionRecord);
-      body = '<div class="evidence-session"><h3>宿主完成记录</h3><p>' + escape(record?.compact || "没有可用的宿主完成记录，不能据此认定任务通过验收") + '</p><p>实际模型：' + escape(facts?.lastExecutionModel || "未知") + "</p>" +
+      const empty = state.context?.turnId ? "没有读取到指定回合的宿主完成记录。" : "暂无可用的宿主完成记录。";
+      body = '<div class="evidence-session"><h3>宿主完成记录</h3><p>' + escape(record?.compact || empty) + '</p><p>实际模型：' + escape(facts?.lastExecutionModel || "未知") + "</p>" +
         (record ? '<dl class="evidence-facts">' + record.details.map(([key, value]) => "<dt>" + escape(key) + "</dt><dd>" + escape(value) + "</dd>").join("") + "</dl>" : "") +
-        '<h3>文件变更</h3>' + (state.diffs.length ? state.diffs.map(diff => '<details class="evidence-diff"><summary>' + escape(diff.path) + '</summary><div class="diff-columns"><div><strong>改动前</strong><pre>' + escape(String(diff.before ?? "").slice(0, 131072)) + '</pre></div><div><strong>改动后</strong><pre>' + escape(String(diff.after ?? "").slice(0, 131072)) + "</pre></div></div></details>").join("") : '<div class="panel-empty-state"><strong>未记录文件变更</strong><span>这不代表任务已经验收，请同时查看宿主完成记录。</span></div>') +
+        '<h3>当前会话累计文件变更</h3>' + (state.diffs.length ? state.diffs.map(diff => '<details class="evidence-diff"><summary>' + escape(diff.path) + '</summary><div class="diff-columns"><div><strong>改动前</strong><pre>' + escape(String(diff.before ?? "").slice(0, 131072)) + '</pre></div><div><strong>改动后</strong><pre>' + escape(String(diff.after ?? "").slice(0, 131072)) + "</pre></div></div></details>").join("") : '<div class="panel-empty-state"><strong>未记录文件变更</strong><span>这不代表任务已经验收，请同时查看宿主完成记录。</span></div>') +
         '<div class="evidence-actions"><button data-evidence-audit' + (!state.selected ? " disabled" : "") + '>查看会话与执行记录</button><button data-evidence-export>导出证据摘要</button></div></div>';
     } else body = '<div class="evidence-columns"><aside class="evidence-artifacts" aria-label="产物版本列表"><label class="evidence-search">' + icon("search") + '<input type="search" data-evidence-search placeholder="搜索产物" aria-label="搜索产物" value="' + escape(state.filter) + '"></label><div data-evidence-list>' + artifactRows() + "</div></aside>" + detailHtml() + "</div>";
-    return '<section data-panel="evidence" data-layout="custom" class="evidence-page">' + selector +
+    return '<section data-panel="evidence" data-layout="custom" class="evidence-page">' + (state.context ? contextHtml() : selector) +
       (state.error ? '<div class="panel-notice" role="alert">' + escape(state.error) + "</div>" : "") +
       (state.notice ? '<p class="evidence-notice" role="status">' + escape(state.notice) + "</p>" : "") +
       '<p class="evidence-loading" role="status"' + (!state.busy ? " hidden" : "") + ">正在读取宿主数据…</p>" + body + "</section>";
@@ -96,6 +130,8 @@
     const identity = focused?.closest?.("[data-evidence-identity]")?.getAttribute("data-evidence-identity");
     const selection = field ? [focused.selectionStart, focused.selectionEnd] : null;
     host.innerHTML = view(); host.setAttribute?.("aria-busy", String(state.busy));
+    const previewBox = host.querySelector?.("[data-file-preview]");
+    if (previewBox && state.content && typeof state.content === "object") root.OwoArtifactPreview.render(previewBox, state.content);
     root.OwoCoreActionAvailability?.update(root.OwoCoreActionAvailability.isAvailable(), host);
     if (tabId) host.querySelector?.('[data-evidence-tab="' + tabId + '"]')?.focus();
     if (field && (field === "data-evidence-search" || identity === draftKey(state.detail?.metadata))) {
@@ -112,8 +148,10 @@
         const data = await H.get("/projects/" + encodeURIComponent(state.selected) + "/artifacts");
         if (g !== gen || !host) return;
         state.manifest = (data.artifacts || []).filter(a => a && a.artifact_id);
-        const next = state.manifest.some(a => a.artifact_id === previous) ? previous : state.manifest[0]?.artifact_id;
-        if (next) return openArtifact(next);
+        const wanted = state.preferredArtifact;
+        const next = wanted || (state.manifest.some(a => a.artifact_id === previous) ? previous : state.manifest[0]?.artifact_id);
+        if (next && state.manifest.some(a => a.artifact_id === next)) return openArtifact(next);
+        if (wanted) state.notice = "没有找到指定的产物版本。可在列表中查看其他版本。";
         state.artifactId = ""; state.detail = null; state.content = null;
       } else {
         const [detail, diff] = await Promise.all([H.get("/session/" + encodeURIComponent(state.selected)), H.get("/session/" + encodeURIComponent(state.selected) + "/diff")]);
@@ -139,16 +177,43 @@
   async function preview() {
     const meta = state.detail?.metadata, g = gen;
     if (!meta || state.previewBusy) return;
-    if (!Number.isSafeInteger(meta.size_bytes) || meta.size_bytes < 0 || meta.size_bytes > 262144) { state.previewError = "正文大小未确认或超过 256 KiB，请下载原文件。"; render(); return; }
+    const extension = String(meta.file_name || "").split(".").pop().toLowerCase();
+    const binaryTypes = {png:"image/png", jpeg:"image/jpeg", jpg:"image/jpeg", webp:"image/webp", svg:"image/svg+xml", pdf:"application/pdf"};
+    const mime = Object.hasOwn(binaryTypes,extension) && binaryTypes[extension];
+    const viewer = root.OwoArtifactPreview?.textKind(meta.file_name || meta.format);
+    if (!viewer && !mime && /^(application\/(?!json)|audio\/|video\/|image\/)/i.test(meta.media_type || "")) {
+      state.previewError = "此格式请下载原文件。"; render(); return;
+    }
+    if (mime && (!Number.isSafeInteger(meta.size_bytes) || meta.size_bytes < 0 || meta.size_bytes > 8*1024*1024)) {
+      state.previewError = "媒体大小未知或超过 8 MiB，请下载原文件。"; render(); return;
+    }
+    if (!mime && (!Number.isSafeInteger(meta.size_bytes) || meta.size_bytes < 0 || meta.size_bytes > 262144)) { state.previewError = "正文大小未确认或超过 256 KiB，请下载原文件。"; render(); return; }
     state.previewBusy = true; state.previewError = ""; render();
     try {
-      const data = await H.get("/artifacts/" + encodeURIComponent(meta.artifact_id) + "/content");
-      if (g === gen && host) state.content = String(data.content ?? "").slice(0, 262144);
+      const path = "/artifacts/" + encodeURIComponent(meta.artifact_id) + "/content";
+      if (mime) {
+        const blob = await root.OwoApi.download(path + "?raw=true", {maxResponseBytes: 8*1024*1024});
+        if (blob.size !== meta.size_bytes) throw Error("正文与登记大小不一致");
+        if (mime === "application/pdf" && !(await blob.slice(0,1024).text()).includes("%PDF-")) throw Error("PDF 文件头无效");
+        const content = await new Promise((resolve,reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.split(",")[1]);
+          reader.onerror = () => reject(Error("无法读取产物"));
+          reader.readAsDataURL(blob);
+        });
+        if (g === gen && host) state.content = {viewer: extension === "pdf" ? "pdf" : "image", mime, content};
+      } else {
+        const data = await H.get(path);
+        if (g === gen && host) {
+          const content = String(data.content ?? "").slice(0,262144);
+          state.content = viewer && !["markdown","text"].includes(viewer) ? {viewer,content} : content;
+        }
+      }
     } catch (error) { if (g === gen && host) state.previewError = "正文读取失败：" + H.friendlyError(error); }
     if (g === gen && host) { state.previewBusy = false; render(); }
   }
   function exportEvidence() {
-    const value = { project_or_session: state.selected, source: "shared_daemon", completion: state.session?.turn_history || null, artifacts: state.detail || state.manifest, generated_at: new Date().toISOString() };
+    const value = { project_or_session: state.selected, source: "shared_daemon", completion: sessionHistory() || null, artifacts: state.detail || state.manifest, generated_at: new Date().toISOString() };
     const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob), link = document.createElement("a"); link.href = url; link.download = "evidence-summary.json"; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -194,18 +259,22 @@
       if (focus && key === id) button?.focus();
     }
   }
-  function changeSource(mode, selected) {
-    gen++; state.mode = mode; state.selected = selected; state.artifactId = ""; state.detail = null; state.content = null; state.manifest = []; state.session = null; state.diffs = []; state.filter = ""; state.previewBusy = false;
+  function changeSource(mode, selected, artifactId = "") {
+    gen++; state.mode = mode; state.selected = selected; state.artifactId = ""; state.detail = null; state.content = null; state.manifest = []; state.session = null; state.diffs = []; state.filter = ""; state.previewBusy = false; state.preferredArtifact = artifactId;
     return load();
   }
   async function click(event) {
     const button = event.target.closest("button"); if (!button || button.disabled) return;
-    if (button.dataset.artifact) return openArtifact(button.dataset.artifact);
+    if (button.dataset.artifact) {
+      state.preferredArtifact = "";
+      return openArtifact(button.dataset.artifact);
+    }
     if (button.dataset.evidenceMode) {
       if (button.dataset.evidenceMode === state.mode) return;
       return changeSource(button.dataset.evidenceMode, "");
     }
     if (button.dataset.evidenceTab) return selectTab(button.dataset.evidenceTab, false);
+    if (button.hasAttribute("data-evidence-browse")) { state.context = null; state.preferredArtifact = ""; return render(); }
     if (button.hasAttribute("data-evidence-refresh")) return load();
     if (button.hasAttribute("data-evidence-history")) return openArtifact(state.artifactId);
     if (button.hasAttribute("data-evidence-audit")) return H.openSession(state.selected);
@@ -217,6 +286,11 @@
       catch (error) { if (g === gen && host) { state.error = "下载未开始：" + H.friendlyError(error); render(); } } return;
     }
     if (button.hasAttribute("data-artifact-preview")) return preview();
+  }
+  function projectsOf(data) {
+    const projects = new Map();
+    for (const team of (data && data.teams) || []) if (team.project_space_id) projects.set(team.project_space_id, { id: team.project_space_id, title: team.objective || team.project_space_id });
+    return [...projects.values()];
   }
   function dispose() {
     gen++;
@@ -252,18 +326,50 @@
       },
     };
     for (const [name, handler] of Object.entries(handlers)) host.addEventListener(name, handler);
+    // 带来源身份打开（会话成果、团队交付）：直接定位来源，不先落到默认选中的团队项目。
+    // open() 可能在页面仍挂着时调用，随后的重新挂载必须沿用同一个来源。
+    const request = pendingRequest; pendingRequest = null;
+    state.context = request;
+    state.preferredArtifact = request?.artifactId || "";
+    if (request) {
+      state.mode = request.mode; state.selected = request.id; state.artifactId = ""; state.detail = null; state.content = null;
+      state.manifest = []; state.session = null; state.diffs = []; state.filter = "";
+    }
     const g = ++gen; state.busy = true; render();
+    if (request && request.mode === "session") {
+      // 会话成果不依赖团队目录；团队列表只在后台补齐，供「查找其他任务成果」使用。
+      void H.get("/teams").then(data => {
+        if (!host) return;
+        state.projects = projectsOf(data);
+        if (!state.context) render();
+      }).catch(() => {});
+      return load();
+    }
     try {
       const data = await H.get("/teams"); if (g !== gen || !host) return;
-      const projects = new Map();
-      for (const team of data.teams || []) if (team.project_space_id) projects.set(team.project_space_id, { id: team.project_space_id, title: team.objective || team.project_space_id });
-      state.projects = [...projects.values()];
-      if (!state.projects.length && state.sessions.length && state.mode === "project") { state.mode = "session"; state.selected = ""; }
-      const options = state.mode === "project" ? state.projects : state.sessions;
-      if (!options.some(item => item.id === state.selected)) state.selected = options[0]?.id || "";
+      state.projects = projectsOf(data);
+      if (!request) {
+        if (!state.projects.length && state.sessions.length && state.mode === "project") { state.mode = "session"; state.selected = ""; }
+        const options = state.mode === "project" ? state.projects : state.sessions;
+        if (!options.some(item => item.id === state.selected)) state.selected = options[0]?.id || "";
+      } else if (!state.selected) {
+        // 「团队交付」未指定项目时落在第一个团队项目；指定了项目就按身份读取，不被目录覆盖。
+        state.selected = state.projects[0]?.id || "";
+      }
       await load();
     } catch (error) { if (g === gen && host) { state.error = "项目目录不可用：" + H.friendlyError(error); state.busy = false; render(); } }
-  }, openSession(id) { return changeSource("session", id); }, refresh: load, dispose,
+  },
+  /// 下一次挂载（或当前页面）按来源身份打开；null 表示跨任务查找。
+  open(request) {
+    const next = normalizeRequest(request);
+    // 记下来源，供紧接着的重新挂载使用（openEvidence 会先调用 open，再挂载页面）。
+    pendingRequest = next;
+    if (!host) return Promise.resolve();
+    state.context = next;
+    if (!next) { state.preferredArtifact = ""; render(); return Promise.resolve(); }
+    return changeSource(next.mode, next.id, next.artifactId);
+  },
+  openSession(id) { return this.open({ mode: "session", id }); }, refresh: load, dispose,
   _test: { validationText, reviewText, view, state, load, openArtifact, preview, review, draftFor, draftKey, drafts, pending, changeSource, selectTab, artifactRows }
   };
 })(typeof window !== "undefined" ? window : globalThis);

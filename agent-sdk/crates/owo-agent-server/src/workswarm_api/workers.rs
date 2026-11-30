@@ -454,8 +454,10 @@ impl Worker for AgentSubagentWorker {
                         TurnEvent::ToolStart { id, tool, args_preview } => Some(owo_agent_protocol::SseEvent::ToolUse {
                             id: id.clone(), tool: tool.clone(), args: serde_json::json!(args_preview),
                         }),
-                        TurnEvent::ToolResult { id, tool, ok, error, preview, outputs, .. } => Some(owo_agent_protocol::SseEvent::ToolResult {
+                        TurnEvent::ToolResult { id, tool, ok, error, preview, outputs, command_receipt } => Some(owo_agent_protocol::SseEvent::ToolResult {
                             id: id.clone(), tool: tool.clone(), ok: *ok, error: error.clone(), preview: preview.clone(), outputs: outputs.clone(),
+                            exit_code: command_receipt.as_ref().map(|receipt| receipt.exit_code),
+                            duration_ms: command_receipt.as_ref().and_then(|receipt| receipt.duration_ms),
                         }),
                         TurnEvent::PermissionRequest(request) => Some(owo_agent_protocol::SseEvent::Progress {
                             message: format!("等待审批：{}", request.tool),

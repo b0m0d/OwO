@@ -205,6 +205,21 @@ test("computeRunSummary：混合 DAG 计数/失败步骤/累计尝试/阻塞", (
   assert.equal(s.artifactCount, 2);
 });
 
+test("a targeted retry summary selects only the named failed attempt", () => {
+  const tasks = [...TASKS_MIXED, { task_id: "check", role: "校验", status: "Failed", attempts: 2, error: "missing output" }];
+  const team = { status: "Failed" };
+  const chosen = T.computeRunSummary({ team, tasks, retryTarget: { id: "check", attempts: 2 } });
+  assert.equal(chosen.failedStep.task_id, "check");
+  assert.equal(chosen.failedStep.error, "missing output");
+  assert.equal(chosen.canRetry, true);
+  for (const target of [{ id: "check", attempts: 1 }, { id: "no-step" }]) {
+    const stale = T.computeRunSummary({ team, tasks, retryTarget: target });
+    assert.equal(stale.failedStep, null);
+    assert.equal(stale.canRetry, false);
+  }
+  assert.equal(T.computeRunSummary({ team, tasks }).failedStep.task_id, "build");
+});
+
 test("computeRunSummary：中断团队不再显示为正常执行中", () => {
   const s = T.computeRunSummary({ team: { status: "Running" }, tasks: [], interrupted: true });
   assert.equal(s.statusKey, "interrupted");

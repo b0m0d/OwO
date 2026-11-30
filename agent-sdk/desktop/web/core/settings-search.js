@@ -16,9 +16,12 @@
       const description = tab.querySelector(".settings-page-title span")?.textContent.trim() || "";
       entries.push({ tab: tabId, category: title, label: title, description, target: tab });
       for (const row of tab.querySelectorAll(".settings-row, .settings-block, .shortcut-table tbody tr")) {
-        const label = row.querySelector(".settings-row-label strong, .settings-block-head strong, td")?.textContent.trim();
+        const summary = row.matches?.("details") ? row.querySelector(":scope > summary") : null;
+        const label = summary?.querySelector("strong")?.textContent.trim()
+          || row.querySelector(".settings-row-label strong, .settings-block-head strong, td")?.textContent.trim();
         if (!label) continue;
-        const help = row.querySelector(".settings-row-label span, td + td")?.textContent.trim() || "";
+        const help = summary?.querySelector(".sub")?.textContent.trim()
+          || row.querySelector(".settings-row-label span, td + td")?.textContent.trim() || "";
         entries.push({ tab: tabId, category: title, label, description: help, target: row });
       }
     }
@@ -49,6 +52,7 @@
       for (const tab of doc.querySelectorAll(".settings-tab")) tab.hidden = true;
       removeHighlight();
       results.hidden = false;
+      if (results.parentElement) results.parentElement.scrollTop = 0;
       list.replaceChildren();
       const matches = search(entries, query);
       status.textContent = matches.length ? "找到 " + matches.length + " 项设置" : "没有找到相关设置，试试“模型”“主题”或“快捷键”。";
@@ -67,6 +71,8 @@
           selected = doc.querySelector('.settings-tab[data-settings-tab="' + entry.tab + '"]');
           highlighted = entry.target;
           highlighted.classList.add("settings-search-target");
+          const details = highlighted.closest("details");
+          if (details) details.open = true;
           highlighted.scrollIntoView({ block: "center", behavior: "auto" });
           const control = highlighted.querySelector("input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])");
           if (control) control.focus({ preventScroll: true });

@@ -474,7 +474,18 @@ fn execute_single_verification_plan(
                 .arguments
                 .get("command")
                 .and_then(serde_json::Value::as_str)
-                .map(|command| crate::CasStore::hash_of(command.trim().as_bytes()));
+                .map(|command| {
+                    let normalized =
+                        crate::verification::normalize_verification_command_for_workspace(
+                            command,
+                            Some(&session.workspace),
+                        );
+                    if crate::verification::verification_relaxed_enabled() {
+                        crate::CasStore::hash_of(normalized.as_bytes())
+                    } else {
+                        crate::CasStore::hash_of(command.trim().as_bytes())
+                    }
+                });
             let observation =
                 events
                     .iter()

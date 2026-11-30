@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const css = readFileSync(new URL("../frontend-visual-system.css", import.meta.url), "utf8");
+const picker = readFileSync(new URL("../model-picker.css", import.meta.url), "utf8");
 const ws = readFileSync(new URL("../panels/workswarm.panel.js", import.meta.url), "utf8");
 const launcher = readFileSync(new URL("../panels/project-launcher.panel.js", import.meta.url), "utf8");
 const capture = readFileSync(new URL("../../../docs/qa/evidence/frontend-optimization-20261112/capture.mjs", import.meta.url), "utf8");
@@ -12,29 +13,40 @@ const rawPrefix = html.slice(0, html.indexOf('  <aside id="right"'));
 const prefix = rawPrefix.replace('  <link rel="stylesheet" href="task-details.css?v=20261101-restore">\n', "");
 
 test("visual layer loads after the frozen home prefix and before app scripts", () => {
-  assert.match(html, /<link rel="stylesheet" href="frontend-visual-system\.css\?v=20261118-1">/);
+  assert.match(html, /<link rel="stylesheet" href="frontend-visual-system\.css\?v=\d{8}-\d+">/);
   assert.ok(html.indexOf('<link rel="stylesheet" href="frontend-visual-system.css') > html.indexOf('  <aside id="right"'));
   assert.ok(html.indexOf('<link rel="stylesheet" href="frontend-visual-system.css') < html.indexOf('<script src="app.js"'));
-  assert.equal(createHash("sha256").update(prefix).digest("hex"), "289db7870e72df37ebaf74429361b0b87564ba239a63a9d4197bc71d733697e0");
+  // 2026-11-28 更新设置导航与模型配置正文后的布局快照。
+  assert.equal(createHash("sha256").update(prefix).digest("hex"), "6a1e2be74d38d6bec4250d69ac106d4cf2d7c9e3b74684a835bf63720f961847");
+  assert.match(html, /<link rel="stylesheet" href="task-center\.css\?v=\d{8}-\d+">/);
+  assert.ok(html.indexOf('href="task-center.css') > html.indexOf('href="frontend-visual-system.css'), "任务中心样式在视觉层之后加载");
+});
+
+test("selecting sidebar conversations never enlarges the compact rows or their buttons", () => {
+  for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+    if (!selectors.includes("#sessionList") || !/li(?:\.pinned-row)?\.active/.test(selectors)) continue;
+    for (const [, height] of declarations.matchAll(/(?:^|[;\s])(?:min-)?height:\s*(\d+)px/g)) {
+      assert.equal(Number(height), 32, selectors.trim());
+    }
+  }
 });
 
 test("one workspace wordmark remains while duplicate and redundant chrome stays hidden", () => {
-  const wordmark = new URL("../assets/owo-wordmark-clean.png", import.meta.url);
-  assert.ok(existsSync(wordmark));
+  for (const asset of ["owo-logo-64.png", "owo-brand-mark.png"]) assert.ok(existsSync(new URL("../assets/" + asset, import.meta.url)));
   assert.match(html, /class="menubar-brand menubar-wordmark"/);
-  assert.match(html, /src="assets\/owo-wordmark-clean\.png\?v=20261113-2"[^>]*width="82"/);
-  assert.match(html, /class="codex-workspace-wordmark-img"[^>]*width="96"/);
+  assert.match(html, /class="owo-welcome-mark" src="assets\/owo-brand-mark\.png"/);
+  assert.match(html, /class="codex-workspace-wordmark"[^>]*><img[^>]*src="assets\/owo-logo-64\.png\?v=20261129"[^>]*><span>OwO Agent<\/span>/);
   assert.match(css, /#menubar #sidebarCollapseBtn,[\s\S]*?#menubar \.menubar-side > \.menubar-brand\.menubar-wordmark \{\s*display: none !important;/);
   assert.match(css, /#sidebar #sidebarBrandBtn,[\s\S]*?display: none !important;/);
-  assert.match(css, /#sidebar \.codex-workspace-wordmark-img \{\s*width: 68px !important;/);
   assert.match(css, /#menubar \.menubar-right #connectionDetails,[\s\S]*?#menubarTheme \{\s*display: none !important;/);
-  assert.match(css, /#emptyState \.codex-empty-logo,[\s\S]*?display: none !important;/);
+  assert.match(css, /#emptyState \.codex-empty-logo \{\s*display: grid !important;/);
   // 2026-11-15 字体层级：分组 14/600、项目 15/500、会话 14/400、时间 12/400。
   assert.match(css, /#sidebar \.codex-sessions \.owo-session-title strong \{\s*font-size: 14px !important;/);
   assert.match(css, /#sidebar \.codex-sidebar > #sidebarNewChat\.workbench-create-task \{[\s\S]*?font-size: 15px !important;/);
   assert.match(css, /#sidebar \.codex-sessions \.codex-group-label \{\s*font-size: 15px !important;/);
   assert.match(css, /--font-ui: Inter, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;/);
-  assert.match(css, /--text-primary: #202124;\s*--text-secondary: #5F6670;\s*--text-tertiary: #9299A3;\s*--text-disabled: #B5BAC2;/);
+  assert.match(css, /--workbench-ink: #242527;\s*--workbench-secondary: #5b5d60;\s*--workbench-muted: #6c6e71;/);
+  assert.match(css, /--text-primary: var\(--workbench-ink\);\s*--text-secondary: var\(--workbench-secondary\);\s*--text-tertiary: var\(--workbench-muted\);\s*--text-disabled: #B5BAC2;/);
   assert.match(css, /\.codex-group-label \{[^}]*font-size: 15px !important;[^}]*font-weight: 500 !important;/);
   assert.match(css, /\.owo-session-title \.sub \{[^}]*font-size: 12px !important;/);
   // 模型与推理合并为单一控件：模型名始终可见，独立「推理」chip 不再占位。
@@ -118,14 +130,15 @@ test("spec token bridge stays scoped and honors both themes", () => {
   assert.match(css, /#chatForm#chatForm #prompt#prompt#prompt[\s\S]*min-height: 56px !important/);
   assert.match(css, /max-width: var\(--align-composer-w\) !important/);
 
-  assert.match(css, /\.composer-menu\.composer-menu-model \{[^}]*width: min\(320px,/);
-  assert.match(css, /\.composer-model-details \{[^}]*position: absolute;/);
-  assert.match(css, /\.composer-menu-model\[data-detail-side="inline"\] \.composer-model-details \{[^}]*position: static;/);
-  assert.match(css, /#chatForm#chatForm#chatForm,[\s\S]*?border-radius: 22px !important/);
+  assert.match(picker, /\.model-picker-details \{[^}]*position: absolute;[^}]*top: var\(--side-offset/);
+  assert.match(picker, /\[data-layout="split"\] \.model-picker-details::before/);
+  assert.match(picker, /\[data-layout="compact"\] :is\(\.model-picker-browser, \.model-picker-details\) \{[^}]*position: relative;/);
+  assert.doesNotMatch(css, /\.composer-menu-model\b/);
+  assert.match(css, /#chatForm#chatForm#chatForm,[\s\S]*?border-radius: 16px !important/);
   assert.match(css, /#sendBtn\.codex-send[\s\S]*?border-radius: 50% !important/);
-  // 底部工具栏与输入框同宽、贴合下沿，与输入框合成一张卡片，背景保持浅中性灰。
-  assert.match(css, /#composerContextTray\.composer-context-tray \{[^}]*width: min\(var\(--align-composer-w\), calc\(100% - 64px\)\) !important;[^}]*max-width: var\(--align-composer-w\) !important;[^}]*margin: 0 auto !important;[^}]*background: var\(--home-tray-bg\) !important;[^}]*border: 1px solid var\(--align-line\) !important;[^}]*border-radius: 0 0 22px 22px !important;[^}]*box-shadow: none !important;/);
-  assert.doesNotMatch(css, /composer-context-tray[\s\S]*?border-radius: 15px !important/);
+  const composer = readFileSync(new URL("../work-composer.css", import.meta.url), "utf8");
+  assert.match(composer, /\.composer-writing-surface \{[^}]*border-radius: var\(--writing-radius\)/);
+  assert.match(composer, /#composerContextTray \{[^}]*width: 100% !important;[^}]*margin: -20px 0 0 !important;/);
   assert.match(css, /#composerContextTray \.context-tray-item:focus-visible \{/);
   assert.match(css, /#composerContextTray \.context-tray-item:is\(:disabled, \[aria-disabled="true"\]\)/);
   assert.match(css, /prompt-tools > #accessChip \{[\s\S]*?min-width: max-content !important/);
@@ -155,3 +168,17 @@ test("before/after evidence harness keeps fixed conditions and source identity",
   assert.match(capture, /deviceScaleFactor/);
 });
 
+
+test("model picker typography stays readable", () => {
+  assert.ok(picker.length > 1000);
+  for (const match of picker.matchAll(/(?:font-size:\s*|font:\s*\d+\s+)([\d.]+)px/g)) {
+    assert.ok(Number(match[1]) >= 11, match[0]);
+  }
+});
+
+test("settings constrain the content scrollport and keep the category list in one column", () => {
+  const block = selector => css.split(selector + " {").at(-1).split("}")[0];
+  assert.match(block("body.settings-open #sidebar#sidebar > section.settings-section"), /grid-template: minmax\(0, 1fr\) \/ minmax\(0, 1fr\)/);
+  assert.match(block("body.settings-open #sidebar#sidebar .settings-nav-sections"), /overflow-y: auto/);
+  assert.match(css, /body\.settings-open #sidebar#sidebar \.settings-nav \{[^}]*flex-direction: column;[^}]*flex-wrap: nowrap !important/);
+});

@@ -389,6 +389,9 @@ pub enum ArtifactVerification {
 /// 可交付产物。大型内容用 URI/路径引用，`sha256` 用于校验。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskArtifact {
+    /// Workflow step ID or host write receipt, when supplied by the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
     pub artifact_id: String,
     pub task_id: TaskId,
     pub attempt: u32,

@@ -8,30 +8,134 @@ use owo_agent_kernel::required_string;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+pub(crate) fn tool_edit_enhanced_enabled() -> bool {
+    std::env::var("OWO_TOOL_EDIT_ENHANCED")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+pub(crate) fn tool_read_enhanced_enabled() -> bool {
+    std::env::var("OWO_TOOL_READ_ENHANCED")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+fn binary_file_read_hint(path: &str, size_bytes: usize) -> String {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let suggestion = match ext.as_str() {
+        "xlsx" | "xls" | "xlsm" => {
+            "电子表格文件请使用 run_command 运行 Python (openpyxl / pandas) 读取目标工作表与单元格"
+        }
+        "pptx" | "ppt" => {
+            "演示文稿请使用 run_command 运行 Python (python-pptx / zipfile) 提取目标幻灯片文本与结构，避免把原始 XML 全量打印到 stdout"
+        }
+        "docx" | "doc" => {
+            "Word 文档请使用 run_command 运行 Python (python-docx / zipfile) 提取段落与表格"
+        }
+        "pdf" => "PDF 文档请使用 run_command 运行 Python (pypdf / pdfplumber) 或 pdftotext 提取文本",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => {
+            "图片文件请使用 read_image 或脚本检查尺寸/元数据"
+        }
+        "zip" | "tar" | "gz" | "bz2" | "xz" => "压缩包请使用脚本列出条目后再定向解压读取",
+        _ => "二进制文件不能直接用 read_file 按 UTF-8 读取，请使用脚本检查所需字段或元数据",
+    };
+    let ext_label = if ext.is_empty() {
+        "无扩展名".to_string()
+    } else {
+        format!(".{ext}")
+    };
+    format!(
+        "读取 {path} 失败：文件不是有效 UTF-8 文本（大小 {size_bytes} 字节，类型 {ext_label}）。建议：{suggestion}"
+    )
+}
+
+fn read_directory_fallback(path: &str, abs: &Path) -> Result<Value, String> {
+    let mut entries: Vec<String> = std::fs::read_dir(abs)
+        .map_err(|e| format!("读取目录 {path} 失败：{e}"))?
+        .flatten()
+        .map(|entry| {
+            let mut name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().ok().is_some_and(|ft| ft.is_dir()) {
+                name.push('/');
+            }
+            name
+        })
+        .collect();
+    entries.sort();
+    const MAX_DIR_ENTRIES: usize = 100;
+    let total = entries.len();
+    let truncated = total > MAX_DIR_ENTRIES;
+    entries.truncate(MAX_DIR_ENTRIES);
+    Ok(json!({
+        "path": path,
+        "is_directory": true,
+        "entries": entries,
+        "total_entries": total,
+        "truncated": truncated,
+        "hint": "目标路径是目录，已返回目录条目；可用 list_dir 或 read_file 指定具体文件",
+    }))
+}
+
 pub(super) struct ReadFileTool;
 
 #[async_trait]
 impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "read_file".into(),
-            description: "读取工作区内的文本文件（支持 offset/limit 分页与行号，默认 400 行）"
-                .into(),
-            input_schema: json!({
+        let enhanced = tool_read_enhanced_enabled();
+        let number_desc = if enhanced {
+            "是否输出行号（默认 true）"
+        } else {
+            "是否输出行号（默认 false）"
+        };
+        let input_schema = if enhanced {
+            json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "offset": { "type": "integer", "description": "起始行（1-based，默认 1）" },
                     "limit": { "type": "integer", "description": "读取行数（默认 400，上限 2000）" },
-                    "number": { "type": "boolean", "description": "是否输出行号（默认 false）" }
+                    "number": { "type": "boolean", "description": number_desc },
+                    "force": { "type": "boolean", "description": "可选：强制返回完整内容（跳过去重缓存）" }
                 },
                 "required": ["path"]
-            }),
+            })
+        } else {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "offset": { "type": "integer", "description": "起始行（1-based，默认 1）" },
+                    "limit": { "type": "integer", "description": "读取行数（默认 400，上限 2000）" },
+                    "number": { "type": "boolean", "description": number_desc }
+                },
+                "required": ["path"]
+            })
+        };
+        ToolSpec {
+            name: "read_file".into(),
+            description: "读取工作区内的文本文件（支持 offset/limit 分页与行号，默认 400 行）"
+                .into(),
+            input_schema,
             effect: None,
         }
     }
 
     async fn run(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, String> {
+        let enhanced = tool_read_enhanced_enabled();
         let path = required_string(&args, "path")?;
         let offset = args
             .get("offset")
@@ -43,14 +147,26 @@ impl Tool for ReadFileTool {
             .and_then(Value::as_u64)
             .unwrap_or(400)
             .clamp(1, 2000) as usize;
-        let number = args.get("number").and_then(Value::as_bool).unwrap_or(false);
+        let number = args
+            .get("number")
+            .and_then(Value::as_bool)
+            .unwrap_or(enhanced);
         let abs = resolve_session_path(ctx, &path)?;
+        if enhanced && abs.is_dir() {
+            return read_directory_fallback(&path, &abs);
+        }
         let raw_bytes = tokio::fs::read(&abs)
             .await
             .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+        let size_bytes = raw_bytes.len();
         let sha256 = crate::CasStore::hash_of(&raw_bytes);
-        let raw = String::from_utf8(raw_bytes)
-            .map_err(|e| format!("读取 {path} 失败：文件不是有效 UTF-8：{e}"))?;
+        let raw = String::from_utf8(raw_bytes).map_err(|e| {
+            if enhanced {
+                binary_file_read_hint(&path, size_bytes)
+            } else {
+                format!("读取 {path} 失败：文件不是有效 UTF-8：{e}")
+            }
+        })?;
         let total_lines = raw.lines().count();
         let start = offset.min(total_lines.saturating_add(1));
         let selected: Vec<&str> = raw.lines().skip(start - 1).take(limit).collect();
@@ -211,6 +327,91 @@ pub(super) fn align_new_lines(matched_old: &str, new_string: &str) -> String {
     }
 }
 
+/// 1-based line numbers where `needle` starts inside `text` (up to `max_hits`).
+fn match_start_line_numbers(text: &str, needle: &str, max_hits: usize) -> Vec<usize> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    text.match_indices(needle)
+        .take(max_hits)
+        .map(|(byte_idx, _)| text[..byte_idx].bytes().filter(|&b| b == b'\n').count() + 1)
+        .collect()
+}
+
+/// Format 1-based numbered snippet `[start_line - radius ..= end_line + radius]` around an edit.
+fn format_numbered_snippet(
+    content: &str,
+    start_line: usize,
+    end_line: usize,
+    radius: usize,
+) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let from = start_line.saturating_sub(radius).max(1);
+    let to = end_line.saturating_add(radius).min(lines.len());
+    if from > to {
+        return String::new();
+    }
+    lines[from - 1..to]
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| format!("{:>5}\t{line}", from + idx))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Locate the closest matching line in `content` for a failed search fragment (for diagnostics).
+fn find_nearest_line_hint(content: &str, query_lines: &[&str]) -> Option<String> {
+    let target = query_lines
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| s.len() >= 3)
+        .max_by_key(|s| s.len())
+        .or_else(|| query_lines.iter().map(|s| s.trim()).find(|s| !s.is_empty()))?;
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let target_tokens: std::collections::HashSet<&str> = target
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| t.len() >= 2)
+        .collect();
+    let mut best: Option<(usize, usize)> = None; // (score, 0-based index)
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let score = if trimmed == target {
+            10_000
+        } else if trimmed.contains(target) || target.contains(trimmed) {
+            5_000 + trimmed.len().min(target.len())
+        } else if !target_tokens.is_empty() {
+            let line_tokens: std::collections::HashSet<&str> = trimmed
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|t| t.len() >= 2)
+                .collect();
+            let overlap = target_tokens.intersection(&line_tokens).count();
+            if overlap > 0 {
+                overlap * 100
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        if score > 0 && best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, idx));
+        }
+    }
+    let (_, idx) = best?;
+    let line_no = idx + 1;
+    let snippet = format_numbered_snippet(content, line_no, line_no, 2);
+    Some(format!("可能接近第 {line_no} 行：\n{snippet}"))
+}
+
 /// `edit_file`：精确替换（`old_string` 必须唯一命中，除非 `replace_all`）。
 /// 复用 [`write_file_body`] 的快照/冲突校验，可 diff/revert。
 pub(super) struct EditFileTool;
@@ -236,6 +437,7 @@ impl Tool for EditFileTool {
     }
 
     async fn run(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, String> {
+        let enhanced = tool_edit_enhanced_enabled();
         let path = required_string(&args, "path")?;
         let old_string = required_string(&args, "old_string")?;
         let new_string = required_string(&args, "new_string")?;
@@ -252,15 +454,38 @@ impl Tool for EditFileTool {
             .map_err(|e| format!("读取 {path} 失败：{e}"))?;
         let (matched_old, occurrences) = match_edit_fragment(&original, &old_string);
         if occurrences == 0 {
+            if enhanced {
+                let query_lines: Vec<&str> = old_string.lines().collect();
+                let hint = find_nearest_line_hint(&original, &query_lines)
+                    .map(|h| format!("\n{h}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "未找到 old_string（{path}）：请确认空白/缩进与文件一致；可先 read_file 复制原文{hint}"
+                ));
+            }
             return Err(format!(
                 "未找到 old_string（{path}）：请确认空白/缩进与文件一致；文件行尾可能是 CRLF，可先 read_file 复制原文"
             ));
         }
         if occurrences > 1 && !replace_all {
+            if enhanced {
+                let hit_lines = match_start_line_numbers(&original, &matched_old, 10);
+                return Err(format!(
+                    "old_string 命中 {occurrences} 处（不唯一，起始行号：{hit_lines:?}）：请扩大上下文或设置 replace_all=true"
+                ));
+            }
             return Err(format!(
                 "old_string 命中 {occurrences} 处（不唯一）：请扩大上下文或设置 replace_all=true"
             ));
         }
+        let first_hit_line = if enhanced {
+            match_start_line_numbers(&original, &matched_old, 1)
+                .first()
+                .copied()
+                .unwrap_or(1)
+        } else {
+            1
+        };
         let matched_new = align_new_lines(&matched_old, &new_string);
         let updated = if replace_all {
             original.replace(matched_old.as_str(), matched_new.as_str())
@@ -268,11 +493,22 @@ impl Tool for EditFileTool {
             original.replacen(matched_old.as_str(), matched_new.as_str(), 1)
         };
         write_file_body(ctx, &path, &abs, &updated).await?;
-        Ok(json!({
+        let mut resp = json!({
             "path": path,
             "replaced": if replace_all { occurrences } else { 1 },
             "replace_all": replace_all,
-        }))
+        });
+        if enhanced {
+            let new_line_count = matched_new.lines().count().max(1);
+            let end_line = first_hit_line + new_line_count.saturating_sub(1);
+            resp["snippet"] = json!(format_numbered_snippet(
+                &updated,
+                first_hit_line,
+                end_line,
+                4
+            ));
+        }
+        Ok(resp)
     }
 }
 
@@ -358,9 +594,22 @@ impl Tool for MultiEditTool {
             .map_err(|e| format!("读取 {path} 失败（仅支持 UTF-8 文本）：{e}"))?;
 
         // 内存中顺序应用；任一处失败立即返回，原文件不受影响。
+        let enhanced = tool_edit_enhanced_enabled();
+        let mut last_edit_span: Option<(usize, usize)> = None;
         for (index, (old_string, new_string, replace_all)) in planned.iter().enumerate() {
             let (matched_old, occurrences) = match_edit_fragment(&content, old_string);
             if occurrences == 0 {
+                if enhanced {
+                    let query_lines: Vec<&str> = old_string.lines().collect();
+                    let hint = find_nearest_line_hint(&content, &query_lines)
+                        .map(|h| format!("\n{h}"))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "第 {}/{} 处替换失败：未找到 old_string（前面的替换可能已改变上下文）。整批未应用，请 read_file 后重试{hint}",
+                        index + 1,
+                        planned.len()
+                    ));
+                }
                 return Err(format!(
                     "第 {}/{} 处替换失败：未找到 old_string（前面的替换可能已改变上下文）。整批未应用，请 read_file 后重试",
                     index + 1,
@@ -368,36 +617,65 @@ impl Tool for MultiEditTool {
                 ));
             }
             if occurrences > 1 && !replace_all {
+                if enhanced {
+                    let hit_lines = match_start_line_numbers(&content, &matched_old, 10);
+                    return Err(format!(
+                        "第 {}/{} 处替换失败：old_string 出现 {occurrences} 次（起始行号：{hit_lines:?}）。请扩大上下文使其唯一或设 replace_all。整批未应用",
+                        index + 1,
+                        planned.len()
+                    ));
+                }
                 return Err(format!(
                     "第 {}/{} 处替换失败：old_string 出现 {occurrences} 次。请扩大上下文使其唯一或设 replace_all。整批未应用",
                     index + 1,
                     planned.len()
                 ));
             }
+            let first_hit_line = if enhanced {
+                match_start_line_numbers(&content, &matched_old, 1)
+                    .first()
+                    .copied()
+                    .unwrap_or(1)
+            } else {
+                1
+            };
             let matched_new = align_new_lines(&matched_old, new_string);
             content = if *replace_all {
                 content.replace(matched_old.as_str(), matched_new.as_str())
             } else {
                 content.replacen(matched_old.as_str(), matched_new.as_str(), 1)
             };
+            if enhanced {
+                let new_line_count = matched_new.lines().count().max(1);
+                last_edit_span = Some((
+                    first_hit_line,
+                    first_hit_line + new_line_count.saturating_sub(1),
+                ));
+            }
         }
 
         write_file_body(ctx, &path, &abs, &content).await?;
-        Ok(json!({
+        let mut resp = json!({
             "path": path,
             "applied": planned.len(),
             "bytes_after": content.len(),
-        }))
+        });
+        if let Some((start_line, end_line)) = last_edit_span {
+            resp["snippet"] = json!(format_numbered_snippet(&content, start_line, end_line, 4));
+        }
+        Ok(resp)
     }
 }
 
 /// 补丁段落：`old_lines`（上下文 + `-`）→ `new_lines`（上下文 + `+`）。
+#[allow(dead_code)]
 pub(super) struct PatchHunk {
     pub(super) old_lines: Vec<String>,
     pub(super) new_lines: Vec<String>,
 }
 
 /// 单个文件补丁操作。
+#[allow(dead_code)]
 pub(super) enum PatchOp {
     Add { path: String, content: String },
     Delete { path: String },
@@ -410,29 +688,99 @@ pub(super) fn patch_op_path(op: &PatchOp) -> &str {
     }
 }
 
-/// 解析 Codex 风格补丁：`*** Add/Update/Delete File:` + `@@` 段落 + `+`/`-`/空格 行。
-pub(super) fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
+struct ParsedPatchHunk {
+    old_lines: Vec<String>,
+    new_lines: Vec<String>,
+    anchor: Option<String>,
+}
+
+enum ParsedPatchOp {
+    Add {
+        path: String,
+        content: String,
+    },
+    Delete {
+        path: String,
+    },
+    Update {
+        path: String,
+        hunks: Vec<ParsedPatchHunk>,
+    },
+}
+
+fn parsed_patch_op_path(op: &ParsedPatchOp) -> &str {
+    match op {
+        ParsedPatchOp::Add { path, .. }
+        | ParsedPatchOp::Delete { path }
+        | ParsedPatchOp::Update { path, .. } => path,
+    }
+}
+
+fn extract_hunk_anchor(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("@@")?;
+    // Support both Codex style `@@ def foo` and unified diff `@@ -10,5 +10,6 @@ def foo`.
+    let candidate = if let Some((_, after_close)) = rest.split_once("@@") {
+        after_close.trim()
+    } else {
+        rest.trim()
+    };
+    if candidate.is_empty() {
+        None
+    } else {
+        Some(candidate.to_string())
+    }
+}
+
+fn parse_patch_detailed(patch: &str, enhanced: bool) -> Result<Vec<ParsedPatchOp>, String> {
+    struct HunkBuilder {
+        old: Vec<String>,
+        new: Vec<String>,
+        anchor: Option<String>,
+        pending_blank_lines: usize,
+    }
+
+    impl HunkBuilder {
+        fn new(anchor: Option<String>) -> Self {
+            Self {
+                old: Vec::new(),
+                new: Vec::new(),
+                anchor,
+                pending_blank_lines: 0,
+            }
+        }
+
+        fn flush_blanks(&mut self) {
+            for _ in 0..self.pending_blank_lines {
+                self.old.push(String::new());
+                self.new.push(String::new());
+            }
+            self.pending_blank_lines = 0;
+        }
+    }
+
     fn close(
-        current: &mut Option<PatchOp>,
-        hunk: &mut Option<(Vec<String>, Vec<String>)>,
-        ops: &mut Vec<PatchOp>,
+        current: &mut Option<ParsedPatchOp>,
+        hunk: &mut Option<HunkBuilder>,
+        ops: &mut Vec<ParsedPatchOp>,
     ) -> Result<(), String> {
-        if let Some((old, new)) = hunk.take() {
-            if old == new {
+        if let Some(builder) = hunk.take() {
+            // Trailing unprefixed blank lines before @@ or *** End Patch are separators, not hunk body.
+            if builder.old == builder.new {
                 return Err("补丁段落没有实际变化（- / + 内容相同）".to_string());
             }
             match current.as_mut() {
-                Some(PatchOp::Update { hunks, .. }) => {
-                    hunks.push(PatchHunk {
-                        old_lines: old,
-                        new_lines: new,
+                Some(ParsedPatchOp::Update { hunks, .. }) => {
+                    hunks.push(ParsedPatchHunk {
+                        old_lines: builder.old,
+                        new_lines: builder.new,
+                        anchor: builder.anchor,
                     });
                 }
                 _ => return Err("@@ 段落只能出现在 Update File 下".to_string()),
             }
         }
         if let Some(op) = current.take() {
-            if let PatchOp::Update { hunks, .. } = &op {
+            if let ParsedPatchOp::Update { hunks, .. } = &op {
                 if hunks.is_empty() {
                     return Err("Update File 缺少 @@ 段落".to_string());
                 }
@@ -442,16 +790,16 @@ pub(super) fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
         Ok(())
     }
 
-    let mut ops: Vec<PatchOp> = Vec::new();
-    let mut current: Option<PatchOp> = None;
-    let mut hunk: Option<(Vec<String>, Vec<String>)> = None;
+    let mut ops: Vec<ParsedPatchOp> = Vec::new();
+    let mut current: Option<ParsedPatchOp> = None;
+    let mut hunk: Option<HunkBuilder> = None;
     for line in patch.lines() {
         if line.starts_with("*** Begin Patch") || line.starts_with("*** End Patch") {
             continue;
         }
         if let Some(path) = line.strip_prefix("*** Add File: ") {
             close(&mut current, &mut hunk, &mut ops)?;
-            current = Some(PatchOp::Add {
+            current = Some(ParsedPatchOp::Add {
                 path: path.trim().to_string(),
                 content: String::new(),
             });
@@ -459,14 +807,14 @@ pub(super) fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
         }
         if let Some(path) = line.strip_prefix("*** Delete File: ") {
             close(&mut current, &mut hunk, &mut ops)?;
-            current = Some(PatchOp::Delete {
+            current = Some(ParsedPatchOp::Delete {
                 path: path.trim().to_string(),
             });
             continue;
         }
         if let Some(path) = line.strip_prefix("*** Update File: ") {
             close(&mut current, &mut hunk, &mut ops)?;
-            current = Some(PatchOp::Update {
+            current = Some(ParsedPatchOp::Update {
                 path: path.trim().to_string(),
                 hunks: Vec::new(),
             });
@@ -479,7 +827,7 @@ pub(super) fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
             return Err(format!("补丁格式错误：行不在任何文件操作下：{line}"));
         };
         match op {
-            PatchOp::Add { content, .. } => {
+            ParsedPatchOp::Add { content, .. } => {
                 if let Some(rest) = line.strip_prefix('+') {
                     content.push_str(rest);
                     content.push('\n');
@@ -487,38 +835,51 @@ pub(super) fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
                     return Err(format!("Add File 内容行必须以 + 开头：{line}"));
                 }
             }
-            PatchOp::Delete { .. } => {
+            ParsedPatchOp::Delete { .. } => {
                 if !line.trim().is_empty() {
                     return Err(format!("Delete File 后不应再有内容行：{line}"));
                 }
             }
-            PatchOp::Update { hunks, .. } => {
+            ParsedPatchOp::Update { hunks, .. } => {
                 if line.starts_with("@@") {
-                    if let Some((old, new)) = hunk.take() {
-                        if old == new {
+                    if let Some(builder) = hunk.take() {
+                        if builder.old == builder.new {
                             return Err("补丁段落没有实际变化（- / + 内容相同）".to_string());
                         }
-                        hunks.push(PatchHunk {
-                            old_lines: old,
-                            new_lines: new,
+                        hunks.push(ParsedPatchHunk {
+                            old_lines: builder.old,
+                            new_lines: builder.new,
+                            anchor: builder.anchor,
                         });
                     }
-                    hunk = Some((Vec::new(), Vec::new()));
+                    let anchor = if enhanced {
+                        extract_hunk_anchor(line)
+                    } else {
+                        None
+                    };
+                    hunk = Some(HunkBuilder::new(anchor));
                     continue;
                 }
-                let Some((old, new)) = hunk.as_mut() else {
+                let Some(builder) = hunk.as_mut() else {
                     if line.trim().is_empty() {
                         continue;
                     }
                     return Err(format!("Update File 内容必须位于 @@ 段落内：{line}"));
                 };
                 if let Some(rest) = line.strip_prefix('-') {
-                    old.push(rest.to_string());
+                    builder.flush_blanks();
+                    builder.old.push(rest.to_string());
                 } else if let Some(rest) = line.strip_prefix('+') {
-                    new.push(rest.to_string());
+                    builder.flush_blanks();
+                    builder.new.push(rest.to_string());
                 } else if let Some(rest) = line.strip_prefix(' ') {
-                    old.push(rest.to_string());
-                    new.push(rest.to_string());
+                    builder.flush_blanks();
+                    builder.old.push(rest.to_string());
+                    builder.new.push(rest.to_string());
+                } else if line.is_empty() {
+                    if enhanced && (!builder.old.is_empty() || !builder.new.is_empty()) {
+                        builder.pending_blank_lines += 1;
+                    }
                 } else if !line.trim().is_empty() {
                     return Err(format!("补丁行必须以 + / - / 空格 开头：{line}"));
                 }
@@ -532,35 +893,144 @@ pub(super) fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
     Ok(ops)
 }
 
-/// 逐段应用补丁：每段上下文必须**唯一命中**，否则报错（不改文件）。
-pub(super) fn apply_hunks(original: &str, hunks: &[PatchHunk]) -> Result<String, String> {
+/// 解析 Codex 风格补丁：`*** Add/Update/Delete File:` + `@@` 段落 + `+`/`-`/空格 行。
+pub(super) fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
+    let parsed = parse_patch_detailed(patch, tool_edit_enhanced_enabled())?;
+    Ok(parsed
+        .into_iter()
+        .map(|op| match op {
+            ParsedPatchOp::Add { path, content } => PatchOp::Add { path, content },
+            ParsedPatchOp::Delete { path } => PatchOp::Delete { path },
+            ParsedPatchOp::Update { path, hunks } => PatchOp::Update {
+                path,
+                hunks: hunks
+                    .into_iter()
+                    .map(|h| PatchHunk {
+                        old_lines: h.old_lines,
+                        new_lines: h.new_lines,
+                    })
+                    .collect(),
+            },
+        })
+        .collect())
+}
+
+fn find_hunk_matches_in_range<F>(
+    lines: &[String],
+    pattern: &[String],
+    start: usize,
+    eq: F,
+) -> Vec<usize>
+where
+    F: Fn(&str, &str) -> bool,
+{
+    if pattern.is_empty() || pattern.len() > lines.len() || start > lines.len() - pattern.len() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for index in start..=lines.len() - pattern.len() {
+        if lines[index..index + pattern.len()]
+            .iter()
+            .zip(pattern.iter())
+            .all(|(a, b)| eq(a, b))
+        {
+            hits.push(index);
+        }
+    }
+    hits
+}
+
+/// 逐段应用补丁（支持可选 3 级渐进匹配与 `@@ <anchor>` 定位），返回（更新文本，首个改动行范围）。
+fn apply_parsed_hunks(
+    original: &str,
+    hunks: &[ParsedPatchHunk],
+    enhanced: bool,
+) -> Result<(String, Option<(usize, usize)>), String> {
     let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
     let trailing_newline = original.ends_with('\n');
+    let mut first_span: Option<(usize, usize)> = None;
     for hunk in hunks {
         if hunk.old_lines.is_empty() {
             return Err("补丁段落缺少上下文（无法定位）".to_string());
         }
-        let mut found: Option<usize> = None;
-        let mut matches = 0usize;
-        for index in 0..=lines.len().saturating_sub(hunk.old_lines.len()) {
-            if lines[index..index + hunk.old_lines.len()] == hunk.old_lines[..] {
-                matches += 1;
-                if found.is_none() {
-                    found = Some(index);
+        let chosen_index = if !enhanced {
+            let mut found: Option<usize> = None;
+            let mut matches = 0usize;
+            for index in 0..=lines.len().saturating_sub(hunk.old_lines.len()) {
+                if lines[index..index + hunk.old_lines.len()] == hunk.old_lines[..] {
+                    matches += 1;
+                    if found.is_none() {
+                        found = Some(index);
+                    }
                 }
             }
-        }
-        let Some(index) = found else {
-            return Err(format!(
-                "补丁上下文未命中（首个上下文行：{:?}）",
-                hunk.old_lines.first()
-            ));
+            let Some(index) = found else {
+                return Err(format!(
+                    "补丁上下文未命中（首个上下文行：{:?}）",
+                    hunk.old_lines.first()
+                ));
+            };
+            if matches > 1 {
+                return Err("补丁上下文命中多处（不唯一）：请扩大上下文".to_string());
+            }
+            index
+        } else {
+            let anchor_start = hunk
+                .anchor
+                .as_deref()
+                .and_then(|anchor| lines.iter().position(|line| line.contains(anchor)))
+                .unwrap_or(0);
+            let search_starts: Vec<usize> = if anchor_start > 0 {
+                vec![anchor_start, 0]
+            } else {
+                vec![0]
+            };
+            let mut matched_indices: Vec<usize> = Vec::new();
+            'search: for start in search_starts {
+                for level in 0..3 {
+                    let hits = match level {
+                        0 => find_hunk_matches_in_range(&lines, &hunk.old_lines, start, |a, b| {
+                            a == b
+                        }),
+                        1 => find_hunk_matches_in_range(&lines, &hunk.old_lines, start, |a, b| {
+                            a.trim_end() == b.trim_end()
+                        }),
+                        _ => find_hunk_matches_in_range(&lines, &hunk.old_lines, start, |a, b| {
+                            a.trim() == b.trim()
+                        }),
+                    };
+                    if !hits.is_empty() {
+                        matched_indices = hits;
+                        break 'search;
+                    }
+                }
+            }
+            if matched_indices.is_empty() {
+                let current_text = lines.join("\n");
+                let query_refs: Vec<&str> = hunk.old_lines.iter().map(String::as_str).collect();
+                let hint = find_nearest_line_hint(&current_text, &query_refs)
+                    .map(|h| format!("\n{h}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "补丁上下文未命中（首个上下文行：{:?}）{hint}",
+                    hunk.old_lines.first()
+                ));
+            }
+            if matched_indices.len() > 1 {
+                let line_nos: Vec<usize> = matched_indices.iter().take(10).map(|i| i + 1).collect();
+                return Err(format!(
+                    "补丁上下文命中多处（不唯一，起始行号：{line_nos:?}）：请扩大上下文或补充 @@ 锚点"
+                ));
+            }
+            matched_indices[0]
         };
-        if matches > 1 {
-            return Err("补丁上下文命中多处（不唯一）：请扩大上下文".to_string());
+        if first_span.is_none() {
+            let start_line = chosen_index + 1;
+            let end_line = start_line + hunk.new_lines.len().max(1).saturating_sub(1);
+            first_span = Some((start_line, end_line));
         }
         lines.splice(
-            index..index + hunk.old_lines.len(),
+            chosen_index..chosen_index + hunk.old_lines.len(),
             hunk.new_lines.iter().cloned(),
         );
     }
@@ -568,7 +1038,22 @@ pub(super) fn apply_hunks(original: &str, hunks: &[PatchHunk]) -> Result<String,
     if trailing_newline {
         result.push('\n');
     }
-    Ok(result)
+    Ok((result, first_span))
+}
+
+/// 逐段应用补丁：每段上下文必须**唯一命中**，否则报错（不改文件）。
+#[allow(dead_code)]
+pub(super) fn apply_hunks(original: &str, hunks: &[PatchHunk]) -> Result<String, String> {
+    let parsed: Vec<ParsedPatchHunk> = hunks
+        .iter()
+        .map(|h| ParsedPatchHunk {
+            old_lines: h.old_lines.clone(),
+            new_lines: h.new_lines.clone(),
+            anchor: None,
+        })
+        .collect();
+    let (updated, _) = apply_parsed_hunks(original, &parsed, tool_edit_enhanced_enabled())?;
+    Ok(updated)
 }
 
 /// `apply_patch`：先校验整组补丁，再逐文件写入；写入走快照可 diff/revert。
@@ -599,47 +1084,55 @@ impl Tool for ApplyPatchTool {
     }
 
     async fn run(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, String> {
+        let enhanced = tool_edit_enhanced_enabled();
         let patch = required_string(&args, "patch")?;
-        let ops = parse_patch(&patch)?;
+        let ops = parse_patch_detailed(&patch, enhanced)?;
         let expected_hashes = match args.get("expected_hashes") {
             None => None,
             Some(Value::Object(values)) => Some(values),
             Some(_) => return Err("expected_hashes 必须是对象".to_string()),
         };
         let mut seen = std::collections::HashSet::new();
-        let mut prepared: Vec<(String, PathBuf, String, Option<Vec<u8>>, String)> =
-            Vec::with_capacity(ops.len());
+        let mut prepared: Vec<(
+            String,
+            PathBuf,
+            String,
+            Option<Vec<u8>>,
+            String,
+            Option<(usize, usize)>,
+        )> = Vec::with_capacity(ops.len());
         for op in &ops {
-            let path = patch_op_path(op).to_string();
+            let path = parsed_patch_op_path(op).to_string();
             let abs = resolve_session_path(ctx, &path)?;
             let key = snapshot_key(&abs);
             if !seen.insert(key) {
                 return Err(format!("补丁重复操作同一文件：{path}"));
             }
-            let (content, base, kind) = match op {
-                PatchOp::Add { content, .. } => {
+            let (content, base, kind, span) = match op {
+                ParsedPatchOp::Add { content, .. } => {
                     let base = match tokio::fs::read(&abs).await {
                         Ok(_) => return Err(format!("Add File 目标已存在：{path}")),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                         Err(error) => return Err(format!("Add File 检查 {path} 失败：{error}")),
                     };
-                    (content.clone(), base, "add")
+                    (content.clone(), base, "add", None)
                 }
-                PatchOp::Delete { .. } => {
+                ParsedPatchOp::Delete { .. } => {
                     let base = tokio::fs::read(&abs)
                         .await
                         .map_err(|e| format!("Delete File 读取 {path} 失败：{e}"))?;
                     let content = String::from_utf8(base.clone())
                         .map_err(|e| format!("Delete File {path} 不是有效 UTF-8：{e}"))?;
-                    (content, Some(base), "delete")
+                    (content, Some(base), "delete", None)
                 }
-                PatchOp::Update { hunks, .. } => {
+                ParsedPatchOp::Update { hunks, .. } => {
                     let base = tokio::fs::read(&abs)
                         .await
                         .map_err(|e| format!("Update File 读取 {path} 失败：{e}"))?;
                     let original = String::from_utf8(base.clone())
                         .map_err(|e| format!("Update File {path} 不是有效 UTF-8：{e}"))?;
-                    (apply_hunks(&original, hunks)?, Some(base), "update")
+                    let (updated, span) = apply_parsed_hunks(&original, hunks, enhanced)?;
+                    (updated, Some(base), "update", span)
                 }
             };
             if let Some(expected) = expected_hashes {
@@ -657,20 +1150,20 @@ impl Tool for ApplyPatchTool {
                     ));
                 }
             }
-            prepared.push((path, abs, content, base, kind.to_string()));
+            prepared.push((path, abs, content, base, kind.to_string(), span));
         }
         if let Some(expected) = expected_hashes {
             if expected.len() != ops.len()
                 || expected
                     .keys()
-                    .any(|path| !ops.iter().any(|op| patch_op_path(op) == path))
+                    .any(|path| !ops.iter().any(|op| parsed_patch_op_path(op) == path))
             {
                 return Err("expected_hashes 必须且只能包含补丁涉及的文件路径".to_string());
             }
         }
 
         let mut applied = Vec::with_capacity(ops.len());
-        for (path, abs, content, base, kind) in prepared {
+        for (path, abs, content, base, kind, span) in prepared {
             let current = match tokio::fs::read(&abs).await {
                 Ok(bytes) => Some(bytes),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -740,12 +1233,19 @@ impl Tool for ApplyPatchTool {
                     crate::CasStore::hash_of(content.as_bytes())
                 ))
             };
-            applied.push(json!({
+            let mut entry = json!({
                 "path": path,
                 "op": kind,
                 "base_sha256": base_hash,
                 "result_sha256": result_hash,
-            }));
+            });
+            if enhanced {
+                if let Some((start_line, end_line)) = span {
+                    entry["snippet"] =
+                        json!(format_numbered_snippet(&content, start_line, end_line, 4));
+                }
+            }
+            applied.push(entry);
         }
         Ok(json!({ "ok": true, "files": applied }))
     }
@@ -861,5 +1361,312 @@ impl Tool for WhitelistApplyPatchTool {
             guard.resolve_whitelisted(ctx, patch_op_path(&op))?;
         }
         ApplyPatchTool.run(ctx, args).await
+    }
+}
+
+#[cfg(test)]
+mod enhanced_edit_read_tests {
+    use super::*;
+    use crate::audit::AuditLog;
+    use crate::permissions::Policy;
+    use crate::session::Session;
+    use crate::skill::SkillRegistry;
+    use std::sync::{Arc, Mutex};
+
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, val: Option<&str>) -> Self {
+            let prev = std::env::var_os(key);
+            match val {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_and_apply_patch_enhanced_supports_anchor_blank_lines_and_progressive_seek() {
+        let original = "def first():\n    x = 1\n\n    return x\n\ndef second():\n    x = 1  \n\n    return x\n";
+        let patch = "*** Begin Patch\n*** Update File: demo.py\n@@ def second\n     x = 1\n\n-    return x\n+    return x + 1\n*** End Patch\n";
+
+        // Default OFF: discards @@ anchor and drops unprefixed blank line -> fails to match.
+        let ops_off = parse_patch_detailed(patch, false).expect("parse off");
+        let ParsedPatchOp::Update {
+            hunks: hunks_off, ..
+        } = &ops_off[0]
+        else {
+            panic!("expected update");
+        };
+        assert!(hunks_off[0].anchor.is_none());
+        assert!(
+            apply_parsed_hunks(original, hunks_off, false).is_err(),
+            "default strict mode must reject missing blank line / trailing-space mismatch"
+        );
+
+        // Enhanced ON: preserves @@ anchor, keeps interior blank line, and level-2 trim_end matches second().
+        let ops_on = parse_patch_detailed(patch, true).expect("parse on");
+        let ParsedPatchOp::Update {
+            hunks: hunks_on, ..
+        } = &ops_on[0]
+        else {
+            panic!("expected update");
+        };
+        assert_eq!(hunks_on[0].anchor.as_deref(), Some("def second"));
+        assert!(hunks_on[0].old_lines.iter().any(|l| l.is_empty()));
+        let (updated, span) = apply_parsed_hunks(original, hunks_on, true)
+            .expect("enhanced mode should match uniquely using anchor + trim_end");
+        assert!(updated.contains("def first():\n    x = 1\n\n    return x"));
+        assert!(updated.contains("def second():\n    x = 1\n\n    return x + 1"));
+        assert!(span.is_some());
+
+        // Ambiguous match without anchor is still rejected even at fuzzy levels, with line numbers.
+        let ambiguous_patch = "*** Begin Patch\n*** Update File: demo.py\n@@\n-    return x\n+    return 0\n*** End Patch\n";
+        let ops_amb = parse_patch_detailed(ambiguous_patch, true).unwrap();
+        let ParsedPatchOp::Update {
+            hunks: hunks_amb, ..
+        } = &ops_amb[0]
+        else {
+            panic!("expected update");
+        };
+        let err = apply_parsed_hunks(original, hunks_amb, true).unwrap_err();
+        assert!(
+            err.contains("起始行号"),
+            "expected line numbers in error: {err}"
+        );
+
+        // Level-3 trim match succeeds when uniquely matching an indented line.
+        let indent_original = "def alpha():\n    unique_val = 1\n    return unique_val\n";
+        let indent_patch = "*** Begin Patch\n*** Update File: demo.py\n@@ def alpha\n-  unique_val = 1\n+    unique_val = 2\n*** End Patch\n";
+        let ops_l3 = parse_patch_detailed(indent_patch, true).unwrap();
+        let ParsedPatchOp::Update {
+            hunks: hunks_l3, ..
+        } = &ops_l3[0]
+        else {
+            panic!("expected update");
+        };
+        let (updated_l3, _) = apply_parsed_hunks(indent_original, hunks_l3, true)
+            .expect("level-3 trim match should succeed uniquely");
+        assert!(updated_l3.contains("def alpha():\n    unique_val = 2"));
+    }
+
+    #[tokio::test]
+    async fn edit_file_and_multi_edit_enhanced_report_line_numbers_hints_and_snippets() {
+        let dir = std::env::temp_dir().join(format!("owo-edit-enh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("sample.py"),
+            "line1\nval = 1\nline3\nline4\nval = 1\nline6\n",
+        )
+        .unwrap();
+
+        let policy = Policy::new(&dir);
+        let audit = Arc::new(Mutex::new(AuditLog::default()));
+        let skills = SkillRegistry::default();
+        let elements = Arc::new(Mutex::new(crate::ElementRegistry::default()));
+        let mut session = Session::new(&dir, "test-model", None);
+
+        // Default OFF: no snippet, no line numbers.
+        {
+            let _g = EnvGuard::set("OWO_TOOL_EDIT_ENHANCED", None);
+            let mut ctx = ToolContext {
+                workspace: &dir,
+                policy: &policy,
+                session: &mut session,
+                audit: &audit,
+                subagent: None,
+                skills: &skills,
+                elements: &elements,
+                fanout: None,
+                abort: None,
+                questioner: None,
+            };
+            let multi_err = EditFileTool
+                .run(
+                    &mut ctx,
+                    json!({"path": "sample.py", "old_string": "val = 1", "new_string": "val = 2"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(!multi_err.contains("起始行号"), "{multi_err}");
+
+            let ok = EditFileTool
+                .run(
+                    &mut ctx,
+                    json!({"path": "sample.py", "old_string": "line3", "new_string": "line3_v1"}),
+                )
+                .await
+                .unwrap();
+            assert!(ok.get("snippet").is_none());
+        }
+
+        // Enhanced ON: multi-match lists line numbers, 0-match gives nearest line hint, success returns snippet.
+        {
+            let _g = EnvGuard::set("OWO_TOOL_EDIT_ENHANCED", Some("1"));
+            let mut ctx = ToolContext {
+                workspace: &dir,
+                policy: &policy,
+                session: &mut session,
+                audit: &audit,
+                subagent: None,
+                skills: &skills,
+                elements: &elements,
+                fanout: None,
+                abort: None,
+                questioner: None,
+            };
+            let multi_err = EditFileTool
+                .run(
+                    &mut ctx,
+                    json!({"path": "sample.py", "old_string": "val = 1", "new_string": "val = 2"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(multi_err.contains("[2, 5]"), "{multi_err}");
+
+            let miss_err = EditFileTool
+                .run(
+                    &mut ctx,
+                    json!({"path": "sample.py", "old_string": "line3_v1_typo", "new_string": "x"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(miss_err.contains("可能接近第 3 行"), "{miss_err}");
+
+            let ok = EditFileTool
+                .run(
+                    &mut ctx,
+                    json!({"path": "sample.py", "old_string": "line3_v1", "new_string": "line3_v2"}),
+                )
+                .await
+                .unwrap();
+            let snippet = ok["snippet"]
+                .as_str()
+                .expect("enhanced edit returns snippet");
+            assert!(snippet.contains("3\tline3_v2"), "{snippet}");
+
+            let multi_ok = MultiEditTool
+                .run(
+                    &mut ctx,
+                    json!({
+                        "path": "sample.py",
+                        "edits": [{"old_string": "line6", "new_string": "line6_v2"}]
+                    }),
+                )
+                .await
+                .unwrap();
+            assert!(multi_ok["snippet"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("line6_v2"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn read_file_enhanced_defaults_line_numbers_handles_dirs_and_binary_hints() {
+        let dir = std::env::temp_dir().join(format!("owo-read-enh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), "alpha\nbeta\n").unwrap();
+        std::fs::write(dir.join("sub/c.txt"), "gamma\n").unwrap();
+        std::fs::write(
+            dir.join("sheet.xlsx"),
+            [0x50u8, 0x4b, 0x03, 0x04, 0xff, 0xfe],
+        )
+        .unwrap();
+
+        let policy = Policy::new(&dir);
+        let audit = Arc::new(Mutex::new(AuditLog::default()));
+        let skills = SkillRegistry::default();
+        let elements = Arc::new(Mutex::new(crate::ElementRegistry::default()));
+        let mut session = Session::new(&dir, "test-model", None);
+
+        // Default OFF: no line numbers, directory errors, binary has generic UTF-8 error.
+        {
+            let _g = EnvGuard::set("OWO_TOOL_READ_ENHANCED", None);
+            let mut ctx = ToolContext {
+                workspace: &dir,
+                policy: &policy,
+                session: &mut session,
+                audit: &audit,
+                subagent: None,
+                skills: &skills,
+                elements: &elements,
+                fanout: None,
+                abort: None,
+                questioner: None,
+            };
+            let plain = ReadFileTool
+                .run(&mut ctx, json!({"path": "a.txt"}))
+                .await
+                .unwrap();
+            assert_eq!(plain["content"], "alpha\nbeta");
+            assert!(ReadFileTool
+                .run(&mut ctx, json!({"path": "sub"}))
+                .await
+                .is_err());
+            let bin_err = ReadFileTool
+                .run(&mut ctx, json!({"path": "sheet.xlsx"}))
+                .await
+                .unwrap_err();
+            assert!(!bin_err.contains("openpyxl"), "{bin_err}");
+        }
+
+        // Enhanced ON: default numbered, directory fallback, .xlsx hint, explicit number=false respected.
+        {
+            let _g = EnvGuard::set("OWO_TOOL_READ_ENHANCED", Some("1"));
+            let mut ctx = ToolContext {
+                workspace: &dir,
+                policy: &policy,
+                session: &mut session,
+                audit: &audit,
+                subagent: None,
+                skills: &skills,
+                elements: &elements,
+                fanout: None,
+                abort: None,
+                questioner: None,
+            };
+            let numbered = ReadFileTool
+                .run(&mut ctx, json!({"path": "a.txt"}))
+                .await
+                .unwrap();
+            assert!(numbered["content"].as_str().unwrap().contains("1\talpha"));
+            let unnumbered = ReadFileTool
+                .run(&mut ctx, json!({"path": "a.txt", "number": false}))
+                .await
+                .unwrap();
+            assert_eq!(unnumbered["content"], "alpha\nbeta");
+
+            let dir_resp = ReadFileTool
+                .run(&mut ctx, json!({"path": "sub"}))
+                .await
+                .unwrap();
+            assert_eq!(dir_resp["is_directory"], true);
+            assert_eq!(dir_resp["entries"], json!(["c.txt"]));
+
+            let bin_err = ReadFileTool
+                .run(&mut ctx, json!({"path": "sheet.xlsx"}))
+                .await
+                .unwrap_err();
+            assert!(bin_err.contains("openpyxl"), "{bin_err}");
+            assert!(bin_err.contains("6 字节"), "{bin_err}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

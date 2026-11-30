@@ -273,6 +273,30 @@ fn bytes(state: &impl InputAssetHost, artifact: &Artifact) -> Result<Vec<u8>, In
     }
     Ok(bytes)
 }
+pub(crate) async fn preview(
+    state: std::sync::Arc<crate::AppState>,
+    session_id: &str,
+    id: &str,
+) -> Result<Value, InputError> {
+    let artifact = owned(state.as_ref(), session_id, id).await?;
+    if artifact.size_bytes > 8 * 1024 * 1024 {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "附件超过 8 MiB 预览上限".into(),
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        let data = bytes(state.as_ref(), &artifact)?;
+        let mut response =
+            crate::task_binary::response(&artifact.artifact_id, &artifact.file_name, &data, false)
+                .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error))?;
+        response["sha256"] = json!(artifact.sha256);
+        Ok(response)
+    })
+    .await
+    .map_err(storage)?
+}
+
 fn materialize(
     workspace: &Path,
     session_id: &str,

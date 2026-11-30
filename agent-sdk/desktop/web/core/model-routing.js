@@ -34,6 +34,7 @@
     const model = (Array.isArray(models) ? models : []).find((item) => item && item.id === id);
     if (!model) return null;
     if (model.disabled) throw new Error("该自定义模型已移除，请选择其他模型");
+    if (model.unlockFailed) throw new Error("此模型的密钥无法解锁，请在设置中重新填写 API Key");
     if (model.migrationPending) throw new Error("此模型尚未完成安全迁移，请在桌面端修复配置");
     const baseUrl = String(model.baseUrl || "").trim();
     let url;
@@ -67,6 +68,22 @@
       request.timeout_secs = value;
     }
     return request;
+  }
+  function configuredCustomModelConnection(model, providerBaseUrl) {
+    try {
+      const connection = buildCustomModelConnection(model.id, [model]);
+      if (!connection || !inputIdentity(connection)) return null;
+      const url = new URL(connection.base_url);
+      if (connection.api_key_env || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+        return connection;
+      }
+      if (connection.api_format === "openai" && providerBaseUrl &&
+          url.origin === new URL(providerBaseUrl).origin) return connection;
+    } catch (_) { /* Invalid connections stay in Settings for repair. */ }
+    return null;
+  }
+  function firstAvailableModel(entries, ...preferences) {
+    return preferences.find(id => entries.some(entry => entry.id === id)) || entries[0]?.id || "";
   }
   function buildSessionModelRequest(model) {
     const value = String(model || "").trim();
@@ -151,6 +168,8 @@
     inputIdentity, imageInputDeclaration, customImageInputDeclaration, imageInputLabel,
     effectiveDefaultModel,
     buildCustomModelConnection,
+    configuredCustomModelConnection,
+    firstAvailableModel,
     buildSessionModelRequest,
     buildCreateSessionRequest,
     createSessionModelUpdateQueue,

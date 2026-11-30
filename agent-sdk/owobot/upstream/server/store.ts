@@ -63,8 +63,8 @@ export interface GroupPackageStamp {
   parts: Record<RoomPart, PartPair>;
 }
 
-export type GroupRecord = Omit<WireGroup, "working" | "usage"> & { installedPackage?: GroupPackageStamp };
-export type GroupWirePrivateKeys = "installedPackage";
+export type GroupRecord = Omit<WireGroup, "working" | "usage"> & { installedPackage?: GroupPackageStamp; owobotTeams?: import("./routes/owobot-teams.ts").OwobotTeam[]; owobotTeamThreads?: Record<string, import("./routes/owobot-teams.ts").OwobotTeam> };
+export type GroupWirePrivateKeys = "installedPackage" | "owobotTeams" | "owobotTeamThreads";
 export type GroupWireProjection = Omit<GroupRecord, GroupWirePrivateKeys> & Pick<WireGroup, "usage"> & { working: boolean };
 export type GroupWireProjectionIsExact = AssertExact<WireGroup, GroupWireProjection> & AssertSameKeys<WireGroup, GroupWireProjection>;
 export const groupWireProjectionIsExact: GroupWireProjectionIsExact = true;
@@ -866,7 +866,7 @@ export class Store {
     );
   }
 
-  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "description" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "turnTimeoutMinutes" | "holds" | "heldMessages">>): GroupRecord | null {
+  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "description" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "owobotTeams" | "owobotTeamThreads" | "turnTimeoutMinutes" | "holds" | "heldMessages">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
     if (Object.prototype.hasOwnProperty.call(patch, "section")) {
@@ -986,7 +986,7 @@ export class Store {
     return group;
   }
 
-  createGroupTask(groupId: string, title?: string, activate = true, requestId?: string): GroupTaskRecord | null {
+  createGroupTask(groupId: string, title?: string, activate = true, requestId?: string, channel?: import("./routes/owobot-teams.ts").OwobotTeam): GroupTaskRecord | null {
     const group = this.group(groupId);
     if (!group || group.dm) return null;
     if (requestId && (this.groupByThread(requestId) || this.botByThread(requestId))) return null;
@@ -999,6 +999,7 @@ export class Store {
     };
     this.commitGroupChange(group, "the new thread", () => {
       group.tasks = [task, ...(group.tasks ?? [])];
+      if (channel) group.owobotTeamThreads = {...group.owobotTeamThreads,[task.threadId]:channel};
       if (activate) mirrorActiveGroupTask(group, task);
     });
     this.emit({ type: "group", groupId });

@@ -208,6 +208,7 @@ impl TaskExecutionBackend for WorkflowTaskBackend {
             )?,
         );
         let recovery = workflow_api::RunRecovery {
+            task_id: context.task_id.0.clone(),
             store: journal,
             approved_revision: context.approved_workflow_revision.clone(),
             work_root: state

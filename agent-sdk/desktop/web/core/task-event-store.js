@@ -21,7 +21,7 @@
 
   function validEvent(raw) {
     return raw && typeof raw === "object" &&
-      typeof raw.sequence === "number" && raw.sequence >= 1 &&
+      Number.isSafeInteger(raw.sequence) && raw.sequence >= 1 &&
       typeof raw.event_type === "string" && raw.event_type;
   }
 
@@ -96,9 +96,18 @@
       notify();
     }
 
-    async function backfill() {
-      const result = await client.events(taskId, { after: cursor, limit: pageLimit });
-      ingest(result && result.events);
+    async function backfill(gen) {
+      while (gen === generation) {
+        const after = cursor;
+        const result = await client.events(taskId, { after, limit: pageLimit });
+        if (gen !== generation) return;
+        if (!Array.isArray(result.events) || result.events.some(e => !validEvent(e) || (e.task_id && e.task_id !== taskId))) {
+          throw new Error("任务历史返回了无效事件");
+        }
+        ingest(result.events);
+        if (result.events.length < pageLimit) return;
+        if (cursor <= after) throw new Error("任务历史分页游标没有前进");
+      }
     }
 
     function clearRetry() {
@@ -125,7 +134,7 @@
       setState("connecting");
       try {
         // 先补拉：断线或打开页面时可能已经错过了若干事件。
-        await backfill();
+        await backfill(gen);
         if (gen !== generation) return;
         setState("live");
         backoffMs = reconnectBaseMs;
@@ -139,7 +148,7 @@
               backoffMs = reconnectBaseMs;
             },
             onEvent(frame) {
-              if (gen !== generation || !frame) return;
+              if (gen !== generation || !frame || state === "closed") return;
               if (frame.event === "done") {
                 setState("closed");
                 try { controller.abort(); } catch (_) { /* 已结束 */ }
@@ -147,9 +156,15 @@
               }
               if (frame.event !== "task-event") return;
               try {
-                ingest([JSON.parse(frame.data)]);
+                const raw = JSON.parse(frame.data);
+                if (!validEvent(raw) || (raw.task_id && raw.task_id !== taskId)) throw Error("无效事件");
+                ingest([raw]);
               } catch (_) {
-                // 单帧损坏不打断整条流；下次重连按游标补拉。
+                // Stop before later frames move the cursor past the damaged record.
+                generation += 1;
+                controller.abort();
+                setState("degraded", new Error("事件帧无效，正在从上次游标补读"));
+                scheduleReconnect();
               }
             },
           }
@@ -202,7 +217,26 @@
     };
   }
 
-  const api = { createTaskEventStore };
+  // One projection for both durable history pages and live SSE snapshots.
+  function project(events) {
+    const plan = events.findLast(e => Array.isArray(e.payload?.steps) && e.event_type === "task.plan.updated");
+    const rows = [], calls = new Map(), journals = [];
+    for (const event of events) {
+      if (event.event_type === "task.workflow.journal") { journals.push(event); continue; }
+      const call = event.payload?.call_id;
+      const key = JSON.stringify([event.attempt,event.correlation_id,call]);
+      if (call && event.event_type === "task.tool.completed" && calls.has(key)) {
+        const index = calls.get(key), start = rows[index];
+        rows[index] = {...event, sequence:start.sequence, payload:{...start.payload,...event.payload}};
+        calls.delete(key);
+      } else {
+        if (call && event.event_type === "task.tool.started") calls.set(key, rows.length);
+        rows.push(event);
+      }
+    }
+    return {rows,journals,plan};
+  }
+  const api = { createTaskEventStore, project };
   root.OwoTaskEvents = Object.freeze(api);
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -10,6 +10,17 @@ pub const RIPGREP_VERSION: &str = "14.1.1";
 pub const RIPGREP_SHA256: &str = "F162B54DE2ADFC72D78ADB1DBADA2DEDDA111AE0A5E2F6E9500F4F909664C5D2";
 
 fn tool_file(root: &Path, name: &str) -> Option<PathBuf> {
+    #[cfg(not(windows))]
+    {
+        let direct_unix = root.join(name);
+        if direct_unix.is_file() {
+            return Some(direct_unix);
+        }
+        let nested_unix = root.join(name).join(name);
+        if nested_unix.is_file() {
+            return Some(nested_unix);
+        }
+    }
     let direct = root.join(format!("{name}.exe"));
     if direct.is_file() {
         return Some(direct);
@@ -47,17 +58,22 @@ pub fn resolve_ripgrep() -> Option<PathBuf> {
     resolve_tool("rg")
 }
 
-/// 返回把随包工具放在 PATH 最前面的环境值，供受沙箱约束的 `cmd /C` 使用。
+fn prepend_path_entry(tool_dir: &str, inherited: &str) -> String {
+    if inherited.is_empty() {
+        tool_dir.to_string()
+    } else {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        format!("{tool_dir}{sep}{inherited}")
+    }
+}
+
+/// 返回把随包工具放在 PATH 最前面的环境值，供受沙箱约束的命令使用。
 pub fn path_with_bundled_tools() -> Option<String> {
     let tool_dir = resolve_ripgrep()?.parent()?.to_string_lossy().into_owned();
     let inherited = std::env::var_os("PATH")
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Some(if inherited.is_empty() {
-        tool_dir
-    } else {
-        format!("{tool_dir};{inherited}")
-    })
+    Some(prepend_path_entry(&tool_dir, &inherited))
 }
 
 /// 只为单元测试暴露无副作用的候选路径行为。
@@ -73,6 +89,31 @@ mod tests {
         std::fs::write(nested.join("rg.exe"), b"test").unwrap();
         assert_eq!(tool_file(&root, "rg"), Some(nested.join("rg.exe")));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn tool_file_resolves_linux_rg_and_exe_fallback() {
+        let root = std::env::temp_dir().join(format!("owo-tool-unix-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        // Fallback to rg.exe when bare rg is absent.
+        std::fs::write(root.join("rg.exe"), b"exe").unwrap();
+        assert_eq!(tool_file(&root, "rg"), Some(root.join("rg.exe")));
+        // Prefer bare rg on non-Windows when present.
+        std::fs::write(root.join("rg"), b"elf").unwrap();
+        assert_eq!(tool_file(&root, "rg"), Some(root.join("rg")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn prepend_path_entry_uses_platform_separator() {
+        let joined = prepend_path_entry("/opt/owo/tools", "/usr/bin:/bin");
+        if cfg!(windows) {
+            assert_eq!(joined, "/opt/owo/tools;/usr/bin:/bin");
+        } else {
+            assert_eq!(joined, "/opt/owo/tools:/usr/bin:/bin");
+        }
+        assert_eq!(prepend_path_entry("/opt/owo/tools", ""), "/opt/owo/tools");
     }
 
     #[test]

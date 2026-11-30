@@ -28,8 +28,8 @@ test("legacy speech fallback is explicit without claiming service availability",
 const app=readFileSync(new URL("../app.js",import.meta.url),"utf8");
 const start=app.indexOf("function mediaConnectionInfo("),end=app.indexOf("// 媒体入口：",start);
 const escape=text=>String(text).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
-test("actual model menu hint renders separate states, not a shared ready flag",()=>{
- const context={state:{capabilities:{constraints:{media_image_generation:true,media_speech:false}}},window:{OwoMediaCapability:M},esc:escape};runInNewContext(app.slice(start,end)+"\nthis.hint=mediaHintHtml;",context);
+test("media entry tooltip renders separate states, not a shared ready flag",()=>{
+ const context={state:{capabilities:{constraints:{media_image_generation:true,media_speech:false}}},window:{OwoMediaCapability:M},esc:escape};runInNewContext(app.slice(start,end)+"\nthis.hint=mediaHintText;",context);
  assert.match(context.hint(),/文生图：已配置 · 未验证/);assert.match(context.hint(),/语音：未配置/);assert.doesNotMatch(context.hint(),/可用/);
 });
 test("actual media menu escapes model and reason metadata, and inserts instructions without starting a request",()=>{

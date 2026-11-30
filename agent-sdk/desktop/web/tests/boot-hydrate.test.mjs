@@ -27,10 +27,15 @@ test("首屏先健康检查，再只水合会话、设置、技能与白名单",
 test("steady refresh is bounded; wide domain refresh is reserved for degraded SSE fallback", () => {
   const plans = app.match(/const WORKBENCH_REFRESH_PLANS = \[([\s\S]*?)\n\];/);
   assert.ok(plans);
-  assert.equal([...plans[1].matchAll(/\{ refresh:/g)].length, 3);
+  assert.equal([...plans[1].matchAll(/\{ refresh:/g)].length, 4);
   assert.match(plans[1], /refreshHealth, intervalMs: 30000/);
   assert.match(plans[1], /refreshPerception, intervalMs: 30000/);
   assert.match(plans[1], /refreshPetState, intervalMs: 60000/);
+  // 任务中心与角标共用一个 store：低频对账，进入页面、聚焦与重连时立即刷新。
+  assert.match(plans[1], /refresh: \(\) => taskCenterStore\(\)\?\.refresh\(\), intervalMs: 60000/);
+  assert.match(app, /function startTaskCenter\(\) \{[\s\S]*?setTimeout\(\(\) => \{ if \(!uiHidden\(\)\) void store\.refresh\(\); \}, 1200\)/);
+  // 每个成功响应都会派发 ready：只有离线→在线才重新对账，避免刷新风暴。
+  assert.match(app, /if \(shellHydrated && taskCenterNeedsReconcile\) \{\s*taskCenterNeedsReconcile = false;/);
   assert.match(app, /pollIntervalMs: 600000/);
   assert.match(app, /next\.setPollFallback\(refreshAllInvalidatedDomains\)/);
   assert.match(app, /concurrency: 2,\s*isHidden: uiHidden/);
@@ -75,8 +80,10 @@ test("connection loss stops SSE and a new Core instance rebuilds the stream", ()
 test("hidden inspector panels are mounted on demand, not during chat startup", () => {
   const init = appDomain.match(/function initPanels\(\) \{[\s\S]*?\n\}/);
   assert.ok(init);
-  assert.match(init[0], /button\.addEventListener\("click", \(\) => openPanelById\(id\)\)/);
-  assert.doesNotMatch(init[0], /mountPanel\(first/);
+  // 单层导航：左侧图标栏与设置分类里的入口按用户点击打开页面，启动时不挂载任何面板。
+  assert.doesNotMatch(init[0], /mountPanel\(|openPanelById\(/);
+  assert.match(app, /for \(const button of document\.querySelectorAll\("\[data-workbench-panel\]"\)\) \{\s*button\.addEventListener\("click", \(\) => openPanelById\(button\.dataset\.workbenchPanel\)\);/);
+  assert.match(app, /closest\("\[data-settings-page\]"\)[\s\S]*?openPanelById\(id, \{ direct: true, tab: button\.dataset\.settingsPageTab \|\| "" \}\)/);
   // 占位文案抽成共享常量（整窗退出时也要还原它），契约改为盯常量本身。
   assert.match(init[0], /PANEL_EMPTY_STATE_HTML|panel-empty-state/);
   assert.match(appDomain, /const PANEL_EMPTY_STATE_HTML = '<div class="panel-empty-state">/);

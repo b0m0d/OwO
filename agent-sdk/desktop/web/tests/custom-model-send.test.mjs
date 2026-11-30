@@ -5,33 +5,95 @@ import {runInNewContext} from "node:vm";
 import routing from "../core/model-routing.js";
 import uploads from "../core/attachment-upload.js";
 const source = readFileSync(new URL("../app-domain.js",import.meta.url),"utf8");
-const start=source.indexOf("async function sendPrompt()");
+const start=source.indexOf("function followupHasAttachments(");
 const end=source.indexOf("\nfunction renderAttachmentChips()",start);
 assert.ok(start>=0 && end>start);
 async function submit(support, attachments=[],structured=true, options={}) {
- const prompt={value:options.prompt ?? "hi"};const requests=[];const notices=[];const preflights=[];
+ const prompt={value:options.prompt ?? "hi",focus(){}};const requests=[];const notices=[];const preflights=[];
  const model={id:"custom-x",baseUrl:"http://127.0.0.1:7777/native",apiFormat:"anthropic",useFullUrl:true,temperature:0,timeoutSecs:4};
  const context={
   URL,AbortController,Map,Set,Date,crypto:{randomUUID:()=>"11111111-1111-4111-8111-111111111111"},ModelRouting:routing,
-  state:{sessionId:options.newSession ? null : "s",selectionVersion:1,attachments,activeTurns:new Map()},
+  state:{sessionId:options.newSession ? null : "s",selectionVersion:1,followupSelectionReady:1,
+   attachments,activeTurns:new Map(),queuedFollowups:new Map(options.queued ? [["s", options.queued]] : [])},
   promptSessionStart:{run:create=>create()},newSession:async()=>options.newSession(context,prompt),
   $:id=>id==="prompt"?prompt:{value:"D:/workspace"},
   getComposerModel:()=>"custom-x",loadCustomModels:()=>[model],customModelKeys:()=>({"custom-x":"fixture-key"}),
   api:async(path,request)=>{if(path==="/input/preflight"){preflights.push(JSON.parse(request.body));await options.duringInputPreflight?.(context,prompt);if(options.inputError)throw new Error(options.inputError);return options.inputResult ?? {ok:true};}await options.duringPreflight?.(context,prompt);return {constraints:{custom_model_connection:support,scoped_turn_cancellation:true,structured_input_parts:structured,model_input_preflight:options.inputPreflight===true}};},
-  modelGateMissing:()=>options.unconfigured===true, openModelGateSettings:()=>notices.push("settings opened"), currentTurn:()=>null, friendlyError:e=>e.message,
+  modelGateMissing:()=>options.unconfigured===true, openModelGateSettings:()=>notices.push("settings opened"),
+  currentTurn:()=>context.state.activeTurns.get(context.state.sessionId), friendlyError:e=>e.message,
   showToast:(text)=>notices.push(text), addMessage:()=>({}),writeTargetSid:null,
   window:{OwoAttachmentUpload:uploads,OwoApi:{stream:async(path,request)=>{
    requests.push({path,json:request.json});
-   if(options.duringExecution){await options.duringExecution(context,prompt);return {};}
+   if(options.duringExecution){await options.duringExecution(context,prompt,requests.length);return {};}
    throw Object.assign(new Error("controlled stop after request capture"),{name:"AbortError"});
-  }},OwoTurnSse:{consumeResponse:async()=>({completionStatus:"response_complete"})}},
+  }},OwoTurnSse:{consumeResponse:async()=>({completionStatus:requests.length===1 && options.completionStatus || "response_complete"})}},
  };
  for(const name of ["updateComposerHint","updateScrollBottomBtn","updateComposerRunning","startRunStatus",
- "renderAttachmentChips","refreshSessions","refreshDiff","refreshSessionContext","showTurnFailure","addEventChip","hideApproval","finishThinking","settlePendingQuestion","stopRunStatus","resetRunBlocks"]) context[name]=()=>{};
- runInNewContext(source.slice(source.indexOf("async function preflightModelInput("),source.indexOf("async function rewindAndResend("))+source.slice(start,end)+"\nthis.submit=sendPrompt;",context);
- await context.submit();
+ "renderAttachmentChips","refreshSessions","refreshDiff","refreshSessionContext","showTurnFailure","addEventChip","clearSessionApprovals","finishThinking","settlePendingQuestion","stopRunStatus","resetRunBlocks"]) context[name]=()=>{};
+ runInNewContext(source.slice(source.indexOf("async function preflightModelInput("),source.indexOf("async function rewindAndResend("))+source.slice(start,end)+"\nthis.submit=sendPrompt;this.sendQueued=sendQueuedFollowup;this.enqueue=queueFollowup;",context);
+ if (options.queued) await context.sendQueued(options.queueSession ?? "s", options.manual === true);
+ else await context.submit();
+ await new Promise(setImmediate);
  return {preflights,requests,notices,prompt,state:context.state};
 }
+test("queued follow-up sends in its owning session without using or clearing the new draft", async () => {
+ const queued = {prompt:"next instruction",status:"ready"};
+ const {requests,prompt,state}=await submit(true,[{id:"new-draft.txt"}],true,{
+  queued,prompt:"still editing",duringExecution:async()=>{},
+ });
+ assert.equal(requests.length,1);
+ assert.equal(requests[0].path,"/session/s/turn");
+ assert.equal(requests[0].json.prompt,"next instruction");
+ assert.equal(requests[0].json.content_parts.length,0);
+ assert.equal(prompt.value,"still editing");
+ assert.equal(state.attachments[0].id,"new-draft.txt");
+ assert.equal(state.queuedFollowups.size,0);
+});
+
+test("queued text waits for the active turn's receipt and sends only after success", async () => {
+ for (const completionStatus of ["response_complete","blocked","aborted"]) {
+  const {requests,state}=await submit(true,[],true,{
+   completionStatus,
+   duringExecution:async (context,prompt,requestCount)=>{
+    if (requestCount !== 1) return;
+    prompt.value="next instruction";
+    context.enqueue();
+    prompt.value="second draft";
+    context.enqueue();
+    assert.equal(context.state.queuedFollowups.get("s").prompt,"next instruction");
+    assert.equal(prompt.value,"second draft");
+   },
+  });
+  if (completionStatus === "response_complete") {
+   assert.deepEqual(requests.map(request=>request.json.prompt),["hi","next instruction"]);
+   assert.equal(state.queuedFollowups.size,0);
+  } else {
+   assert.equal(requests.length,1);
+   assert.equal(state.queuedFollowups.get("s").status,"held");
+  }
+ }
+});
+
+test("held, withdrawn, and foreign follow-ups do not auto-send", async () => {
+ for (const options of [
+  {queued:{prompt:"held",status:"held"}},
+  {queued:{prompt:"foreign",status:"ready"},queueSession:"other"},
+  {queued:{prompt:"withdrawn",status:"ready"},duringPreflight:async context=>context.state.queuedFollowups.delete("s")},
+  {queued:{prompt:"switched",status:"ready"},duringPreflight:async context=>{context.state.sessionId="other";context.state.selectionVersion++;}},
+ ]) {
+  const {requests}=await submit(true,[],true,options);
+  assert.equal(requests.length,0);
+ }
+ const {requests}=await submit(true,[],true,{queued:{prompt:"held",status:"held"},manual:true});
+ assert.equal(requests[0].json.prompt,"held");
+});
+
+test("a queued follow-up stays available if admission fails", async () => {
+ const {requests,state}=await submit(false,[],true,{queued:{prompt:"retry after configuring",status:"ready"}});
+ assert.equal(requests.length,0);
+ assert.equal(state.queuedFollowups.get("s").status,"held");
+});
+
 test("actual composer sends all custom connection fields to the turn route",async()=>{
  const {requests}=await submit(true);
  assert.equal(requests.length,1);
@@ -103,15 +165,16 @@ test("first submit follows only the session it created, with the same input draf
 });
 
 test("actual session creation does not steal selection or clear pending settings after a late response",async()=>{
- const creation=source.slice(source.indexOf("async function newSession("),source.indexOf("// 进入时自动恢复上次的对话"));
+ const creation=source.slice(source.indexOf("async function newSession("),source.indexOf("async function restoreLastSession("));
  for(const switched of [false,true]){
-  const state={sessionId:"old",selectionVersion:1,pendingModelOverride:"choice",pendingSystemPrompt:"keep me",sessionMode:"agent"},selected=[];
+  const state={sessionId:"old",selectionVersion:1,homeModelPreference:"choice",pendingSystemPrompt:"keep me",sessionMode:"agent"},selected=[];
   const context={state,ModelRouting:routing,localStorage:{setItem(){}},$:()=>({value:"D:/workspace"}),currentSessionMode:()=>"agent",showToast:()=>{},syncSessionWelcome:()=>{},refreshSessions:async()=>{},
-   api:async()=>{if(switched){state.sessionId="other";state.selectionVersion++;}return {id:"created"};},selectSession:async id=>{selected.push(id);state.sessionId=id;state.selectionVersion++;}};
+   getHomeModel:()=>state.homeModelPreference,
+   api:async(_path,request)=>{assert.equal(JSON.parse(request.body).model,"choice");if(switched){state.sessionId="other";state.selectionVersion++;}return {id:"created"};},selectSession:async (id,_force,options)=>{selected.push([id,options.mode,options.carryDraft]);state.sessionId=id;state.selectionVersion++;}};
   runInNewContext(creation+"\nthis.create=newSession;",context);const result=await context.create();
-  assert.deepEqual(selected,switched?[]:["created"]);
-  if(switched){assert.equal(result,null);assert.equal(state.pendingModelOverride,"choice");assert.equal(state.pendingSystemPrompt,"keep me");assert.equal(state.sessionId,"other");}
-  else{assert.equal(result.id,"created");assert.equal(result.selectionVersion,state.selectionVersion);assert.equal(state.pendingSystemPrompt,"");}
+  assert.deepEqual(selected,switched?[]:[["created","agent",false]]);
+  if(switched){assert.equal(result,null);assert.equal(state.homeModelPreference,"choice");assert.equal(state.pendingSystemPrompt,"keep me");assert.equal(state.sessionId,"other");}
+  else{assert.equal(result.id,"created");assert.equal(result.selectionVersion,state.selectionVersion);}
  }
 });
 

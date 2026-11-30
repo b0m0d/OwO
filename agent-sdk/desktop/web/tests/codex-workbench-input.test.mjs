@@ -4,10 +4,11 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
 const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+const domain = readFileSync(new URL("../app-domain.js", import.meta.url), "utf8");
 
-function inputHarness(slash = false) {
+function inputHarness(slash = false, running = false) {
   let handler;
-  const calls = { sent: 0, command: 0, closed: 0, prevented: 0 };
+  const calls = { sent: 0, queued: 0, command: 0, closed: 0, prevented: 0 };
   const match = app.match(/\$\("prompt"\)\.addEventListener\("keydown", \(event\) => \{[\s\S]*?\n\}\);/);
   assert.ok(match);
   runInNewContext(match[0], {
@@ -15,7 +16,9 @@ function inputHarness(slash = false) {
     composerMenuEl: slash ? { dataset: { owner: "slash" } } : null,
     slashActiveIndex: 0,
     slashMatches: [{ name: "new" }],
+    currentTurn: () => running ? {} : null,
     sendPrompt: () => calls.sent++,
+    queueFollowup: () => calls.queued++,
     runSlashCommand: () => calls.command++,
     closeSlashMenu: () => calls.closed++,
     refreshSlashMenu() {},
@@ -35,7 +38,7 @@ test("confirming Chinese IME candidates never sends a turn or executes a slash c
     const h = inputHarness(slash);
     h.key({ isComposing: true });
     h.key({ keyCode: 229 });
-    assert.deepEqual(h.calls, { sent: 0, command: 0, closed: 0, prevented: 0 });
+    assert.deepEqual(h.calls, { sent: 0, queued: 0, command: 0, closed: 0, prevented: 0 });
   }
 });
 
@@ -53,15 +56,66 @@ test("Enter sends once, Shift+Enter preserves a newline, and slash Enter execute
   assert.equal(slash.calls.sent, 0);
 });
 
+test("Enter queues a follow-up during a turn without sending a second request", () => {
+  const h = inputHarness(false, true);
+  h.key({ shiftKey: true });
+  h.key({ isComposing: true });
+  h.key();
+  assert.deepEqual(h.calls, { sent: 0, queued: 1, command: 0, closed: 0, prevented: 1 });
+});
+
+test("withdraw clears the queue, restores empty input, and preserves an existing draft", () => {
+  const wiring = app.match(/\$\("withdrawFollowupBtn"\)\.addEventListener\("click", \(\) => \{[\s\S]*?\n\}\);/);
+  assert.ok(wiring);
+  for (const start of ["", "a different draft"]) {
+    let click;
+    const input = { value: start, focus() {} };
+    const state = {
+      sessionId: "one", attachments: [],
+      queuedFollowups: new Map([["one", { prompt: "queued text" }], ["two", { prompt: "other session" }]]),
+    };
+    runInNewContext(wiring[0], {
+      state, $: id => id === "prompt" ? input : { addEventListener: (_type, handler) => { click = handler; } },
+      updateComposerHint() {}, updateComposerRunning() {},
+    });
+    click();
+    assert.equal(input.value, start || "queued text");
+    assert.deepEqual([...state.queuedFollowups.keys()], ["two"]);
+  }
+});
+
+test("only the queued text is rendered, and the send action appears for held messages", () => {
+  const ids = ["queueFollowupBtn", "prompt", "queuedFollowup", "queuedFollowupStatus",
+    "queuedFollowupText", "sendFollowupBtn"];
+  const elements = Object.fromEntries(ids.map(id => [id, { value: "new draft", removeAttribute() {} }]));
+  const source = domain.slice(domain.indexOf("function followupHasAttachments("), domain.indexOf("function queueFollowup("));
+  const render = runInNewContext(source + "\nrenderFollowupQueue;", {
+    $: id => elements[id], state: { attachments: [] },
+  });
+  render({ turnId: "turn" }, null);
+  assert.equal(elements.queueFollowupBtn.hidden, false);
+  assert.equal(elements.queuedFollowup.hidden, true);
+  const prompt = "<draft & review>";
+  render({ turnId: "turn" }, { prompt, status: "waiting" });
+  assert.equal(elements.queueFollowupBtn.hidden, true);
+  assert.equal(elements.queuedFollowupText.textContent, prompt);
+  assert.equal(elements.sendFollowupBtn.hidden, true);
+  render(null, { prompt, status: "held" });
+  assert.equal(elements.sendFollowupBtn.hidden, false);
+  assert.equal(elements.prompt.value, "new draft");
+});
+
 test("a session's project context cannot be replaced by the new-session workspace target", () => {
   const elements = Object.fromEntries([
     "workspace", "composerProjectName", "sidebarWorkspaceName", "composerProjectBtn",
     "sidebarWorkspaceBtn", "emptyState", "emptyStateTitle", "emptyStateDescription", "emptyStateWorkspaceBtn",
   ].map(id => [id, { value: "D:\\next-project", textContent: "", classList: { toggle() {} } }]));
   const state = { sessionId: "current", sessionWorkspace: "C:\\projects\\active-project" };
+  elements.emptyStateTitle.replaceChildren = function (...parts) { this.textContent = parts.map(part => part.textContent || part).join(""); };
   const sync = runInNewContext(app.match(/function syncProjectChip\(\) \{[\s\S]*?\n\}/)[0] + "\nsyncProjectChip;", {
     $: id => elements[id], state, currentSessionMode: () => "agent",
-    document: { querySelector: () => null },
+    document: { querySelector: () => null, createElement: () => ({ setAttribute() {}, addEventListener() {} }) },
+    workspaceLabel: path => path.split(/[\\/]/).at(-1),
     EMPTY_STATE_COPY: { agent: { title: "开始", description: "目标" } },
   });
   sync();
@@ -78,10 +132,14 @@ test("new Work conversations prefer the chosen next project and otherwise retain
   const input = { value: "" };
   const state = { sessionWorkspace: "C:\\projects\\active", sessionMode: "agent" };
   const workspaces = [];
-  const create = runInNewContext(domain.match(/async function newSession\(workspaceOverride\) \{[\s\S]*?\n\}/)[0] + "\nnewSession;", {
+  const create = runInNewContext(domain.match(/async function newSession\(workspaceOverride, [^\n]*\n[\s\S]*?\n\}/)[0] + "\nnewSession;", {
     $: () => input, state, currentSessionMode: () => "agent",
     localStorage: { setItem() {} },
-    ModelRouting: { buildCreateSessionRequest: workspace => { workspaces.push(workspace); return { workspace }; } },
+    getHomeModel: () => "",
+    ModelRouting: {
+      effectiveDefaultModel: () => "",
+      buildCreateSessionRequest: workspace => { workspaces.push(workspace); return { workspace }; },
+    },
     api: async () => ({ id: "created" }), selectSession: async () => {},
     syncSessionWelcome() {}, showToast() {}, persistWorkspace: async () => true,
   });
@@ -89,7 +147,8 @@ test("new Work conversations prefer the chosen next project and otherwise retain
   input.value = "D:\\next-project";
   await create();
   await create("E:\\explicit-project");
-  assert.deepEqual(workspaces, ["C:\\projects\\active", "D:\\next-project", "E:\\explicit-project"]);
+  await create("E:\\explicit-project", { mode: "chat" });
+  assert.deepEqual(workspaces, ["C:\\projects\\active", "D:\\next-project", "E:\\explicit-project", ""]);
 });
 
 test("the send control exposes Stop only for the current session and reports cancellation in flight", () => {
@@ -98,12 +157,16 @@ test("the send control exposes Stop only for the current session and reports can
   let iconWrites = 0;
   const button = {
     classList: { toggle() {} },
+    dataset: {},
     getAttribute: (name) => attributes[name],
     setAttribute: (name, value) => { attributes[name] = value; },
     set innerHTML(_icon) { iconWrites += 1; },
   };
   const update = runInNewContext(app.match(/function updateComposerRunning\(\) \{[\s\S]*?\n\}/)[0] + "\nupdateComposerRunning;", {
-    $: () => button, currentTurn: () => turn, STOP_SVG: "stop", SEND_SVG: "send",
+    $: () => button, currentTurn: () => turn, currentSessionMode: () => "chat", STOP_SVG: "stop", SEND_SVG: "send",
+    refreshModeActivity() {},
+    document: { body: { classList: { contains: () => false } } },
+    state: { queuedFollowups: new Map(), attachments: [] }, renderFollowupQueue() {},
   });
   update();
   assert.equal(attributes["aria-label"], "发送");

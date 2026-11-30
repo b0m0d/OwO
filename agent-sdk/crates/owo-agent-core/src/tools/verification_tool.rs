@@ -209,15 +209,47 @@ fn validator_contracts_hint() -> String {
     entries.join("; ")
 }
 
+pub(crate) fn verification_compact_schema_enabled() -> bool {
+    std::env::var("OWO_AGENT_VERIFICATION_COMPACT_SCHEMA")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
 fn normalize_model_verification_plan(value: &Value) -> Result<Value, String> {
-    let requirements = value
-        .get("requirements")
-        .and_then(Value::as_array)
+    let compact = verification_compact_schema_enabled();
+    let mut normalized = value.clone();
+    let requirements = normalized
+        .get_mut("requirements")
+        .and_then(Value::as_array_mut)
         .ok_or_else(|| "VerificationPlan.requirements 必须是数组".to_string())?;
     for requirement in requirements {
         let object = requirement
-            .as_object()
+            .as_object_mut()
             .ok_or_else(|| "VerificationPlan requirement 必须是对象".to_string())?;
+        if compact {
+            object
+                .entry("validator_version".to_string())
+                .or_insert_with(|| json!("1"));
+            object
+                .entry("required".to_string())
+                .or_insert_with(|| json!(true));
+            object.entry("resources".to_string()).or_insert_with(|| {
+                json!({
+                    "cpu_slots": 1,
+                    "memory_mb": 64,
+                    "exclusive_workspace": false,
+                    "timeout_ms": 30000
+                })
+            });
+            object
+                .entry("arguments".to_string())
+                .or_insert_with(|| json!({}));
+        }
         if object.get("validator_id").and_then(Value::as_str).is_none() {
             return Err("每项 requirement 必须包含 validator_id 字符串".to_string());
         }
@@ -242,10 +274,11 @@ fn normalize_model_verification_plan(value: &Value) -> Result<Value, String> {
             _ => return Err("scope.kind 必须是 workspace_paths 或 manual".to_string()),
         }
     }
-    Ok(value.clone())
+    Ok(normalized)
 }
 
 fn verification_plan_requirement_schema() -> Value {
+    let compact = verification_compact_schema_enabled();
     let validator_ids = crate::verification::workspace_validator_contracts()
         .iter()
         .map(|contract| contract.validator_id)
@@ -298,11 +331,15 @@ fn verification_plan_requirement_schema() -> Value {
             "required": ["kind"]
         }
     });
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": common_properties,
-        "required": [
+    let required_fields = if compact {
+        json!([
+            "requirement_id",
+            "covers_requirement_ids",
+            "validator_id",
+            "scope"
+        ])
+    } else {
+        json!([
             "requirement_id",
             "covers_requirement_ids",
             "validator_id",
@@ -311,7 +348,13 @@ fn verification_plan_requirement_schema() -> Value {
             "scope",
             "required",
             "resources"
-        ]
+        ])
+    };
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": common_properties,
+        "required": required_fields
     })
 }
 
@@ -343,9 +386,14 @@ fn verification_plan_input_schema() -> Value {
 #[async_trait]
 impl Tool for SingleVerificationPlanTool {
     fn spec(&self) -> ToolSpec {
+        let description = if verification_compact_schema_enabled() {
+            "登记本次任务的宿主验收要求。每项至少填 requirement_id、covers_requirement_ids（user-request:<原文片段>）、validator_id 与 scope（workspace_paths+relative_paths 或 manual）；validator_version(\"1\")、required(true)、resources 与 arguments({}) 可省略由宿主补齐。".into()
+        } else {
+            "开始任何工作区写入前，先登记本次任务的宿主验收要求。计划首次写入后只能追加/加强（例如补上行为命令），不能删除或改写既有要求。每个必需 covers_requirement_ids 都必须写成 user-request:<用户原文中的精确验收片段>，宿主会核对它确实出现在本回合输入中（允许用户原文与引用之间有 Markdown 反引号差异）。选验证器按产物类型：源码/可运行工程用 workspace-command-success-v1（只接受宿主登记的行为命令，如 cargo test/npm test/python -m pytest，禁止 dir/echo 等普通命令）；文本或文档产物用静态校验 workspace-file-exists-v1 / workspace-file-non-empty-v1 / workspace-file-contains-v1 / workspace-json-field-equals-v1，不要为普通文本文件登记命令校验；确实没有可运行自动验收时，才可声明 single-human-acceptance-v1 + manual scope，宿主会展示当前候选快照并等待用户明确验收。计划本身不是通过证据。arguments 只允许契约列出的字段，多一个额外字段都会被拒。resources 四个字段按 schema 显式填写；人工验收不消耗该资源配额。可照抄的最小示例（单条行为命令）：{\"plan\":{\"plan_id\":\"p1\",\"requirements\":[{\"requirement_id\":\"req-tests\",\"covers_requirement_ids\":[\"user-request:<原文逐字片段>\"],\"validator_id\":\"workspace-command-success-v1\",\"validator_version\":\"1\",\"arguments\":{\"command\":\"npm test\"},\"required\":true,\"scope\":{\"kind\":\"workspace_paths\",\"relative_paths\":[\"tests/game.test.mjs\"]},\"resources\":{\"cpu_slots\":1,\"memory_mb\":64,\"exclusive_workspace\":false,\"timeout_ms\":30000}}]}}".into()
+        };
         ToolSpec {
             name: "verification_plan".into(),
-            description: "开始任何工作区写入前，先登记本次任务的宿主验收要求。计划首次写入后只能追加/加强（例如补上行为命令），不能删除或改写既有要求。每个必需 covers_requirement_ids 都必须写成 user-request:<用户原文中的精确验收片段>，宿主会核对它确实出现在本回合输入中（允许用户原文与引用之间有 Markdown 反引号差异）。选验证器按产物类型：源码/可运行工程用 workspace-command-success-v1（只接受宿主登记的行为命令，如 cargo test/npm test/python -m pytest，禁止 dir/echo 等普通命令）；文本或文档产物用静态校验 workspace-file-exists-v1 / workspace-file-non-empty-v1 / workspace-file-contains-v1 / workspace-json-field-equals-v1，不要为普通文本文件登记命令校验；确实没有可运行自动验收时，才可声明 single-human-acceptance-v1 + manual scope，宿主会展示当前候选快照并等待用户明确验收。计划本身不是通过证据。arguments 只允许契约列出的字段，多一个额外字段都会被拒。resources 四个字段按 schema 显式填写；人工验收不消耗该资源配额。可照抄的最小示例（单条行为命令）：{\"plan\":{\"plan_id\":\"p1\",\"requirements\":[{\"requirement_id\":\"req-tests\",\"covers_requirement_ids\":[\"user-request:<原文逐字片段>\"],\"validator_id\":\"workspace-command-success-v1\",\"validator_version\":\"1\",\"arguments\":{\"command\":\"npm test\"},\"required\":true,\"scope\":{\"kind\":\"workspace_paths\",\"relative_paths\":[\"tests/game.test.mjs\"]},\"resources\":{\"cpu_slots\":1,\"memory_mb\":64,\"exclusive_workspace\":false,\"timeout_ms\":30000}}]}}".into(),
+            description,
             input_schema: verification_plan_input_schema(),
             effect: None,
         }
@@ -386,12 +434,13 @@ impl Tool for SingleVerificationPlanTool {
             Some(previous) => previous != &plan && !plan_is_superset(previous, &plan),
             None => true,
         };
+        let relaxed = crate::verification::verification_relaxed_enabled();
         if has_current_turn_writes && !(registered_same_turn && !weakens) {
             return Err(
                 "VerificationPlan 必须在首次工作区写入前登记；首次写入后只能追加/加强验收要求，不能替换或降低".to_string(),
             );
         }
-        if registered_same_turn && weakens {
+        if registered_same_turn && weakens && !(relaxed && !has_current_turn_writes) {
             return Err(
                 "本回合 VerificationPlan 已冻结，不能在看到验证结果后降低验收要求；只能追加/加强"
                     .to_string(),
@@ -635,5 +684,180 @@ mod schema_tests {
             error.contains("例如：构建坦克大战"),
             "覆盖率错误应附带可复制的用户原文片段：{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn relaxed_verification_allows_pre_write_replacement_and_still_freezes_after_write() {
+        let workspace = tempfile::tempdir().unwrap();
+        let make_plan_args = |plan_id: &str, cmd: &str| {
+            json!({
+                "plan": {
+                    "plan_id": plan_id,
+                    "requirements": [{
+                        "requirement_id": "req-1",
+                        "covers_requirement_ids": ["user-request:fix bug"],
+                        "validator_id": "workspace-command-success-v1",
+                        "validator_version": "1",
+                        "arguments": {"command": cmd},
+                        "required": true,
+                        "scope": {"kind": "workspace_paths", "relative_paths": ["app.py"]},
+                        "resources": {
+                            "cpu_slots": 1,
+                            "memory_mb": 32,
+                            "exclusive_workspace": false,
+                            "timeout_ms": 5000
+                        }
+                    }]
+                }
+            })
+        };
+        let tool = SingleVerificationPlanTool;
+        let policy = crate::permissions::Policy::new(workspace.path());
+        let audit = std::sync::Arc::new(std::sync::Mutex::new(crate::audit::AuditLog::default()));
+        let skills = crate::skill::SkillRegistry::default();
+        let elements = std::sync::Arc::new(std::sync::Mutex::new(crate::ElementRegistry::new()));
+
+        let prev = std::env::var("OWO_AGENT_VERIFICATION_RELAXED").ok();
+
+        // Default (unset): replacing plan before write is rejected.
+        std::env::remove_var("OWO_AGENT_VERIFICATION_RELAXED");
+        {
+            let mut session = crate::session::Session::new(workspace.path(), "test", None);
+            session.active_task_context = Some(
+                crate::task_context::ResolvedTaskContext::for_single_turn("turn-1", "fix bug"),
+            );
+            let mut ctx = ToolContext {
+                workspace: workspace.path(),
+                policy: &policy,
+                session: &mut session,
+                audit: &audit,
+                subagent: None,
+                skills: &skills,
+                elements: &elements,
+                fanout: None,
+                abort: None,
+                questioner: None,
+            };
+            tool.run(&mut ctx, make_plan_args("probe", "python -m pytest"))
+                .await
+                .expect("first plan succeeds");
+            let err = tool
+                .run(&mut ctx, make_plan_args("real", "python -m unittest"))
+                .await
+                .expect_err("default mode freezes plan even before first write");
+            assert!(err.contains("已冻结"), "{err}");
+        }
+
+        // Relaxed (=1): replacing before write succeeds; replacing after write is still rejected.
+        std::env::set_var("OWO_AGENT_VERIFICATION_RELAXED", "1");
+        {
+            let mut session = crate::session::Session::new(workspace.path(), "test", None);
+            session.active_task_context = Some(
+                crate::task_context::ResolvedTaskContext::for_single_turn("turn-2", "fix bug"),
+            );
+            let mut ctx = ToolContext {
+                workspace: workspace.path(),
+                policy: &policy,
+                session: &mut session,
+                audit: &audit,
+                subagent: None,
+                skills: &skills,
+                elements: &elements,
+                fanout: None,
+                abort: None,
+                questioner: None,
+            };
+            tool.run(&mut ctx, make_plan_args("probe", "python -m pytest"))
+                .await
+                .expect("first plan succeeds");
+            tool.run(
+                &mut ctx,
+                make_plan_args("real", "python3 -m unittest discover -s tests -v"),
+            )
+            .await
+            .expect("relaxed mode allows replacing plan before first workspace write");
+            assert_eq!(
+                ctx.session
+                    .single_verification_plan
+                    .as_ref()
+                    .unwrap()
+                    .plan_id,
+                "real"
+            );
+
+            // Simulate a successful workspace write in this turn.
+            ctx.session
+                .execution_receipts
+                .push(crate::session::ExecutionReceipt {
+                    receipt_id: "r1".into(),
+                    tool: "write_file".into(),
+                    turn_id: "turn-2".into(),
+                    changed_files: vec!["app.py".into()],
+                    snapshot_keys: Default::default(),
+                    before_hashes: Default::default(),
+                    after_hashes: Default::default(),
+                    diff_sha256: "d".into(),
+                    created_at: "now".into(),
+                    status: "executed".into(),
+                    validation_receipt_id: None,
+                });
+            let err = tool
+                .run(&mut ctx, make_plan_args("weaken", "python -m pytest"))
+                .await
+                .expect_err(
+                    "after first write, relaxed mode must still freeze against replacement",
+                );
+            assert!(err.contains("首次写入后只能追加"), "{err}");
+        }
+
+        match prev {
+            Some(val) => std::env::set_var("OWO_AGENT_VERIFICATION_RELAXED", val),
+            None => std::env::remove_var("OWO_AGENT_VERIFICATION_RELAXED"),
+        }
+    }
+
+    #[test]
+    fn compact_schema_defaults_off_and_backfills_optional_fields_when_enabled() {
+        let prev = std::env::var_os("OWO_AGENT_VERIFICATION_COMPACT_SCHEMA");
+        std::env::remove_var("OWO_AGENT_VERIFICATION_COMPACT_SCHEMA");
+
+        let minimal_plan = json!({
+            "plan_id": "p-compact",
+            "requirements": [{
+                "requirement_id": "req-1",
+                "covers_requirement_ids": ["user-request:fix bug"],
+                "validator_id": "workspace-file-exists-v1",
+                "scope": {
+                    "kind": "workspace_paths",
+                    "relative_paths": ["app.py"]
+                }
+            }]
+        });
+
+        // Default OFF: missing `arguments` is rejected and full required list is preserved.
+        assert!(normalize_model_verification_plan(&minimal_plan).is_err());
+        let default_req_schema = verification_plan_requirement_schema();
+        assert_eq!(default_req_schema["required"].as_array().unwrap().len(), 8);
+
+        // Opt-in ON: missing validator_version / required / resources / arguments are backfilled.
+        std::env::set_var("OWO_AGENT_VERIFICATION_COMPACT_SCHEMA", "1");
+        let compact_req_schema = verification_plan_requirement_schema();
+        assert_eq!(compact_req_schema["required"].as_array().unwrap().len(), 4);
+        let normalized = normalize_model_verification_plan(&minimal_plan)
+            .expect("compact schema should backfill defaults");
+        let parsed: crate::plan::VerificationPlanV1 = serde_json::from_value(normalized)
+            .expect("backfilled plan must deserialize into VerificationPlanV1");
+        assert_eq!(parsed.requirements.len(), 1);
+        assert_eq!(
+            parsed.requirements[0].validator_version.as_deref(),
+            Some("1")
+        );
+        assert!(parsed.requirements[0].required);
+        assert_eq!(parsed.requirements[0].resources.memory_mb, 64);
+
+        match prev {
+            Some(val) => std::env::set_var("OWO_AGENT_VERIFICATION_COMPACT_SCHEMA", val),
+            None => std::env::remove_var("OWO_AGENT_VERIFICATION_COMPACT_SCHEMA"),
+        }
     }
 }

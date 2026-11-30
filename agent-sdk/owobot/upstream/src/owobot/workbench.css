@@ -84,6 +84,7 @@
   min-width: 0;
   border-radius: .5rem;
 }
+.owobot-roster-row:has([aria-current="page"]),
 .owobot-roster-row:hover,
 .owobot-roster-row:focus-within { background: var(--color-inset); }
 
@@ -114,9 +115,6 @@
 .owobot-roster-name { font-size: .875rem; font-weight: 550; }
 .owobot-roster-copy small { color: var(--color-ink-secondary); font-size: .75rem; }
 .owobot-style-button { flex: none; color: var(--color-ink-secondary); }
-@media (hover: hover) and (pointer: fine) {
-  .owobot-roster-row:not(:hover):not(:focus-within) .owobot-style-button { opacity: 0; }
-}
 .owobot-bot-working {
   flex: none;
   width: .375rem;
@@ -303,7 +301,7 @@
 .owobot-profile-fields { display: grid; gap: .75rem; }
 .owobot-profile-fields label,
 .owobot-style-picker legend { font-size: .8125rem; font-weight: 500; }
-.owobot-profile-fields :is(input, textarea) {
+.owobot-profile-fields :is(input, textarea, select) {
   display: block;
   width: 100%;
   min-height: 2.25rem;
@@ -316,7 +314,8 @@
   font-weight: 400;
 }
 .owobot-profile-fields textarea { resize: vertical; }
-.owobot-profile-fields :is(input, textarea):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.owobot-profile-fields :is(input, textarea, select):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.owobot-model-hint { color: var(--color-ink-secondary); font-size: .75rem; margin: -.375rem 0 0; }
 
 .owobot-style-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin-top: .5rem; }
 .owobot-style-choice {

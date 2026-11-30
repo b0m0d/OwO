@@ -47,7 +47,7 @@
   root.OwoAttachmentUpload.turnInput(attachments);
   return {record,attachments};
  }
- function render(node,message,rows){
+ function render(node,message,rows,renderAttachment){
   if(!node||!node.ownerDocument)return;
   const doc=node.ownerDocument;function line(text){const p=doc.createElement("p");p.className="hint";p.textContent=text;node.appendChild(p);return p;}
   let record;try{record=read(message);}catch(e){line(e.message);return;}
@@ -59,6 +59,7 @@
   for(const part of record.content_parts){
    if(part.type==="text"){line(part.text);continue;}
    let row;try{row=rowsFor({...record,content_parts:[part]},rows)[0];}catch(e){line(e.message);continue;}
+   if (renderAttachment) { node.appendChild(renderAttachment(row)); continue; }
    line(String(row.name||row.id)+" · 版本 "+part.asset.sha256.slice(0,12));
    if(part.type==="image"&&root.OwoMediaResult){const preview=doc.createElement("div");node.appendChild(preview);root.OwoMediaResult.mount(preview,{kind:"image",path:row.name||row.id,artifactId:row.id,mimeType:row.mime,bytes:row.size,contentPath:"/artifacts/"+encodeURIComponent(row.id)+"/content?raw=true"});}
   }

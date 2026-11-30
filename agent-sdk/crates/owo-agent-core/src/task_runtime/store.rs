@@ -106,6 +106,21 @@ CREATE TABLE IF NOT EXISTS task_artifacts (
     created_at TEXT NOT NULL,
     verification_status TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_artifact_previews (
+    artifact_id TEXT PRIMARY KEY REFERENCES task_artifacts(artifact_id) ON DELETE CASCADE,
+    content TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_binary_indexed (
+    task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL,
+    PRIMARY KEY(task_id,turn_id)
+);
+CREATE TABLE IF NOT EXISTS task_binary_blobs (
+    sha256 TEXT PRIMARY KEY,
+    content BLOB NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_binary_version ON task_artifacts(task_id,attempt,uri_or_path,sha256)
+    WHERE kind = 'binary_snapshot';
 CREATE INDEX IF NOT EXISTS idx_task_artifacts_task
     ON task_artifacts (task_id, created_at);
 
@@ -145,6 +160,7 @@ impl TaskStore {
         // v1 → v2：旧库没有 `payload_json`；`CREATE TABLE IF NOT EXISTS` 不会补列，
         // 这里按 table_info 探测后幂等追加，已有任务按 NULL（无后端专属输入）加载。
         ensure_column(&conn, "tasks", "payload_json", "TEXT")?;
+        ensure_column(&conn, "task_artifacts", "source_ref", "TEXT")?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(TaskError::store)?;
@@ -548,13 +564,62 @@ impl TaskStore {
     // ------------------------------------------------------------------
 
     pub fn add_artifact(&self, artifact: &TaskArtifact) -> TaskResult<()> {
+        self.add_artifact_with_preview(artifact, None, None)
+    }
+
+    pub fn artifact_preview(&self, task: &str, id: &str) -> TaskResult<Option<String>> {
+        self.lock()?.query_row(
+            "SELECT p.content FROM task_artifact_previews p JOIN task_artifacts a USING(artifact_id)
+             WHERE a.task_id = ?1 AND a.artifact_id = ?2",
+            params![task,id], |row| row.get(0)
+        ).optional().map_err(TaskError::store)
+    }
+
+    /// Only the host's session-created event can nominate a historical session for recovery.
+    pub fn unindexed_binary_turn(&self, task: &str) -> TaskResult<Option<(String, String)>> {
+        self.lock()?.query_row(
+            "SELECT e.correlation_id,json_extract(e.payload_json,'$.session_id')
+             FROM task_events e JOIN tasks t ON t.task_id=e.task_id AND t.current_attempt=e.attempt
+             WHERE e.task_id=?1 AND e.event_type='task.session.created' AND e.correlation_id IS NOT NULL
+             AND t.execution_strategy='single_agent' AND t.state='succeeded'
+             AND NOT EXISTS (SELECT 1 FROM task_binary_indexed i WHERE i.task_id=e.task_id AND i.turn_id=e.correlation_id)
+             ORDER BY e.sequence DESC LIMIT 1",
+            [task], |row| Ok((row.get(0)?,row.get(1)?))
+        ).optional().map_err(TaskError::store)
+    }
+
+    pub fn finish_binary_index(&self, task: &str, turn: &str) -> TaskResult<()> {
+        self.lock()?
+            .execute(
+                "INSERT OR IGNORE INTO task_binary_indexed(task_id,turn_id) VALUES (?1,?2)",
+                params![task, turn],
+            )
+            .map_err(TaskError::store)?;
+        Ok(())
+    }
+
+    pub fn artifact_binary(&self, task: &str, id: &str) -> TaskResult<Option<(String, Vec<u8>)>> {
+        self.lock()?.query_row(
+            "SELECT a.uri_or_path, b.content FROM task_artifacts a JOIN task_binary_blobs b ON b.sha256 = a.sha256
+             WHERE a.task_id = ?1 AND a.artifact_id = ?2 AND a.kind = 'binary_snapshot'",
+            params![task, id], |row| Ok((row.get(0)?, row.get(1)?))
+        ).optional().map_err(TaskError::store)
+    }
+
+    pub(super) fn add_artifact_with_preview(
+        &self,
+        artifact: &TaskArtifact,
+        preview: Option<&str>,
+        binary: Option<&[u8]>,
+    ) -> TaskResult<()> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(TaskError::store)?;
-        tx.execute(
+        let inserted = tx.execute(
             "INSERT INTO task_artifacts (
                 artifact_id, task_id, attempt, kind, uri_or_path, sha256,
-                size_bytes, created_at, verification_status
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                size_bytes, created_at, verification_status, source_ref
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(task_id,attempt,uri_or_path,sha256) WHERE kind = 'binary_snapshot' DO NOTHING",
             params![
                 artifact.artifact_id,
                 artifact.task_id.as_str(),
@@ -565,9 +630,27 @@ impl TaskStore {
                 artifact.size_bytes,
                 artifact.created_at,
                 verification_status_str(artifact.verification_status),
+                artifact.source_ref,
             ],
         )
         .map_err(TaskError::store)?;
+        if inserted == 0 {
+            return Ok(());
+        }
+        if let Some(bytes) = binary {
+            tx.execute(
+                "INSERT OR IGNORE INTO task_binary_blobs(sha256,content) VALUES (?1,?2)",
+                params![artifact.sha256, bytes],
+            )
+            .map_err(TaskError::store)?;
+        }
+        if let Some(content) = preview {
+            tx.execute(
+                "INSERT INTO task_artifact_previews (artifact_id, content) VALUES (?1, ?2)",
+                params![artifact.artifact_id, content],
+            )
+            .map_err(TaskError::store)?;
+        }
         append_event_tx(
             &tx,
             artifact.task_id.as_str(),
@@ -578,6 +661,7 @@ impl TaskStore {
                 "kind": artifact.kind,
                 "uri_or_path": artifact.uri_or_path,
                 "sha256": artifact.sha256,
+                "source_ref": artifact.source_ref,
             }),
             None,
         )?;
@@ -590,7 +674,7 @@ impl TaskStore {
         let mut statement = conn
             .prepare(
                 "SELECT artifact_id, task_id, attempt, kind, uri_or_path, sha256,
-                        size_bytes, created_at, verification_status
+                        size_bytes, created_at, verification_status, source_ref
                  FROM task_artifacts WHERE task_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(TaskError::store)?;
@@ -1029,6 +1113,7 @@ fn row_to_checkpoint(row: &Row<'_>) -> rusqlite::Result<TaskCheckpoint> {
 fn row_to_artifact(row: &Row<'_>) -> rusqlite::Result<TaskArtifact> {
     let status_text: String = row.get(8)?;
     Ok(TaskArtifact {
+        source_ref: row.get(9)?,
         artifact_id: row.get(0)?,
         task_id: TaskId::from(row.get::<_, String>(1)?),
         attempt: row.get::<_, i64>(2)? as u32,
@@ -1236,6 +1321,7 @@ mod tests {
 
         let artifact = TaskArtifact {
             artifact_id: "art-1".into(),
+            source_ref: None,
             task_id: task.task_id.clone(),
             attempt: 0,
             kind: "report".into(),

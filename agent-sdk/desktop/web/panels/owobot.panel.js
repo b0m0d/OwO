@@ -2,6 +2,9 @@
   "use strict";
 
   let requestedTask = null;
+  const setupKey = "owo.owobot.configured";
+  let configured = false;
+  try { configured = root.sessionStorage?.getItem(setupKey) === "1"; } catch (_) {}
 
   // 外壳的浅色/深色偏好映射到 OwOBot 的皮肤：daylight / midnight。
   // 两者同源，直接改 iframe 文档的 data-skin 即时生效，同时写回 localStorage
@@ -35,44 +38,28 @@
     });
   }
 
-  function desktopConnection(helpers) {
-    const connection = helpers.selectedModelConnection();
-    if (!connection) return null;
-    if (connection.api_key) {
-      throw new Error("请在 OwO 桌面端重新保存模型凭据，再打开 OwOBot。");
-    }
-    // 旧版本把自定义模型的地址留在浏览器存储里，但没有同步安全凭据引用。
-    // 把这样的半连接发给核心只会得到 400。回退到桌面核心已经验证过的默认连接。
-    if (!connection.api_key_env) return null;
-    return connection;
-  }
-
-  // 核心用 400 拒绝这次模型连接（凭据引用失效、模型与连接不匹配等）。
-  // 这类失败不该让整个协作工作台打不开：退回核心默认模型，面板照常可用，
-  // 具体原因由面板提示，用户改好设置后重试即可换回原模型。
   function modelConnectionRefused(error) {
-    const message = String((error && error.message) || "");
-    return /模型连接不可用|模型与连接不匹配|模型名称无效|模型连接需使用桌面端凭据引用/.test(message);
+    const message = String(error?.message || "");
+    return /模型连接不可用|模型与连接不匹配|模型名称无效|模型连接需使用桌面端凭据引用|请先配置可用模型/.test(message);
   }
 
-  async function openProject(helpers, workspace) {
-    const request = {
+  async function openOwobot(helpers, workspace, selectedModel) {
+    const { home, entries } = helpers.owobotModels();
+    const entry = entries.find(item => item.id === (selectedModel || home));
+    if (!entry) throw new Error("请先配置可用模型。");
+    const opened = await helpers.post("/owobot/open", {
       workspace: workspace || undefined,
-      model: helpers.selectedModel(),
-      connection: desktopConnection(helpers),
-    };
-    let opened;
-    try {
-      opened = await helpers.post("/owobot/open", request);
-    } catch (error) {
-      if (!modelConnectionRefused(error)) throw error;
-      opened = await helpers.post("/owobot/open", { workspace: request.workspace });
-      if (opened && typeof opened === "object") opened = { ...opened, modelFallback: true };
-    }
+      model: entry.id,
+      connection: entry.connection || null,
+      model_catalog: entries.map(item => ({ model: item.id, connection: item.connection || null })),
+    });
     if (opened?.url !== "/owobot/" || typeof opened.groupId !== "string" || !opened.groupId) {
-      throw new Error("无法读取 OwOBot 项目会话。");
+      throw new Error("无法打开 OwOBot 会话。");
     }
-    return opened;
+    const available = new Set(opened.models || []);
+    const models = entries.filter(item => available.has(item.id))
+      .map(({ id, label }) => ({ id, label }));
+    return { ...opened, selection: entry.id, models };
   }
 
   async function postToProject(group, path, body) {
@@ -89,7 +76,8 @@
   }
 
   async function createTask(helpers, workspace, objective, requestId) {
-    const opened = await openProject(helpers, workspace);
+    if (!workspace?.trim()) throw new Error("请指定协作任务的目标目录。");
+    const opened = await openOwobot(helpers, workspace);
     const group = opened.groupId;
     const path = "/groups/" + encodeURIComponent(group);
     const { task } = await postToProject(group, path + "/tasks", { title: objective, requestId });
@@ -98,30 +86,124 @@
     return { thread: requestId, workspace };
   }
 
-  // 回退提示：只说明"这次用的是核心默认模型、怎么恢复"，不遮挡工作台内容。
-  function fallbackNote() {
-    const note = document.createElement("div");
-    note.className = "owobot-panel-note";
-    note.setAttribute("role", "status");
-    const text = document.createElement("span");
-    text.textContent = "当前自定义模型的凭据在本地核心里不可用，已改用核心默认模型。要恢复原模型，请在「设置 → 额外模型连接」重新保存该模型的密钥，再点重试。";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "owobot-panel-note-close";
-    close.setAttribute("aria-label", "关闭提示");
-    close.textContent = "×";
-    close.addEventListener("click", () => note.remove(), { once: true });
-    note.append(text, close);
-    return note;
+  function showModelPicker(host, helpers, task, error, failedModel) {
+    const { home, entries } = helpers.owobotModels();
+    const pane = document.createElement("div");
+    pane.className = "owobot-panel-state";
+    const form = document.createElement("form");
+    form.className = "owobot-launch";
+    const title = document.createElement("h1");
+    title.textContent = "配置 OwOBot";
+    const icon = document.createElement("div");
+    icon.className = "owobot-launch-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="4"/><path d="M12 8V4m-2 9v2m4-2v2M2 12v3m20-3v3"/><circle cx="12" cy="3.5" r=".5"/></svg>';
+    const header = document.createElement("header");
+    header.className = "owobot-launch-heading";
+    header.append(icon, title);
+    form.append(header);
+    const description = document.createElement("p");
+    description.textContent = entries.length ? "选择 OwOBot 和新会话使用的默认模型。" : "先在设置里添加一个模型连接。";
+    form.append(description);
+    if (error) {
+      const message = document.createElement("p");
+      message.className = "owobot-launch-error";
+      message.setAttribute("role", "alert");
+      message.textContent = error.message;
+      form.append(message);
+    }
+    const actions = document.createElement("div");
+    actions.className = "owobot-launch-actions";
+    const settings = document.createElement("button");
+    settings.type = "button";
+    settings.className = entries.length ? "secondary" : "primary";
+    settings.textContent = entries.length ? "管理模型" : "配置模型";
+    settings.addEventListener("click", helpers.openModelSettings);
+    actions.append(settings);
+    if (entries.length) {
+      const choices = document.createElement("fieldset");
+      choices.className = "owobot-launch-models";
+      const legend = document.createElement("legend");
+      legend.textContent = "默认模型";
+      choices.append(legend);
+      const initial = [home !== failedModel ? home : "", ...entries.filter(item => item.id !== failedModel).map(item => item.id), home]
+        .find(id => entries.some(item => item.id === id));
+      let selectedModel = initial;
+      for (const { id, label: name } of entries) {
+        const label = document.createElement("label");
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = "owobot-model";
+        radio.value = id;
+        radio.checked = id === initial;
+        radio.addEventListener("change", () => { if (radio.checked) selectedModel = id; });
+        const row = document.createElement("span");
+        row.className = "owobot-launch-model";
+        const mark = document.createElement("span");
+        mark.className = "owobot-launch-model-glyph";
+        mark.setAttribute("aria-hidden", "true");
+        mark.textContent = Array.from(name)[0] || "·";
+        const model = document.createElement("span");
+        model.className = "owobot-launch-model-name";
+        model.textContent = name;
+        const indicator = document.createElement("span");
+        indicator.className = "owobot-launch-model-indicator";
+        indicator.setAttribute("aria-hidden", "true");
+        row.append(mark, model, indicator);
+        label.append(radio, row);
+        choices.append(label);
+      }
+      form.append(choices);
+      const enter = document.createElement("button");
+      enter.type = "submit";
+      enter.className = "primary";
+      enter.textContent = "进入 OwOBot";
+      actions.append(enter);
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (form.isConnected) void showWorkbench(host, helpers, task, selectedModel, selectedModel !== home);
+      });
+    }
+    form.append(actions);
+    pane.append(form);
+    host.replaceChildren(pane);
   }
 
   async function mount(host, helpers) {
     const task = requestedTask;
     requestedTask = null;
-    return showProject(host, helpers, task);
+    const workspace = task?.workspace?.trim() || "";
+    const scope = document.createElement("div");
+    scope.className = "owobot-scope";
+    scope.dataset.owobotScope = workspace ? "project" : "chat";
+    const context = document.createElement("div");
+    context.className = "owobot-scope-context";
+    const mode = document.createElement("strong");
+    mode.textContent = workspace ? "项目协作" : "普通聊天";
+    const directory = document.createElement("span");
+    directory.className = "owobot-scope-path";
+    directory.textContent = workspace ? (helpers.workspaceName?.(workspace) || workspace) : "无工作区";
+    if (workspace) directory.title = helpers.workspacePathLabel?.(workspace) || workspace;
+    context.append(mode, directory);
+
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "owobot-scope-action";
+    action.textContent = workspace ? "返回普通聊天" : "新建协作任务";
+    action.addEventListener("click", () => {
+      if (workspace) helpers.openOwobot();
+      else helpers.openCollabTask({ back: "owobot" });
+    });
+    scope.append(context, action);
+    const content = document.createElement("div");
+    content.className = "owobot-panel-content";
+    host.replaceChildren(scope, content);
+    const { home } = helpers.owobotModels();
+    if (home && (workspace || configured)) return showWorkbench(content, helpers, task, home);
+    showModelPicker(content, helpers, task);
   }
 
-  async function showProject(host, helpers, task) {
+  async function showWorkbench(host, helpers, task, model, updateHome = false) {
     const state = document.createElement("div");
     state.className = "owobot-panel-state";
     state.innerHTML =
@@ -135,50 +217,61 @@
     host.replaceChildren(state);
 
     try {
-      const workspace = task?.workspace || helpers.snapshot?.().workspace;
-      const opened = await openProject(helpers, workspace);
-      if (!host.isConnected) return;
+      const workspace = task?.workspace?.trim();
+      const opened = await openOwobot(helpers, workspace, model);
+      if (!host.isConnected || host.firstElementChild !== state) return;
+      if (updateHome) helpers.setHomeModel(opened.selection);
+      if (!workspace) {
+        configured = true;
+        try { root.sessionStorage?.setItem(setupKey, "1"); } catch (_) {}
+      }
       const url = new URL(opened.url, location.origin);
       url.searchParams.set("group", opened.groupId);
+      if (!workspace) url.searchParams.set("mode", "chat");
       if (task?.thread) url.searchParams.set("thread", task.thread);
       const frame = document.createElement("iframe");
       frame.className = "owobot-panel-frame";
-      frame.title = "OwOBot 协作工作台";
+      frame.title = workspace ? "OwOBot 协作工作台" : "OwOBot 聊天";
       frame.allow = "camera 'none'; microphone 'none'; display-capture 'none'; geolocation 'none'";
+      frame.dataset.owoModels = JSON.stringify({ home: opened.selection, entries: opened.models });
       frame.addEventListener("load", () => paintSkin(frame));
-      paintSkin(frame);            // 首次加载前先写入皮肤，避免闪一下深色
+      paintSkin(frame);
       frame.src = url.href;
       activeFrame = frame;
-      const note = opened.modelFallback ? fallbackNote() : null;
-      host.replaceChildren(...(note ? [note, frame] : [frame]));
+      host.replaceChildren(frame);
     } catch (error) {
-      if (!host.isConnected) return;
-      const message = error?.message || "无法启动 OwOBot";
+      if (!host.isConnected || host.firstElementChild !== state) return;
+      if (modelConnectionRefused(error)) {
+        showModelPicker(host, helpers, task, error, model);
+        return;
+      }
       const box = document.createElement("div");
-      box.className = "owobot-panel-error";
-      box.setAttribute("role", "alert");
-      const icon = document.createElement("span");
-      icon.className = "owobot-panel-error-icon";
-      icon.setAttribute("aria-hidden", "true");
-      icon.innerHTML = '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4.5M10 13.5v.01"/></svg>';
-      const text = document.createElement("div");
-      text.className = "owobot-panel-error-text";
-      const title = document.createElement("strong");
+      box.className = "owobot-panel-state";
+      const card = document.createElement("section");
+      card.className = "owobot-launch";
+      card.setAttribute("role", "alert");
+      const title = document.createElement("h1");
       title.textContent = "OwOBot 启动失败";
       const detail = document.createElement("p");
-      detail.textContent = message;
-      const hint = document.createElement("p");
-      hint.className = "owobot-panel-error-hint";
-      hint.textContent = modelConnectionRefused(error)
-        ? "通常是自定义模型的凭据已失效：请在「设置 → 额外模型连接」重新保存该模型的密钥，或在模型选择里换一个核心默认模型。"
-        : "请确认本地核心已连接并完成模型授权，然后重试。";
-      text.append(title, detail, hint);
+      const message = error?.message || "无法启动 OwOBot";
+      detail.textContent = message.includes("缺少 OwOBot 运行组件")
+        ? "请使用带有 OwOBot 运行组件的版本。"
+        : message;
+      const actions = document.createElement("div");
+      actions.className = "owobot-launch-actions";
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "secondary";
+      back.textContent = "选择模型";
+      back.addEventListener("click", () => showModelPicker(host, helpers, task));
       const retry = document.createElement("button");
       retry.type = "button";
+      retry.className = "primary";
       retry.textContent = "重试";
-      retry.className = "secondary";
-      retry.addEventListener("click", () => showProject(host, helpers, task), { once: true });
-      box.append(icon, text, retry);
+      retry.addEventListener("click", () => showWorkbench(host, helpers, task, model, updateHome), { once: true });
+      actions.append(back, retry);
+      card.append(title, detail, actions);
+      box.append(card);
       host.replaceChildren(box);
     }
   }

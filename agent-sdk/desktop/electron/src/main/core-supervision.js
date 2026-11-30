@@ -76,8 +76,16 @@ function evaluateHealth(health, expected) {
   return { ok: true };
 }
 
+function healthTransportReason(error) {
+  const code = error?.code;
+  if (code === "EACCES" || code === "EPERM") return "loopback_denied";
+  return "no_response";
+}
+
 function healthReasonText(reason, expected) {
   switch (reason) {
+    case "loopback_denied":
+      return "当前启动环境限制了本机连接。请从 Windows 桌面或资源管理器直接打开 OwO。";
     case "no_response":
       return "核心服务未响应健康检查";
     case "unhealthy":
@@ -308,6 +316,7 @@ module.exports = {
   evaluateHealth,
   authenticationState,
   healthReasonText,
+  healthTransportReason,
   pollDelayMs,
   nextBackoffMs,
   shouldAutoRestart,

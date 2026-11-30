@@ -29,8 +29,16 @@ pub(crate) fn capture_for_tool(
     arguments: &serde_json::Value,
 ) -> Option<CommandSnapshot> {
     let command = arguments.get("command")?.as_str()?;
-    (tool == "run_command" && crate::verification::is_registered_behavior_command(command))
-        .then(|| capture_command_snapshot(session))
+    let matched = if crate::verification::verification_relaxed_enabled() {
+        let normalized = crate::verification::normalize_verification_command_for_workspace(
+            command,
+            Some(&session.workspace),
+        );
+        crate::verification::is_registered_behavior_command(&normalized)
+    } else {
+        crate::verification::is_registered_behavior_command(command)
+    };
+    (tool == "run_command" && matched).then(|| capture_command_snapshot(session))
 }
 
 /// Snapshot unaccepted writes plus the active request's exact verification paths.
@@ -101,9 +109,14 @@ pub(crate) fn validate_command_receipt(
             "行为验证器或命令未被宿主注册",
         );
     }
+    let expected_command = if crate::verification::verification_relaxed_enabled() {
+        crate::verification::normalize_verification_command_for_workspace(command, None)
+    } else {
+        command.trim().to_string()
+    };
     if receipt.validator_id.as_deref() != Some("workspace-command-success-v1")
         || receipt.validator_version.as_deref() != Some("1")
-        || receipt.command_sha256 != crate::CasStore::hash_of(command.trim().as_bytes())
+        || receipt.command_sha256 != crate::CasStore::hash_of(expected_command.as_bytes())
     {
         return refuse(
             ValidationVerdictV1::Unverified,
@@ -398,5 +411,59 @@ mod tests {
             .unwrap()
             .complete
         );
+    }
+
+    #[test]
+    fn relaxed_verification_captures_and_matches_normalized_command_receipts() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws_str = workspace.path().to_string_lossy().replace('\\', "/");
+        let wrapped_cmd =
+            format!("cd {ws_str} && python3 -m pytest tests/test_api.py -q 2>&1 | tail -4");
+        let mut session = Session::new(workspace.path(), "test".to_string(), None);
+        session
+            .execution_receipts
+            .push(write_receipt("app.py", "executed"));
+
+        let prev = std::env::var("OWO_AGENT_VERIFICATION_RELAXED").ok();
+
+        // Default: wrapped cd + python3 + -q does not capture snapshot.
+        std::env::remove_var("OWO_AGENT_VERIFICATION_RELAXED");
+        assert!(capture_for_tool(
+            &session,
+            "run_command",
+            &serde_json::json!({"command": wrapped_cmd})
+        )
+        .is_none());
+
+        // Relaxed: captures snapshot and validates receipt against registered command.
+        std::env::set_var("OWO_AGENT_VERIFICATION_RELAXED", "1");
+        assert!(
+            capture_for_tool(
+                &session,
+                "run_command",
+                &serde_json::json!({"command": wrapped_cmd})
+            )
+            .is_some(),
+            "relaxed mode should capture snapshot for normalized wrapped behavior command"
+        );
+        let normalized = crate::verification::normalize_verification_command_for_workspace(
+            &wrapped_cmd,
+            Some(workspace.path()),
+        );
+        assert_eq!(normalized, "python -m pytest tests/test_api.py");
+
+        let mut req = requirement();
+        req.arguments = serde_json::json!({"command": "python -m pytest tests/test_api.py -v"});
+        let mut rec = receipt();
+        rec.command_sha256 = crate::CasStore::hash_of(normalized.as_bytes());
+        assert!(
+            validate_command_receipt(&req, &rec).is_ok(),
+            "relaxed mode should match normalized receipt hash against registered command"
+        );
+
+        match prev {
+            Some(val) => std::env::set_var("OWO_AGENT_VERIFICATION_RELAXED", val),
+            None => std::env::remove_var("OWO_AGENT_VERIFICATION_RELAXED"),
+        }
     }
 }

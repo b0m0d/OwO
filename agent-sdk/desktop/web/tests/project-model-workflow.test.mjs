@@ -11,13 +11,16 @@ const index = readFileSync(join(here, "..", "index.html"), "utf8");
 const style = readFileSync(join(here, "..", "style.css"), "utf8");
 const modelRouting = readFileSync(join(here, "..", "core", "model-routing.js"), "utf8");
 const sessionStartSource = readFileSync(join(here, "..", "core", "session-start.js"), "utf8");
-test("new sessions do not inherit previous model overrides and can restore default", () => {
-  // 建会话请求现在同时带上工作模式与自定义提示词，原意仍是「模型覆盖参与构建」。
-  // 参数已跨行，故只断言调用存在且包含 pendingModelOverride。
-  assert.match(domain, /buildCreateSessionRequest\(/);
-  assert.match(domain, /state\.pendingModelOverride/);
+const pickerContext = { window: {} };
+for (const file of ["core/markdown.js", "views/model-picker.view.js"]) {
+  runInNewContext(readFileSync(join(here, "..", file), "utf8"), pickerContext);
+}
+const { render, filterChoices, nextChoice } = pickerContext.window.OwoModelPickerView;
+test("new sessions use the selected home model instead of previous session overrides", () => {
+  assert.match(domain, /const model = getHomeModel\(\)/);
+  assert.match(domain, /buildCreateSessionRequest\(\s*workspace,\s*modelOverride,/);
   assert.match(domain, /state\.sessionMode/);
-  assert.match(app, /data-model-default/);
+  assert.doesNotMatch(app, /data-model-default/);
   assert.match(app, /sessionModelUpdateQueue\.enqueue\(sessionId, model\)/);
   assert.match(modelRouting, /createSessionModelUpdateQueue/);
   assert.match(modelRouting, /buildSessionModelRequest\(model\)/);
@@ -42,54 +45,38 @@ test("empty workspace is shown consistently instead of a fake local project", ()
 
 
 test("model picker states the change scope and provides a searchable model list", () => {
-  const helper = /function filterComposerModelMenu\(menu, query\) \{[\s\S]*?\n\}/.exec(app);
-  const picker = /function openModelMenu\(\) \{[\s\S]*?\n\}/.exec(app);
-  assert.ok(helper);
-  assert.ok(picker);
-  assert.match(picker[0], /只影响当前会话/);
-  assert.match(picker[0], /用于下一条新会话/);
-  assert.match(picker[0], /data-model-search/);
-  assert.match(picker[0], /filterComposerModelMenu\(menu, filter.value\)/);
+  assert.match(app, /state\.sessionId \? "只影响当前会话" : "新会话默认"/);
+  const options = {
+    models: Array.from({ length: 6 }, (_, index) => ({ id: "model-" + index, name: "模型 " + index, tags: [] })),
+    appliedId: "model-0", scope: "只影响当前会话", effortModes: [],
+  };
+  assert.match(render(options), /只影响当前会话/);
+  assert.match(render(options), /data-model-search-input/);
+  assert.doesNotMatch(render({ ...options, models: options.models.slice(0, 5) }), /data-model-search-input/);
 
   const choices = [
-    { dataset: { modelSearch: "glm-5.3-flash BigModel" }, textContent: "", hidden: false },
-    { dataset: { modelSearch: "qwen3.8-max Qwen" }, textContent: "", hidden: false },
+    { dataset: { modelSearch: "glm-5.3-flash BigModel" }, parentElement: { hidden: false } },
+    { dataset: { modelSearch: "qwen3.8-max Qwen" }, parentElement: { hidden: false } },
   ];
-  const group = { hidden: false, querySelectorAll: () => choices };
-  const empty = { hidden: true };
-  const filter = runInNewContext(helper[0] + "\nfilterComposerModelMenu;", {});
-  const menu = { querySelectorAll: () => [group], querySelector: () => empty };
-  assert.equal(filter(menu, "QWEN"), 1);
-  assert.deepEqual(choices.map(choice => choice.hidden), [true, false]);
-  assert.equal(group.hidden, false);
-  assert.equal(empty.hidden, true);
-  assert.equal(filter(menu, "missing"), 0);
-  assert.deepEqual(choices.map(choice => choice.hidden), [true, true]);
-  assert.equal(group.hidden, true);
-  assert.equal(empty.hidden, false);
+  assert.equal(filterChoices(choices, " QWEN ")[0], choices[1]);
+  assert.deepEqual(choices.map(choice => choice.parentElement.hidden), [true, false]);
+  assert.equal(filterChoices(choices, "missing").length, 0);
+  assert.deepEqual(choices.map(choice => choice.parentElement.hidden), [true, true]);
+  assert.equal(filterChoices(choices, "").length, 2);
 });
 
 test("model picker supports keyboard traversal across filtered choices", () => {
-  const helper = /function focusComposerModelChoice\(menu, key, currentTarget\) \{[\s\S]*?\n\}/.exec(app);
-  const picker = /function openModelMenu\(\) \{[\s\S]*?\n\}/.exec(app);
-  assert.ok(helper);
-  assert.ok(picker);
-  assert.match(picker[0], /menu\.addEventListener\("keydown"/);
-  assert.match(picker[0], /focusComposerModelChoice\(menu, event\.key, event\.target\)/);
-  const choices = [
-    { hidden: false, disabled: false },
-    { hidden: true, disabled: false },
-    { hidden: false, disabled: false },
-  ];
-  const menu = { querySelectorAll: () => choices };
-  const focus = runInNewContext(helper[0] + "\nfocusComposerModelChoice;", {});
-  assert.equal(focus(menu, "ArrowDown", null), choices[0]);
-  assert.equal(focus(menu, "ArrowUp", null), choices[2]);
-  assert.equal(focus(menu, "ArrowDown", choices[0]), choices[2]);
-  assert.equal(focus(menu, "ArrowUp", choices[2]), choices[0]);
-  assert.equal(focus(menu, "Home", choices[2]), choices[0]);
-  assert.equal(focus(menu, "End", choices[0]), choices[2]);
-  assert.equal(focus({ querySelectorAll: () => [] }, "ArrowDown", null), null);
+  const choices = ["DeepSeek", "Kimi", "DeepSeek Economy"].map(modelSearch => ({
+    dataset: { modelSearch }, parentElement: { hidden: false },
+  }));
+  const visible = filterChoices(choices, "deepseek");
+  assert.equal(nextChoice(visible, "ArrowDown", null), choices[0]);
+  assert.equal(nextChoice(visible, "ArrowUp", null), choices[2]);
+  assert.equal(nextChoice(visible, "ArrowDown", choices[0]), choices[2]);
+  assert.equal(nextChoice(visible, "ArrowUp", choices[2]), choices[0]);
+  assert.equal(nextChoice(visible, "Home", choices[2]), choices[0]);
+  assert.equal(nextChoice(visible, "End", choices[0]), choices[2]);
+  assert.equal(nextChoice([], "ArrowDown", null), null);
 });
 
 test("composer menu placement uses the final width and keeps a viewport gutter", () => {
@@ -119,11 +106,11 @@ test("model settings warn on mismatched current models and expose provider-compa
 });
 
 test("blank prompt and model setup gates run before automatic session creation", () => {
-  const body = /async function sendPrompt\(\) \{([\s\S]*?)\n\}/.exec(domain)?.[1];
+  const body = /async function sendPrompt\([^)]*\) \{([\s\S]*?)\n\}/.exec(domain)?.[1];
   assert.ok(body);
-  assert.ok(body.indexOf('const prompt = $("prompt").value.trim()') < body.indexOf("promptSessionStart.run(() => newSession())"));
-  assert.ok(body.indexOf("if (!prompt && !state.attachments.length) return;") < body.indexOf("promptSessionStart.run(() => newSession())"));
-  assert.ok(body.indexOf("if (modelGateMissing())") < body.indexOf("promptSessionStart.run(() => newSession())"));
+  const blankInputGate = body.indexOf("if (!prompt && !submittedAttachments.length) return;");
+  assert.ok(blankInputGate >= 0 && blankInputGate < body.indexOf("promptSessionStart.run(() => newSession(), sourceSelection)"));
+  assert.ok(body.indexOf("if (modelGateMissing())") < body.indexOf("promptSessionStart.run(() => newSession(), sourceSelection)"));
   assert.match(body, /if \(promptInput\.value === promptValue\) promptInput\.value = ""/);
 });
 
@@ -152,12 +139,26 @@ test("automatic first-send session creation is single-flight and can retry after
   assert.equal(await gate.run(() => "recovered"), "recovered");
 });
 
+test("different entry selections can create independently while a duplicate send shares its request", async () => {
+  const context = {};
+  runInNewContext(sessionStartSource, context);
+  const gate = context.OwoSessionStart.createSessionStartGate();
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const chat = gate.run(() => pending, 1);
+  const work = gate.run(() => "work-session", 2);
+  assert.equal(gate.run(() => "duplicate", 1), chat);
+  assert.equal(await work, "work-session");
+  release("chat-session");
+  assert.equal(await chat, "chat-session");
+});
+
 test("first send uses the single-flight automatic session gate", () => {
   assert.match(index, /core\/session-start\.js/);
   assert.match(domain, /const promptSessionStart = OwoSessionStart\.createSessionStartGate\(\)/);
-  const body = /async function sendPrompt\(\) \{([\s\S]*?)\n\}/.exec(domain)?.[1];
+  const body = /async function sendPrompt\([^)]*\) \{([\s\S]*?)\n\}/.exec(domain)?.[1];
   assert.ok(body);
-  assert.match(body, /await promptSessionStart\.run\(\(\) => newSession\(\)\)/);
+  assert.match(body, /await promptSessionStart\.run\(\(\) => newSession\(\), sourceSelection\)/);
 });
 
 test("model changes serialize by session and stale session responses cannot update the current chip", () => {
@@ -186,8 +187,8 @@ test("stale session refreshes cannot overwrite current selection or panels", () 
 test("creating a project keeps the model explicitly selected for the next session", () => {
   const projectFlow = /async function createProjectWorkspace\(\) \{([\s\S]*?)\n\}/.exec(app)?.[1];
   assert.ok(projectFlow);
-  assert.match(projectFlow, /await newSession\(\)/);
-  assert.doesNotMatch(projectFlow, /state\.pendingModelOverride\s*=\s*null/);
+  assert.match(projectFlow, /await newSession\(undefined, \{ mode: "agent" \}\)/);
+  assert.doesNotMatch(projectFlow, /state\.homeModelPreference\s*=/);
 });
 
 test("workspace selection requires a desktop persistence result before updating the active workspace", () => {
@@ -234,8 +235,9 @@ test("first-run empty state makes workspace selection explicit and restores the 
   const context = {
     state: { sessionId: null },
     $: (id) => elements[id] || null,
-    document: { querySelector: () => null },
+    document: { querySelector: () => null, createElement: () => ({ setAttribute() {}, addEventListener() {} }) },
     currentSessionMode: () => "agent",
+    workspaceLabel: path => path.split(/[\\/]/).at(-1),
     EMPTY_STATE_COPY: {
       agent: {
         title: "今天要一起完成什么？",
@@ -247,12 +249,13 @@ test("first-run empty state makes workspace selection explicit and restores the 
       },
     },
   };
+  elements.emptyStateTitle.replaceChildren = function (...parts) { this.textContent = parts.map(part => part.textContent || part).join(""); };
   const sync = runInNewContext(match[0] + "\nsyncProjectChip;", context);
   sync();
   assert.equal(elements.emptyStateTitle.textContent, "先选择一个项目工作区");
-  assert.match(elements.emptyStateDescription.textContent, /顶部文件夹入口还没有选择工作区/);
+  assert.match(elements.emptyStateDescription.textContent, /选择一个项目文件夹/);
   assert.equal(elements.emptyStateWorkspaceBtn.hidden, false);
-  assert.equal(elements.emptyStateWorkspaceBtn.textContent, "在顶部选择工作区");
+  assert.equal(elements.emptyStateWorkspaceBtn.textContent, "选择项目文件夹");
   assert.equal(classes.has("needs-workspace"), true);
   elements.workspace.value = "D:\\work\\project";
   sync();
@@ -268,14 +271,14 @@ test("first-run empty state makes workspace selection explicit and restores the 
 
 
 test("first send without a workspace opens the project picker before the model gate", () => {
-  const body = /async function sendPrompt\(\) \{([\s\S]*?)\n\}/.exec(domain)?.[1];
+  const body = /async function sendPrompt\([^)]*\) \{([\s\S]*?)\n\}/.exec(domain)?.[1];
   assert.ok(body);
   const workspaceGate = body.indexOf('if (!state.sessionId && !$("workspace").value.trim() && !chatMode)');
   const modelGate = body.indexOf("if (modelGateMissing())");
   assert.ok(workspaceGate >= 0);
   assert.ok(modelGate > workspaceGate);
-  assert.match(body, /openWorkspaceMenu\(\$\("trayProjectBtn"\)\)/);
-  assert.match(body, /if \(!prompt && !state\.attachments\.length\) return;/);
+  assert.match(body, /openWorkspaceMenu\(\$\("composerProjectBtn"\)\)/);
+  assert.match(body, /if \(!prompt && !submittedAttachments\.length\) return;/);
   // 纯对话不需要工作区：同一道门在 chat 下直接放行。
   assert.match(body, /const chatMode = typeof currentSessionMode === "function" && currentSessionMode\(\) === "chat"/);
 });

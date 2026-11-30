@@ -208,7 +208,11 @@ async fn run_single_agent(
     let turn = {
         let abort_for_events = Arc::clone(&abort);
         let mut on_event = |event: &TurnEvent| match event {
-            TurnEvent::ToolStart { tool, .. } => {
+            TurnEvent::ToolStart {
+                id,
+                tool,
+                args_preview,
+            } => {
                 tool_calls = tool_calls.saturating_add(1);
                 if tool_calls > max_tool_calls {
                     // 预算只做硬熔断，不假装成功：回合停止后由运行时记为失败。
@@ -228,17 +232,32 @@ async fn run_single_agent(
                         &task_id,
                         owo_agent_core::task_runtime::event_type::TASK_TOOL_STARTED,
                         context.attempt,
-                        serde_json::json!({"tool": tool}),
+                        serde_json::json!({"tool": tool, "call_id": id, "args_preview": args_preview}),
                         Some(&backend_run_id),
                     );
                 }
             }
-            TurnEvent::ToolResult { tool, ok, .. } if tool_calls <= MAX_LOGGED_TOOL_EVENTS => {
+            TurnEvent::ToolResult {
+                id,
+                tool,
+                ok,
+                command_receipt,
+                ..
+            } if tool_calls <= MAX_LOGGED_TOOL_EVENTS => {
                 let _ = task_store.append_event(
                     &task_id,
                     owo_agent_core::task_runtime::event_type::TASK_TOOL_COMPLETED,
                     context.attempt,
-                    serde_json::json!({"tool": tool, "ok": ok}),
+                    serde_json::json!({"tool": tool, "call_id": id, "ok": ok, "exit_code": command_receipt.as_ref().map(|r| r.exit_code), "duration_ms": command_receipt.as_ref().and_then(|r| r.duration_ms)}),
+                    Some(&backend_run_id),
+                );
+            }
+            TurnEvent::PlanUpdate { steps } => {
+                let _ = task_store.append_event(
+                    &task_id,
+                    owo_agent_core::task_runtime::event_type::TASK_PLAN_UPDATED,
+                    context.attempt,
+                    serde_json::json!({"steps": steps}),
                     Some(&backend_run_id),
                 );
             }
@@ -290,6 +309,13 @@ async fn run_single_agent(
     match result {
         Ok(outcome) => {
             record_artifacts(&runtime, &task_id, &session, &backend_run_id);
+            crate::task_binary::register(
+                &runtime,
+                &task_id,
+                &session,
+                &backend_run_id,
+                &outcome.events,
+            );
             let completion_status = serde_json::to_value(outcome.completion_status)
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_string));
@@ -376,9 +402,46 @@ fn record_artifacts(runtime: &TaskRuntime, task_id: &str, session: &Session, tur
                 .get(file)
                 .and_then(|absolute| std::fs::metadata(absolute).ok())
                 .map(|meta| meta.len());
+            if let (Some(hash), Some(key), Some(0..=262144)) = (
+                sha256.as_deref(),
+                receipt.snapshot_keys.get(file),
+                size_bytes,
+            ) {
+                if let Some(content) = receipt_text(&session.workspace, Path::new(key), hash) {
+                    if runtime
+                        .record_file_write(task_id, file, &content, Some(&receipt.receipt_id))
+                        .is_ok()
+                    {
+                        continue;
+                    }
+                }
+            }
             let _ = runtime.record_artifact(task_id, "file", file, sha256, size_bytes);
         }
     }
+}
+
+/// The receipt identifies one version. A changed, removed or binary file keeps metadata only.
+fn receipt_text(root: &Path, key: &Path, expected: &str) -> Option<String> {
+    use std::io::Read;
+    let path = key.canonicalize().ok()?;
+    if !path.starts_with(root.canonicalize().ok()?) || !path.is_file() {
+        return None;
+    }
+    let handle = std::fs::File::open(path).ok()?;
+    let meta = handle.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 262144 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    handle.take(262145).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 262144
+        || bytes.contains(&0)
+        || owo_agent_core::CasStore::hash_of(&bytes) != expected
+    {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// 任务工作区：显式指定且存在的目录优先，否则用服务启动时的工作区根。

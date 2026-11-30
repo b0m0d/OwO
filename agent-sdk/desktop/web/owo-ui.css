@@ -149,107 +149,6 @@ body.empty-conversation main > .empty-examples > button { cursor: pointer; }
 body.empty-conversation main > .empty-examples > button:focus-visible { outline-offset: -2px; }
 
 /* --------------------------------------------------------------------------
-   3. 模型选择弹层
-   -------------------------------------------------------------------------- */
-.composer-menu.composer-menu-model {
-  width: min(440px, calc(100vw - 32px)) !important;
-  max-width: min(440px, calc(100vw - 32px)) !important;
-  max-height: min(560px, calc(100vh - 24px)) !important;
-  padding: 10px 10px 0 !important;
-  border-radius: var(--ui-r-pop) !important;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  display: flex;
-  flex-direction: column;
-}
-.composer-menu-model .composer-menu-title {
-  padding: 4px 8px 2px !important;
-  color: var(--text) !important;
-  font-size: 14.5px !important;
-  font-weight: 600 !important;
-  letter-spacing: -.01em !important;
-  text-transform: none !important;
-}
-.composer-menu-model .composer-model-scope { margin: 0 8px 10px !important; color: var(--text-3); font-size: 11.5px; }
-.composer-menu-model .composer-model-search-wrap { margin: 0 0 6px !important; padding: 6px 2px 8px !important; background: var(--surface); }
-.composer-menu-model .composer-model-search {
-  height: 36px !important;
-  padding: 0 12px 0 34px !important;
-  border-radius: var(--ui-r-control) !important;
-  background-color: var(--surface-2);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='14' height='14' fill='none' stroke='%237c8d95' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.2'/%3E%3Cpath d='M10.2 10.2 13.5 13.5'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: 12px center;
-  border-color: transparent !important;
-  box-shadow: none !important;
-  font-size: 12.5px;
-}
-.composer-menu-model .composer-model-search:focus { background-color: var(--surface); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)) !important; box-shadow: 0 0 0 3px var(--accent-soft) !important; }
-.composer-menu-model .composer-model-choice-group { flex: none; max-height: none; overflow: visible; padding-right: 2px; }
-.composer-menu-model .composer-menu-group {
-  padding: 10px 9px 4px !important;
-  color: var(--text-3) !important;
-  font-size: 11px !important;
-  font-weight: 600 !important;
-  letter-spacing: .02em !important;
-}
-.composer-menu-model .composer-menu-item {
-  position: relative;
-  min-height: 38px !important;
-  padding: 0 34px 0 10px !important;
-  border-radius: var(--ui-r-control) !important;
-  color: var(--text) !important;
-  font-size: 13px !important;
-}
-.composer-menu-model .composer-menu-item:hover { background: var(--surface-2) !important; }
-.composer-menu-model .composer-menu-item.active {
-  color: var(--accent-text) !important;
-  background: var(--accent-soft) !important;
-  font-weight: 600 !important;
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-.composer-menu-model .composer-menu-item.active:hover { background: color-mix(in srgb, var(--accent) 14%, transparent) !important; }
-.composer-menu-model .composer-menu-item.has-desc {
-  display: grid !important;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
-  column-gap: 10px;
-  row-gap: 2px;
-  min-height: 52px !important;
-  padding: 8px 34px 8px 10px !important;
-  align-items: center;
-}
-.composer-menu-model .composer-menu-item.has-desc .composer-menu-label { grid-column: 1; grid-row: 1; color: inherit; font-size: 13px; font-weight: 600; }
-.composer-menu-model .composer-menu-item.has-desc .composer-menu-desc { grid-column: 1; grid-row: 2; color: var(--text-3) !important; font-size: 11.5px !important; font-weight: 400; }
-.composer-menu-model .composer-menu-check {
-  position: absolute;
-  right: 11px;
-  top: 50%;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  transform: translateY(-50%);
-  color: var(--accent) !important;
-  font-size: 12px;
-  font-weight: 700;
-}
-.composer-menu-model .composer-menu-foot { position: sticky; bottom: 0; z-index: 2; margin-top: 8px; padding: 8px 2px 10px; border-top: 1px solid var(--border-subtle); background: var(--surface); }
-.composer-menu-model .composer-model-incompatible { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 2px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--ui-r-control); background: var(--surface-2); color: var(--text-2); font-size: 12px; }
-.composer-menu-model .composer-menu-link {
-  height: 36px !important;
-  border: 1px solid transparent !important;
-  border-radius: var(--ui-r-control);
-  color: var(--text-2) !important;
-  background: transparent;
-  font-size: 12.5px;
-}
-.composer-menu-model .composer-menu-link:hover { color: var(--text) !important; background: var(--surface-2) !important; }
-.composer-menu-model .composer-model-empty { padding: 18px 10px; color: var(--text-3); font-size: 12.5px; text-align: center; }
-.composer-menu-model .composer-model-warning { margin: 0 2px 8px; border-radius: var(--ui-r-control); }
-
-/* --------------------------------------------------------------------------
    4. 工作台页面骨架（面板标题 / 左侧分组导航）
    -------------------------------------------------------------------------- */
 body.tools-open.panel-open #sidebar .workbench-panel-header {
@@ -859,8 +758,6 @@ body.dark-theme .settings-card-list, body.dark-theme .owo-ac-sec, body.dark-them
 body.dark-theme .evidence-detail, body.dark-theme .evidence-action, body.dark-theme .evidence-artifact-row,
 body.dark-theme #panelRoot :is(.panel-empty-state, .ph-empty, .owo-empty) { background: var(--surface) !important; }
 body.dark-theme .owo-ac-sec > h3 { background: color-mix(in srgb, var(--surface-2) 70%, var(--surface)) !important; }
-body.dark-theme .composer-menu-model .composer-model-search { background-color: var(--surface-2); }
-body.dark-theme .composer-menu-model .composer-model-search:focus { background-color: var(--surface); }
 body.dark-theme .owo-ac-empty::before { background: var(--green-soft); }
 body.dark-theme .owo-ac-empty.owo-ac-empty-global::before { background: var(--owo-empty-art) center / contain no-repeat; filter: brightness(1.4); }
 body.dark-theme #panelRoot :is(.panel-empty-state, .ph-empty, .owo-empty)::before { filter: brightness(1.4); }

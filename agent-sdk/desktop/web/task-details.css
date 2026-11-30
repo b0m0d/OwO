@@ -6,3 +6,58 @@
 #right [role=tabpanel][hidden] { display: none !important; }
 #right .task-change-summary { padding-top: 14px; font-size: 12px; color: var(--text-3); }
 #right .task-context p { overflow-wrap: anywhere; }
+#right .task-result-evidence { margin-top: 10px; font-size: 12px; }
+#right .task-result-evidence summary { cursor: pointer; color: var(--text-2); }
+#right .task-result-evidence dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; }
+#right .task-result-evidence dt { color: var(--text-3); }
+#right .task-result-evidence dd { margin: 0; overflow-wrap: anywhere; }
+
+.artifact-file-preview { max-height: 32rem; overflow: auto; color: var(--text); }
+.artifact-file-preview iframe { border: 1px solid var(--border); width: 100%; min-height: 22rem; background: white; }
+.artifact-file-preview img { display: block; max-width: 100%; max-height: 28rem; object-fit: contain; }
+.artifact-file-preview table { border-collapse: collapse; }
+.artifact-file-preview td { border: 1px solid var(--border); padding: .25rem .5rem; white-space: pre-wrap; }
+.artifact-file-preview pre, .task-event-entry pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.artifact-token { color: var(--accent-text); }
+.task-event-entry { padding: .4rem .25rem; border-bottom: 1px solid var(--border); }
+.task-event-entry summary { cursor: pointer; overflow-wrap: anywhere; }
+.task-event-entry small { color: var(--text-3); margin-right: .4rem; }
+.task-event-entry pre { margin: .4rem 0; }
+.task-live-plan { margin: .5rem 0; }
+
+.task-delivery-item { border-bottom: 1px solid var(--border); padding: .65rem 0; }
+.task-delivery-item:last-child { border: 0; }
+.task-delivery-item header { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.task-delivery-item strong { overflow-wrap: anywhere; }
+.task-delivery-item button:first-of-type { margin-left: auto; }
+.task-delivery-item small { color: var(--text-3); }
+.task-artifact-content:not([hidden]) { margin-top: .55rem; padding: .5rem; background: var(--surface-2); }
+
+.artifact-document-page, .artifact-slide-page { background: #fff; color: #202124; margin: .5rem auto; }
+.artifact-document-page { max-width: 48rem; padding: 1.5rem 2rem; white-space: pre-wrap; }
+.artifact-document-page p { margin: .4rem 0; }
+.artifact-slide-page { position: relative; width: min(100%, 48rem); padding: 5%; box-sizing: border-box; overflow: hidden; }
+.artifact-slide-page > div { white-space: pre-wrap; overflow: hidden; overflow-wrap: anywhere; }
+.artifact-slide-title { font-size: 1.6rem; font-weight: 600; margin-bottom: .5rem; }
+.owo-at-section .owo-at-event-log { max-height: clamp(260px, 52vh, 650px); }
+.owo-at-event-log details.task-event-entry { margin: 0; padding: .35rem .45rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.owo-at-event-log .task-event-entry > summary { padding: .25rem 0; }
+
+.composer-plus-menu .composer-plus-search { width: 100%; margin: 0 0 6px; }
+.composer-plus-menu .composer-menu-label {
+  color: var(--text) !important; font-size: 13px !important; letter-spacing: normal;
+}
+.composer-plus-menu .composer-menu-desc { color: var(--text-2); font-size: 12px; font-weight: 400; }
+.composer-plus-menu .composer-plus-items { max-height: min(48vh, 360px); overflow-y: auto; }
+.composer-plus-menu .composer-menu-item[hidden], .composer-plus-empty[hidden] { display: none !important; }
+.composer-plus-empty { padding: 8px; color: var(--text-2); }
+.input-attachment-card { display: inline-flex; vertical-align: middle; max-width: 100%; gap: 4px; margin: 3px 4px 3px 0; }
+.input-attachment-card .input-attachment-open, .input-attachment-card .input-attachment-remove {
+  border: 0; background: transparent; color: inherit; padding: 2px 4px; min-height: 24px;
+}
+.input-attachment-open { display: inline-flex; align-items: center; gap: 6px; min-width: 0; text-align: start; }
+.input-attachment-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.input-attachment-open:hover, .input-attachment-remove:hover { background: var(--surface-3); }
+.modal-card:has(.input-attachment-preview) { width: min(860px, calc(100vw - 32px)); }
+.modal-card .input-attachment-preview iframe { min-height: 44vh; }
+.turn-model-requests { margin: .45rem 0 0; padding-left: 1rem; }

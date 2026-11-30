@@ -916,7 +916,8 @@ impl CaseExecutor for SingleAgentExecutor {
                 TurnEvent::TokenDelta { .. }
                 | TurnEvent::ReasoningDelta { .. }
                 | TurnEvent::PlanUpdate { .. }
-                | TurnEvent::Compaction { .. } => {}
+                | TurnEvent::Compaction { .. }
+                | TurnEvent::BudgetWrapup { .. } => {}
             }
         };
 

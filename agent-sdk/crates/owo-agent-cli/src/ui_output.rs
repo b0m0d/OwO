@@ -505,6 +505,10 @@ impl StreamPrinter {
                 self.clear_status();
                 println!("  {}（上下文已压缩：{}）", "✦".yellow(), summary);
             }
+            TurnEvent::BudgetWrapup { message, .. } => {
+                self.clear_status();
+                println!("  {}（预算收尾：{}）", "⏳".yellow(), message);
+            }
             TurnEvent::ReasoningDelta { delta } => {
                 // 思考通道（取优合并自远端 engine）：行式 REPL 以暗色实时输出，
                 // 与正文区分；不写入最终回答文本。
@@ -561,6 +565,7 @@ impl StreamPrinter {
                 error,
                 preview: _,
                 outputs: _,
+                ..
             } => {
                 self.clear_status();
                 let suffix = self.elapsed_suffix(id);
@@ -615,6 +620,10 @@ impl StreamPrinter {
             SseEvent::Compaction { summary } => {
                 self.clear_status();
                 println!("  {}（上下文已压缩：{}）", "✦".yellow(), summary);
+            }
+            SseEvent::BudgetWrapup { message, .. } => {
+                self.clear_status();
+                println!("  {}（预算收尾：{}）", "⏳".yellow(), message);
             }
             // 思考通道（取优合并自远端 engine）：暗色流式，不进入最终回答。
             SseEvent::ReasoningDelta { delta } => {

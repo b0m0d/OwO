@@ -31,14 +31,12 @@ const state = {
   // 仍在运行的回合：sessionId → { controller, startedAt }。切走会话不打断任务，
   // 切回时恢复该会话的本地实时视图。
   activeTurns: new Map(),
-  // 当前回合待回答的提问（ask_user：回合挂起等待用户答复）
-  pendingQuestion: null,
-  reading: false,
+  queuedFollowups: new Map(),
+  followupSelectionReady: null,
   attachments: [],
-  abortController: null,
   selectionVersion: 0,
   selectedModel: "",
-  pendingModelOverride: null,
+  homeModelPreference: "",
   // 会话工作模式（"agent" / "chat"）：由 GET /session/{id} 同步，未建会话时用于建会话。
   // 默认对话：新对话不需要先选工作区，符合 ChatGPT 式「打开就能聊」。
   sessionMode: "chat",
@@ -50,41 +48,26 @@ const state = {
   defaultModelOutputTokens: window.OwoModelOutputBudget.DEFAULT,
   // 流式渲染：粘性滚动 + 当前回合的思考块/工具分组句柄
   autoScroll: true,
-  thinking: null,
+  sessionPlans: new Map(),
   toolRun: null,
   // 当前回合统计（工具次数/模型调用轮次/耗时），供回合汇报卡使用
   turn: null,
   // 本回合是否已记录过"该模型会推理"（每回合一次，避免高频读 localStorage）
-  reasoningNoted: false,
   // 运行状态条（转圈 + 阶段文案 + 计时）：让用户明确感知 agent 正在工作
   runStartedAt: 0,
   runTicker: null,
-  lastTurnOutcome: "",
   completedTurnFacts: new Map(),
   lastSessionPrompts: new Map(),
   // 会话级模式/提示词缓存：切换时先回显，再与服务端对账。
   sessionMeta: new Map(),
   // 每会话的阅读位置：切回来不该被甩到底部。
   sessionScroll: new Map(),
+  composerDrafts: new Map(),
+  sidebarScroll: new Map(),
   restoringScroll: false,
 };
 
 const $ = (id) => document.getElementById(id);
-
-let activeSessionMode = "chat";
-function currentSessionMode() {
-  return activeSessionMode;
-}
-// 顶层初始化只负责 body 上的模式类；真正的 setSessionMode 定义在下方
-// （同步服务端、刷新输入区）。这里不能提前调用它：它依赖后面才声明的常量，
-// 提前调用会触发 TDZ，整页初始化中断。
-function applySessionModeClass(mode) {
-  activeSessionMode = mode === "agent" ? "agent" : "chat";
-  document.body.classList.toggle("chat-mode", activeSessionMode === "chat");
-  document.body.classList.toggle("agent-mode", activeSessionMode === "agent");
-  return activeSessionMode;
-}
-applySessionModeClass(state.sessionMode);
 
 // Markdown/LaTeX 渲染器唯一来源：core/markdown.js（须在 app.js 之前加载）。
 const {
@@ -108,34 +91,60 @@ const sessionModelUpdateQueue = ModelRouting.createSessionModelUpdateQueue((sess
     body: JSON.stringify(request),
   })
 );
-function getDefaultModel() {
-  const saved = String((state.settings && state.settings.model) || "").trim();
-  if (loadCustomModels().some((item) => item.id === saved)) return saved;
-  return ModelRouting
-    ? ModelRouting.effectiveDefaultModel(state.settings || {})
-    : String((state.settings && state.settings.model) || "").trim();
+const HOME_MODEL_KEY = "owo.home-model";
+
+function getDefaultModel(catalog = composerModelCatalog()) {
+  const saved = String(state.settings?.model || "").trim();
+  const customDefault = catalog.customModels.some(item => item.id === saved) ? saved : "";
+  return ModelRouting.firstAvailableModel(catalog.entries, customDefault,
+    ModelRouting.effectiveDefaultModel(state.settings || {}));
 }
-function getComposerModel() {
-  return state.sessionId
-    ? String(state.selectedModel || getDefaultModel())
-    : String(state.pendingModelOverride || getDefaultModel());
+
+function getHomeModel(catalog = composerModelCatalog()) {
+  return ModelRouting.firstAvailableModel(catalog.entries, state.homeModelPreference, getDefaultModel(catalog));
 }
+
+function loadHomeModel() {
+  let saved = window.OwoCustomModels.homeModel?.();
+  if (saved === undefined) {
+    try { saved = localStorage.getItem(HOME_MODEL_KEY); } catch (_) {}
+  }
+  state.homeModelPreference = saved || "";
+}
+
+function rememberHomeModel(model) {
+  state.homeModelPreference = model;
+  try { localStorage.setItem(HOME_MODEL_KEY, model); } catch (_) {}
+  window.owo?.customModels?.setHomeModel?.(model).catch(() => {
+    showToast("本次模型已切换，主页偏好暂未保存。", "error");
+  });
+  refreshComposerModelChip();
+}
+
+function getComposerModel(catalog) {
+  return state.sessionId ? state.selectedModel || getDefaultModel(catalog) : getHomeModel(catalog);
+}
+
 function refreshComposerModelChip() {
   const text = $("modelChipText");
-  const ready = !modelGateMissing();
-  const recoverable = composerModelCatalog().entries.length > 0;
+  const catalog = composerModelCatalog();
+  const model = getComposerModel(catalog);
+  const ready = !modelGateMissing(catalog);
+  const recoverable = catalog.entries.length > 0;
   if (text) {
     // 档位改用右侧的信号条表示，按钮上只留模型名，避免「模型 · 中」两段信息互相抢。
     // 当前模型没连接但还有别的可用模型时仍显示它的名字，让用户知道该换掉哪一个。
-    text.textContent = ready || recoverable ? (getComposerModel() || "模型") : "未连接模型";
+    text.textContent = ready || recoverable ? (window.OwoModelDisplay.describe(model).name || "模型") : "未连接模型";
   }
+  const glyph = $("composerModelGlyph");
+  if (glyph && window.OwoModelPickerView?.modelGlyph) glyph.innerHTML = window.OwoModelPickerView.modelGlyph(model, text?.textContent);
   const chip = $("modelChip");
   if (chip) {
     const disabled = !ready && !recoverable;
     chip.disabled = disabled;
     chip.setAttribute("aria-disabled", String(disabled));
   }
-  updateModelChipMeta();
+  updateModelChipMeta(catalog);
   window.OwoStatusBar?.repaint();
 }
 // 由壳注入核心服务地址；经核心服务同源托管时为空字符串。
@@ -694,7 +703,7 @@ function messagesAtBottom() {
 // 一次后所有输出都不再跟随（用户实测：得手动下拉）。另外 `#messages` 有
 // `scroll-behavior: smooth`，跟随滚动必须临时改瞬时，避免高频 delta 相互打断。
 function followScroll(force = false) {
-  if (historyWriteView) return;
+  if (!writingToCurrentView()) return;
   const box = $("messages");
   if (!box) return;
   const metrics = {
@@ -774,6 +783,7 @@ function sessionView(sessionId) {
     view = document.createElement("div");
     view.className = "session-view";
     view.dataset.sid = sid;
+    view.hidden = sid !== state.sessionId;
     $("messages").appendChild(view);
   }
   return view;
@@ -783,9 +793,13 @@ function writeBox() {
   return historyWriteView || sessionView(writeTargetSid || state.sessionId);
 }
 
+function writingToCurrentView() {
+  return !historyWriteView && (!writeTargetSid || writeTargetSid === state.sessionId);
+}
+
 function showSessionView(sessionId) {
   $("messages").querySelectorAll(".session-view").forEach((view) => {
-    view.style.display = view.dataset.sid === sessionId ? "" : "none";
+    view.hidden = view.dataset.sid !== sessionId;
   });
 }
 
@@ -819,6 +833,10 @@ function syncSessionWelcome() {
 function syncSidebarHome() {
   const button = $("sidebarHome");
   if (!button) return;
+  const label = document.body.classList.contains("settings-open") ? "返回会话" : "首页";
+  button.dataset.tip = label;
+  button.title = label;
+  button.setAttribute("aria-label", label);
   const empty = $("emptyState");
   const active = Boolean(empty && !empty.classList.contains("hidden"))
     && !state.sessionId
@@ -832,220 +850,47 @@ function syncSidebarHome() {
 
 // 首页是一个「没有选中会话」的干净对话视图：不预建空会话，
 // 真正发送时 sendPrompt 会按需创建，避免每次点首页都留下一条空记录。
-function showHomeView(options = {}) {
+function showHomeView({ mode = currentSessionMode(), focus = true, preserveSelection = false } = {}) {
   if (document.body.classList.contains("owobot-mode")) exitOwobotMode();
-  // 输入区的弹出菜单（模型/权限/提示词）是绝对定位浮层，换页后不会自己消失，
-  // 会压在新页面上看起来像残留卡片；离开对话视图时先关掉。
-  if (typeof closeComposerMenu === "function") closeComposerMenu();
+  closeComposerMenu();
+  closeSessionTitleMenu();
   if (document.body.classList.contains("settings-open")) setSettingsPageVisible(false);
   else if (document.body.classList.contains("tools-open") || document.body.classList.contains("panel-open")) setToolsVisible(false);
-  // 让仍在进行中的会话加载请求失效，避免它晚到后又把视图切回旧会话。
-  state.selectionVersion = (state.selectionVersion || 0) + 1;
+
+  saveComposerDraft();
+  state.selectionVersion += 1;
   state.sessionId = null;
+  state.sessionMode = mode;
+  state.sessionWorkspace = "";
+  state.selectedModel = "";
   state.restoringScroll = false;
-  releaseAttachmentPreviews(state.attachments);
-  state.attachments = [];
-  renderAttachmentChips();
+  state.autoScroll = true;
+  rememberSessionMode(mode);
+  if (!preserveSelection) rememberModeSession(mode, null);
   showSessionView(null);
-  state.pendingQuestion = null;
-  // 会话列表的选中态不属于首页；不必重新请求列表，直接清掉视觉选中。
-  for (const row of document.querySelectorAll("#sessionList li.active")) row.classList.remove("active");
-  for (const row of document.querySelectorAll("#sessionList [data-session-select]")) row.setAttribute("aria-current", "false");
-  if (!options.keepMode) {
-    const chatTab = document.querySelector('#modeSwitch [data-mode-switch="chat"]');
-    if (chatTab && chatTab.getAttribute("aria-selected") !== "true") chatTab.click();
-  }
+  restoreComposerDraft();
+  refreshComposerModeChip();
+  refreshComposerModelChip();
+  refreshComposerPromptChip();
+  if (state.sessionsKnown) renderSessionList(null);
+
   setTaskDetailsVisible(false);
   syncSessionWelcome();
-  syncTaskDetails();
-  syncSidebarHome();
+  renderApprovals();
   stopRunStatus();
+  updateScrollBottomBtn();
   updateComposerRunning();
+  window.OwoStatusBar?.repaint();
   if (document.body.classList.contains("mobile-sidebar-open")) setMobileSidebarOpen(false);
-  $("prompt")?.focus();
+  if (focus) $("prompt")?.focus();
 }
 
 function newMessageBlock(node) {
   writeBox().appendChild(node);
   followScroll();
   const empty = $("emptyState");
-  if (!historyWriteView && empty) empty.classList.add("hidden");
+  if (writingToCurrentView() && empty) empty.classList.add("hidden");
   return node;
-}
-
-// 思考块渲染约束：增量按 120ms 批量落 DOM，避免每个 delta 一次重排 + 滚动。
-// 这里不再设"只渲染前 N 字"的硬上限：字数一超就丢内容，用户看到的是被截断的
-// 半句思考（线上曾出现只剩开头几个字符）。长内容靠折叠外壳 + 限高滚动区保证
-// 可读性，而不是靠丢弃文本。
-const THINKING_FLUSH_MS = 120;
-
-// 思考过程块：思考期间展开（用户要能看见"正在想什么"），结束后自动收起
-// （它是过程不是结论，收起后回答回到视野中央）。正文限高滚动见 CSS。
-function ensureThinking() {
-  if (state.thinking) return state.thinking;
-  const el = document.createElement("details");
-  el.className = "thinking-block";
-  const summary = document.createElement("summary");
-  summary.innerHTML =
-    '<span class="thinking-label">思考过程</span>' +
-    '<span class="thinking-hint">思考中…</span>' +
-    '<span class="thinking-peek hidden"></span>' +
-    '<span class="thinking-chev" aria-hidden="true">⌄</span>';
-  const body = document.createElement("div");
-  body.className = "thinking-body";
-  el.append(summary, body);
-  el.classList.add("is-live");
-  // 思考进行中默认展开：只折叠的话用户看不到"正在想什么"，深思考的价值就没了。
-  // 正文限高滚动（CSS），所以展开也不会把回答挤走；结束且用户没手动动过时自动收起。
-  const block = {
-    el,
-    summary,
-    body,
-    chars: 0,
-    pending: "",
-    flushTimer: null,
-    autoOpened: true,
-    manual: false,
-  };
-  el.open = true;
-  summary.addEventListener("click", () => {
-    block.manual = true;
-  });
-  newMessageBlock(el);
-  state.thinking = block;
-  return state.thinking;
-}
-
-function flushThinkingPending(block) {
-  if (!block) return;
-  if (block.flushTimer) {
-    clearTimeout(block.flushTimer);
-    block.flushTimer = null;
-  }
-  if (!block.pending) return;
-  block.body.appendChild(document.createTextNode(block.pending));
-  block.pending = "";
-}
-
-function pushReasoning(delta, options) {
-  if (!delta) return;
-  // 运行时学习：这个模型真的会推理事后才知道（deepseek-flash 名字上看不出来）。
-  // 只在每个回合记一次，避免每个增量都读 localStorage。
-  if (!state.reasoningNoted) {
-    state.reasoningNoted = true;
-    rememberReasoningModel(
-      state.selectedModel || getDefaultModel()
-    );
-  }
-  // 推理与工具调用会交替出现（think → act → think → act）。**不**在这里另起一段
-  // 工具时间线：那会让一个几十步的回合变成几十枚一行胶囊。工具步骤持续归入同一段，
-  // 段落位置由 pushToolUse 保持在最末（见那里的说明）。
-  const block = ensureThinking();
-  // 断线重放送来的是这一段思考的完整快照（服务端按 64KiB 分段合并后落库），
-  // 不是增量；直接替换文本，避免把已经显示过的内容再拼一遍。
-  if (options && options.replace) {
-    if (block.flushTimer) {
-      clearTimeout(block.flushTimer);
-      block.flushTimer = null;
-    }
-    block.pending = "";
-    block.chars = delta.length;
-    block.body.textContent = delta;
-    markThinkingLive(block);
-    updateThinkingPeek(block);
-    followScroll();
-    return;
-  }
-  block.chars += delta.length;
-  markThinkingLive(block);
-  block.pending += delta;
-  if (block.flushTimer) return;
-  block.flushTimer = setTimeout(() => {
-    block.flushTimer = null;
-    if (!block.pending) return;
-    block.body.appendChild(document.createTextNode(block.pending));
-    block.pending = "";
-    updateThinkingPeek(block);
-    followScroll();
-  }, THINKING_FLUSH_MS);
-}
-
-/// 实时态：摘要行 shimmer + 下拉箭头旋转；工具执行中被打断后再次思考时恢复。
-function markThinkingLive(block) {
-  if (!block || block.el.classList.contains("is-live")) return;
-  block.el.classList.add("is-live");
-  block.el.classList.remove("is-paused");
-  const hint = block.summary.querySelector(".thinking-hint");
-  if (hint) hint.textContent = "思考中…";
-}
-
-/// 工具执行期间思考不会结束（同一回合的推理仍归入同一段），只把它标成"暂停"，
-/// 避免"思考中…"在跑工具时一直闪，状态与真实进度对不上。
-function pauseThinking() {
-  const block = state.thinking;
-  if (!block) return;
-  flushThinkingPending(block);
-  block.el.classList.remove("is-live");
-  block.el.classList.add("is-paused");
-  const hint = block.summary.querySelector(".thinking-hint");
-  if (hint) hint.textContent = `已思考 ${block.chars} 字 · 工具执行中`;
-  updateThinkingPeek(block);
-}
-
-/// 折叠状态下给一截"正在想什么"的实时预览：深度思考的价值在于能看到模型在想什么，
-/// 全折叠等于看不见；一行截断的尾巴既不打断阅读又能感知进度。
-function updateThinkingPeek(block) {
-  if (!block || !block.summary) return;
-  const peek = block.summary.querySelector(".thinking-peek");
-  if (!peek) return;
-  const text = (block.body && block.body.textContent) || "";
-  const tail = text.replace(/\s+/g, " ").trim().slice(-56);
-  peek.textContent = tail ? `「${tail}」` : "";
-  peek.classList.toggle("hidden", !tail);
-}
-
-// 思考结束：把提示更新为字数（点摘要可手动折叠；用户没动过则自动收起，
-// 让回答回到视野中央）。这里不再提示"内容被截断"——渲染路径不会再丢字。
-function finishThinking() {
-  const block = state.thinking;
-  if (!block) return;
-  flushThinkingPending(block);
-  block.el.classList.remove("is-live");
-  block.el.classList.remove("is-paused");
-  const hint = block.summary.querySelector(".thinking-hint");
-  if (hint) hint.textContent = `（${block.chars} 字）`;
-  // 思考结束：撤掉实时预览（点开折叠块看全文即可）。
-  const peek = block.summary.querySelector(".thinking-peek");
-  if (peek) {
-    peek.textContent = "";
-    peek.classList.add("hidden");
-  }
-  if (block.autoOpened && !block.manual) block.el.open = false;
-  state.thinking = null;
-}
-
-/// 历史思考块：会话重新加载时用持久化的思考文本重建，外观与实时思考块一致，
-/// 只是不带动画、默认收起（历史内容不需要"盯进度"）。旧实现完全没有这条路径，
-/// 刷新后思考过程整段消失，只剩孤零零的回答。
-function addHistoricalThinking(text) {
-  const trimmed = String(text || "").trim();
-  if (!trimmed) return null;
-  const el = document.createElement("details");
-  el.className = "thinking-block is-historical";
-  const summary = document.createElement("summary");
-  summary.innerHTML =
-    '<span class="thinking-label">思考过程</span>' +
-    '<span class="thinking-hint">（' +
-    trimmed.length +
-    ' 字）</span>' +
-    '<span class="thinking-peek hidden"></span>' +
-    '<span class="thinking-chev" aria-hidden="true">⌄</span>';
-  const body = document.createElement("div");
-  body.className = "thinking-body";
-  body.textContent = trimmed;
-  el.append(summary, body);
-  newMessageBlock(el);
-  return el;
 }
 
 // ---------- 工具步骤时间线：每次调用一枚可展开的 chip（对标 Codex 逐步可追溯） ----------
@@ -1202,13 +1047,28 @@ async function openWorkspacePath(path, line) {
 }
 
 /// 单枚步骤 chip：details 承载「摘要一行 + 展开入参/结果」。
+function commandOutcome(payload) {
+  if (payload.tool !== "run_command") return null;
+  if (Number.isInteger(payload.exit_code)) return payload;
+  if (typeof payload.preview !== "string") return null;
+  try {
+    const result = JSON.parse(payload.preview);
+    if (Number.isInteger(result?.exit_code)) return result;
+  } catch (_) { /* Truncated tool previews are displayed as supplied. */ }
+  return null;
+}
+
 function createToolStep(payload = {}) {
   const row = document.createElement("details");
   row.className = "tool-step is-running";
   row.dataset.kind = window.OwoTaskWorkbench?.toolKind(payload.tool) || "tool";
   if (payload.id) row.dataset.toolId = String(payload.id);
-  const summaryText = toolStepSummary(payload.tool, payload.args);
-  const filePath = toolStepPath(payload.tool, payload.args);
+  let args = payload.args;
+  if (typeof args === "string") {
+    try { args = JSON.parse(args); } catch (_) { /* Keep the bounded redacted text. */ }
+  }
+  const summaryText = toolStepSummary(payload.tool, args);
+  const filePath = toolStepPath(payload.tool, args);
   const summary = document.createElement("summary");
   const dot = document.createElement("span");
   dot.className = "tool-step-dot";
@@ -1250,10 +1110,8 @@ function createToolStep(payload = {}) {
   summary.append(stateEl, chev);
   const body = document.createElement("div");
   body.className = "tool-step-body";
-  const argsText =
-    payload.args && typeof payload.args === "object" && Object.keys(payload.args).length
-      ? JSON.stringify(payload.args, null, 2)
-      : "";
+  const argsText = typeof args === "string" ? args :
+    args && typeof args === "object" && Object.keys(args).length ? JSON.stringify(args, null, 2) : "";
   if (argsText) {
     const section = document.createElement("div");
     section.className = "tool-step-section";
@@ -1280,14 +1138,17 @@ function createToolStep(payload = {}) {
   const startedAt = Date.now();
   const historical = Boolean(payload.historical);
   const settle = (outcome = {}) => {
-    const ok = outcome.ok !== false;
-    const elapsed = Date.now() - startedAt;
+    const command = commandOutcome({...outcome,tool:payload.tool});
+    const ok = outcome.ok !== false && (!command || command.exit_code === 0);
+    const elapsed = Number.isFinite(command?.duration_ms) ? command.duration_ms : Date.now() - startedAt;
     row.classList.remove("is-running");
     row.classList.add(ok ? "is-ok" : "is-fail");
     const duration = elapsed >= 950 ? `${(elapsed / 1000).toFixed(1)}s` : `${Math.max(1, elapsed)}ms`;
     // 历史回放的耗时是"重建耗时"，不是真实执行耗时，不能当成执行状态展示。
     stateEl.textContent = historical ? (ok ? "" : "失败") : ok ? duration : `失败 · ${duration}`;
-    const text = ok ? clipToolPreview(outcome.preview) : String(outcome.error || "未知原因");
+    if (command) stateEl.textContent = (ok ? "" : "失败 · ") + "退出码 " + command.exit_code +
+      (historical && !Number.isFinite(command.duration_ms) ? "" : " · " + duration);
+    const text = command || ok ? clipToolPreview(outcome.preview) : String(outcome.error || "未知原因");
     if (text) {
       resultPre.textContent = text;
       result.classList.remove("hidden");
@@ -1417,8 +1278,8 @@ function updateToolRun(run) {
 function pushToolUse(payload) {
   // 工具与思考在同一回合里交替出现：这里只把思考段标成"暂停"，不结束它。
   // 结束即丢弃引用，下一段推理会另起一个零散思考块，一个回合被切成好几截。
-  pauseThinking();
   const run = ensureToolRun();
+  if (payload.id && run.steps.has(String(payload.id))) return;
   run.total += 1;
   run.running += 1;
   const step = createToolStep(payload);
@@ -1457,6 +1318,8 @@ function pushToolResult(payload) {
   const step = payload.id ? run.steps.get(String(payload.id)) : null;
   let ok;
   if (step) {
+    if (step.completed) return;
+    step.completed = true;
     ok = step.settle(payload);
     run.running = Math.max(0, run.running - 1);
     const group = step.group;
@@ -1475,6 +1338,8 @@ function pushToolResult(payload) {
     const group = attachToolStep(run, fallback, toolLabel(payload.tool));
     fallback.group = group;
     ok = fallback.settle(payload);
+    fallback.completed = true;
+    if (payload.id) run.steps.set(String(payload.id), fallback);
     if (!ok) group.failed += 1;
     refreshToolGroup(group);
   }
@@ -1524,9 +1389,7 @@ function appendHistoryToolSteps(calls, resultsById, existing = null) {
 }
 
 function resetRunBlocks() {
-  state.thinking = null;
   state.toolRun = null;
-  state.reasoningNoted = false;
 }
 
 // ---------- 回合汇报卡：每次调用结束后的工作总结（文件改动 + 耗时 + 消耗） ----------
@@ -1548,6 +1411,21 @@ function diffLineStats(diff) {
     }
   }
   return { added, removed };
+}
+
+function appendModelRequests(container, stats) {
+  if (!Array.isArray(stats?.model_calls) || !stats.model_calls.length) return;
+  const list = document.createElement("ul");
+  list.className = "turn-model-requests";
+  const last = stats.model_calls.slice(-24);
+  last.forEach((request, index) => {
+    const item = document.createElement("li");
+    const time = Number.isFinite(request?.latency_ms) ? request.latency_ms + " ms" : "";
+    item.textContent = [String(stats.model_calls.length - last.length + index + 1) + ".",
+      request?.model || "未报告模型", request?.succeeded === false ? "请求失败" : "已返回", time].filter(Boolean).join(" ");
+    list.appendChild(item);
+  });
+  container.appendChild(list);
 }
 
 function fillTurnSummaryMeta(turn) {
@@ -1590,7 +1468,10 @@ function fillTurnSummaryMeta(turn) {
     meta.textContent = `${statusText} · ${turn.tools ? `执行 ${turn.tools} 个工具` : "未执行工具"}`;
   }
   const technical = card.querySelector(".turn-summary-technical-body");
-  if (technical) technical.textContent = detailParts.join(" · ");
+  if (technical) {
+    technical.textContent = detailParts.join(" · ");
+    appendModelRequests(technical,server);
+  }
 }
 
 // 路径归一：比较 diff 相对路径与工具入参路径（容忍 ./ 前缀、绝对/相对、分隔符差异）。
@@ -1609,7 +1490,8 @@ function samePath(left, right) {
 
 // 汇报卡：文件改动为本回合口径（本回合未记录到文件时退回会话累计并标注）。
 async function renderTurnSummary(sessionId, turn) {
-  if (!turn) return;
+  if (!turn || turn.mode === "chat" ||
+      (!turn.tools && turn.server?.completion_status === "response_complete")) return;
   const card = document.createElement("div");
   card.className = "turn-summary";
   card.innerHTML =
@@ -1786,30 +1668,7 @@ function addMessage(kind, text, meta = "") {
     body.className = "message-body";
     body.innerHTML = renderMarkdown(text);
     div.appendChild(body);
-    if (kind === "assistant") {
-      // 整条回答的复制入口（ChatGPT 式悬停操作）：复制 Markdown 原文，保留公式与代码。
-      const actions = document.createElement("div");
-      actions.className = "msg-actions";
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "msg-action";
-      copy.textContent = "复制";
-      copy.title = "复制这条回答（Markdown 原文）";
-      copy.setAttribute("aria-label", "复制回答");
-      copy.addEventListener("click", async () => {
-        try {
-          await copyText(String(text || ""));
-          copy.textContent = "已复制";
-        } catch (_) {
-          copy.textContent = "复制失败";
-        }
-        setTimeout(() => {
-          copy.textContent = "复制";
-        }, 1200);
-      });
-      actions.appendChild(copy);
-      div.appendChild(actions);
-    }
+    if (kind === "assistant" && text) attachAssistantMessageActions(div, text);
   } else {
     div.appendChild(document.createTextNode(text));
   }
@@ -1817,8 +1676,74 @@ function addMessage(kind, text, meta = "") {
   writeBox().appendChild(div);
   followScroll();
   // Administrative notices do not replace the workspace entrance.
-  if (!historyWriteView) syncSessionWelcome();
+  if (writingToCurrentView()) syncSessionWelcome();
   return div;
+}
+
+function appendTaskDraftAction(actions, text) {
+  const brief = String(text || "").trim();
+  if (!brief) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "msg-action msg-to-task";
+  button.textContent = "转为任务";
+  button.title = "将这条消息放入新的任务草稿";
+  button.addEventListener("click", () => {
+    if (currentSessionMode() !== "chat") return;
+    showHomeView({ mode: "agent" });
+    const input = $("prompt");
+    input.value = [input.value.trim(), brief].filter(Boolean).join("\n\n");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+  actions.appendChild(button);
+}
+
+function attachTurnDuration(node, stats) {
+  const record = window.OwoCompletionRecord;
+  const duration = record.formatTurnDuration(stats?.duration_ms);
+  if (!duration || node.querySelector(":scope > .turn-duration")) return;
+  const { lastExecutionModel } = record.fromTurnStats(stats);
+  const usage = record.usageFromTurnStats(stats);
+  const facts = [lastExecutionModel, usage?.known ? usage.text : ""].filter(Boolean);
+  const footer = document.createElement(facts.length ? "details" : "p");
+  footer.className = "turn-duration";
+  const label = "用时 " + duration;
+  if (facts.length) {
+    const summary = document.createElement("summary");
+    summary.textContent = label;
+    const body = document.createElement("div");
+    body.className = "turn-duration-facts";
+    body.textContent = facts.join(" · ");
+    footer.append(summary, body);
+  } else {
+    footer.textContent = label;
+  }
+  node.insertBefore(footer, node.querySelector(":scope > .msg-actions"));
+}
+
+function attachAssistantMessageActions(node, text) {
+  if (node.querySelector(".msg-actions")) return;
+  const actions = document.createElement("div");
+  actions.className = "msg-actions";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "msg-action";
+  copy.textContent = "复制";
+  copy.title = "复制这条回答（Markdown 原文）";
+  copy.setAttribute("aria-label", "复制回答");
+  copy.addEventListener("click", async () => {
+    try {
+      await copyText(String(text || ""));
+      copy.textContent = "已复制";
+    } catch (_) {
+      copy.textContent = "复制失败";
+    }
+    setTimeout(() => { copy.textContent = "复制"; }, 1200);
+  });
+  actions.appendChild(copy);
+  appendTaskDraftAction(actions, text);
+  node.appendChild(actions);
 }
 
 // ---------- 事件 chip：把「中断 / 审批拒绝 / 上下文压缩」写成时间线里的显式事件 ----------
@@ -1850,7 +1775,7 @@ function addEventChip(kind, text, detail = "") {
   writeBox().appendChild(chip);
   followScroll();
   const empty = $("emptyState");
-  if (!historyWriteView && empty) empty.classList.add("hidden");
+  if (writingToCurrentView() && empty) empty.classList.add("hidden");
   return chip;
 }
 
@@ -2333,10 +2258,9 @@ async function refreshSettings() {
     toggle.classList.toggle("on", cloudEnabled);
     toggle.setAttribute("aria-checked", String(cloudEnabled));
     toggle.dataset.enabled = String(cloudEnabled);
-    const modelReady = !modelGateMissing();
-    const model = modelReady ? getDefaultModel() : "";
+    const model = getDefaultModel();
     const modelSelect = $("settingsModel");
-    if (!modelReady) {
+    if (!model) {
       modelSelect.value = "";
     } else if (modelSelect.querySelector(`option[value="${CSS.escape(model)}"]`)) {
       modelSelect.value = model;
@@ -2540,6 +2464,8 @@ function setSettingsTab(name) {
   }
   // 打开用量页就拉一次：此前该面板只靠失效事件刷新，首次打开会一直停在「加载中…」。
   if (name === "usage") refreshUsage();
+  const content = $("settingsContent");
+  if (content) content.scrollTop = 0;
 }
 for (const item of document.querySelectorAll(".settings-nav-item")) {
   item.addEventListener("click", () => setSettingsTab(item.dataset.settingsTab));
@@ -2554,7 +2480,9 @@ $("settingsBackBtn")?.addEventListener("click", () => { setSettingsPageVisible(f
 
 function syncTaskDetails(statusFacts) {
   if (!window.OwoTaskDetails) return;
-  const active = currentTurn(), session = (state.sessionIndex || []).find(item => item.id === state.sessionId);
+  const active = currentTurn();
+  const session = (state.sessionIndex || []).find(item => item.id === state.sessionId)
+    || state.sessionMeta?.get(state.sessionId);
   const request = active?.prompt || state.lastSessionPrompts.get(state.sessionId) || "";
   const view = state.sessionId ? $("messages").querySelector(`.session-view[data-sid="${state.sessionId}"]`) : null;
   const steps = document.body.classList.contains("inspector-open") && view
@@ -2572,26 +2500,42 @@ function syncTaskDetails(statusFacts) {
   }
   // 标题跟随当前会话；打开会话时 adoptSessionWorkspace 也会把工作区芯片切到该会话，
   // 因此标题、芯片和新会话目标始终一致，不会再出现「在 OwO 却写着牛来」。
-  const sessionWorkspace = String(session?.workspace || "").trim();
+  const chat = state.sessionMode === "chat";
+  const sessionWorkspace = chat ? "" : String(state.sessionWorkspace || session?.workspace || "").trim();
   const workspaceAlias = sessionWorkspace
     ? (window.OwoWorkspaceDisplay?.alias(sessionWorkspace)
         || (typeof workspaceLabel === "function" ? workspaceLabel(sessionWorkspace) : "")
         || sessionWorkspace)
     : ($("composerProjectName")?.textContent || "个人工作台");
+  const diffList = $("diffList");
+  const sessionId = state.sessionId || "";
+  if (diffList?.dataset && diffList.dataset.sessionId !== sessionId) {
+    sessionDiffRefreshGeneration += 1;
+    diffList.dataset.sessionId = sessionId;
+    diffList.dataset.state = sessionId ? "loading" : "idle";
+    diffList.innerHTML = sessionId ? '<li class="sub">正在读取文件变化…</li>' : '<li class="sub">开始任务后，可以在这里检查文件变化。</li>';
+    $("revertBtn").disabled = true;
+  }
+  const files = diffList?.querySelectorAll(".diff-item:not(.hunk-review)").length || 0;
+  const resultFacts = state.completedTurnFacts.get(state.sessionId);
   window.OwoTaskDetails.render(document, {
+    plan: state.sessionPlans?.get(state.sessionId),
     statusFacts: Array.isArray(statusFacts) ? statusFacts : window.OwoStatusBar?.snapshotFacts() || [],
     workspace: workspaceAlias,
+    sessionProject: sessionWorkspace ? workspaceAlias : "",
     title: session?.title || "", fallbackTitle: document.body.classList.contains("agent-mode") ? "新任务" : "新对话",
     request, running: Boolean(active), phase: active?.phase,
     pendingApprovals: [...state.pendingApprovals.values()].filter(item => item.sessionId === state.sessionId).length,
-    pendingQuestion: state.pendingQuestion, authFailed: authorizationUnavailable,
-    workspacePath: sessionWorkspace || $("workspace")?.value || "",
-    completion: window.OwoTaskWorkbench?.completion(state.completedTurnFacts.get(state.sessionId)),
-    steps, hasFileChanges: Boolean($("diffList")?.querySelector(".diff-item")),
-    fileCount: $("diffList")?.querySelectorAll(".diff-item:not(.hunk-review)").length || 0,
+    pendingQuestion: active?.pendingQuestion, authFailed: authorizationUnavailable,
+    workspacePath: chat ? "" : sessionWorkspace || $("workspace")?.value || "",
+    completion: window.OwoTaskWorkbench?.completion(resultFacts),
+    resultFacts, hasSession: Boolean(sessionId),
+    steps, hasFileChanges: files > 0, fileCount: files, diffState: diffList?.dataset?.state,
   });
 }
 function selectInspectorTab(tab, focus = false) {
+  const content = $("right")?.querySelector(".task-details-content");
+  if (content) content.scrollTop = 0;
   for (const button of document.querySelectorAll("[data-inspector-tab]")) {
     const active = button.dataset.inspectorTab === tab;
     button.setAttribute("aria-selected", String(active)); button.tabIndex = active ? 0 : -1;
@@ -2610,6 +2554,7 @@ for (const button of document.querySelectorAll("[data-inspector-tab]")) {
   });
 }
 function setTaskDetailsVisible(open) {
+  open = open && currentSessionMode() === "agent";
   document.body.classList.toggle("inspector-open", open);
   $("inspectorToggle").setAttribute("aria-expanded", String(open));
   $("inspectorToggle").setAttribute("aria-label", open ? "关闭运行详情" : "打开运行详情");
@@ -2622,7 +2567,7 @@ function initGlobalStatusBar() {
   window.OwoStatusBar.mount(host, {
     onRefresh: syncTaskDetails,
     getFacts: () => ({
-      workspaceRoot: $("workspace")?.value || localStorage.getItem("owo.workspace") || "",
+      workspaceRoot: currentSessionMode() === "chat" ? "" : state.sessionWorkspace || $("workspace")?.value || "",
       reading: Boolean(currentTurn()),
       stopping: currentTurn()?.stopping === true,
       pendingApproval: Boolean(state.pendingApproval) || state.pendingApprovals.size > 0,
@@ -2844,7 +2789,7 @@ document.addEventListener("keydown", (event) => {
 // ---------- Composer 交互：模型选择 / 访问级别下拉、发送-中断双态按钮 ----------
 
 const SEND_SVG =
-  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.4V4.2M4.6 7.6 8 4.2l3.4 3.4"/></svg>';
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M7.2 1.7a.9.9 0 0 1 1.6 0l5.7 11.9a.7.7 0 0 1-.9.9L8 12l-5.6 2.5a.7.7 0 0 1-.9-.9Z"/></svg>';
 const STOP_SVG =
   '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.4"/></svg>';
 const MIC_SVG =
@@ -2866,17 +2811,22 @@ function updateComposerRunning() {
   const stopping = turn?.stopping === true;
   const button = $("sendBtn");
   if (!button) return;
-  const disabled = stopping || (!running && !($("prompt")?.value || "").trim());
+  const followup = state.queuedFollowups.get(state.sessionId);
+  const disabled = stopping || (!running && (document.body.classList.contains("model-gate-active") || followup?.status === "sending" ||
+    (!($("prompt")?.value || "").trim() && !state.attachments.length)));
+  renderFollowupQueue(turn, followup);
   if (button.disabled !== disabled) button.disabled = disabled;
-  const title = running ? "中断当前回合" : "发送";
+  const title = running ? "中断当前回合" : currentSessionMode() === "chat" ? "发送" : "执行任务";
   if (button.title !== title) {
     button.classList.toggle("is-stop", running);
     button.innerHTML = running ? STOP_SVG : SEND_SVG;
     button.title = title;
     button.setAttribute("aria-label", title);
+    button.dataset.tip = title;
   }
   const busy = String(stopping);
   if (button.getAttribute("aria-busy") !== busy) button.setAttribute("aria-busy", busy);
+  refreshModeActivity();
 }
 function setMicRecording(on) {
   const button = $("micBtn");
@@ -2893,6 +2843,7 @@ async function abortTurn() {
   turn.stopping = true; updateComposerRunning(); setRunPhase("waiting", "正在请求停止；已产生的变更会保留");
   try {
     const result = await api("/session/" + encodeURIComponent(sessionId) + "/abort", { method: "POST", body: JSON.stringify({ turn_id: turn.turnId }) });
+    settleFollowup(sessionId, turn.turnId, false);
     if (result.state === "already_finished") {
       const detail = await api("/session/" + encodeURIComponent(sessionId));
       restoreSessionFacts(sessionId, detail);
@@ -2936,8 +2887,7 @@ function startRunStatus() {
 }
 
 // 阶段切换：文案可覆盖（如带工具名），等待审批为黄色阻塞态。
-function setRunPhase(phase, text) {
-  const owner = writeTargetSid || state.sessionId;
+function setRunPhase(phase, text, owner = writeTargetSid || state.sessionId) {
   const active = state.activeTurns.get(owner);
   if (active) { active.phase = phase; active.phaseText = text || RUN_PHASE_DEFAULT[phase] || phase; }
   if (owner !== state.sessionId) return;
@@ -3018,7 +2968,6 @@ function addHistoricalTurnFailure(storedText) {
 
 // 回合失败卡：每回合都必须有明确终态（失败原因 + 汇报卡），不能静默停住。
 function showTurnFailure(message) {
-  finishThinking();
   settlePendingQuestion("aborted");
   const run = state.toolRun;
   if (run && run.running > 0) {
@@ -3133,20 +3082,22 @@ function positionComposerMenuUnder(trigger, menu) {
   menu.style.top = top + "px";
 }
 
-function openComposerMenu(trigger, html, bind) {
+function mountComposerMenu(menu) {
   closeComposerMenu();
+  document.body.appendChild(menu);
+  composerMenuEl = menu;
+  document.addEventListener("pointerdown", onComposerMenuOutside, true);
+}
+
+function openComposerMenu(trigger, html, bind) {
   const menu = document.createElement("div");
   menu.className = "menu-popover composer-menu";
   menu.setAttribute("role", "menu");
   menu.innerHTML = html;
-  document.body.appendChild(menu);
-  composerMenuEl = menu;
-  // Apply size variants before measuring; otherwise the model/project width is
-  // expanded after placement and can overflow the viewport on narrow windows.
+  mountComposerMenu(menu);
+  // Apply menu variants before measuring their final width.
   if (bind) bind(menu);
-  if (menu.dataset.owner === "model") {
-    positionComposerModelMenu(trigger, menu);
-  } else if (menu.dataset.owner === "project" || menu.dataset.owner === "env" || menu.dataset.owner === "access" || menu.dataset.owner === "sidebar-project") {
+  if (menu.dataset.owner === "project" || menu.dataset.owner === "env" || menu.dataset.owner === "access" || menu.dataset.owner === "sidebar-project") {
     positionComposerMenuUnder(trigger, menu);
   } else {
     const rect = trigger.getBoundingClientRect();
@@ -3158,89 +3109,15 @@ function openComposerMenu(trigger, html, bind) {
     menu.style.left = `${position.left}px`;
     menu.style.top = `${Math.max(12, Math.min(position.top, maxTop))}px`;
   }
-  document.addEventListener("pointerdown", onComposerMenuOutside, true);
-}
-
-// ---------- 模型选择下拉 ----------
-
-function positionComposerModelMenu(trigger, menu) {
-  const gutter = 12;
-  const gap = 8;
-  const { innerWidth, innerHeight } = window;
-  const anchor = trigger.getBoundingClientRect();
-  const topEdge = Math.max(gutter, $("menubar").getBoundingClientRect().bottom + gap);
-  const viewportSpace = Math.max(0, innerHeight - topEdge - gutter);
-  menu.style.setProperty("--model-viewport-space", viewportSpace + "px");
-  const menuWidth = menu.offsetWidth;
-  const detailsWidth = parseFloat(window.getComputedStyle(menu).getPropertyValue("--model-detail-width"));
-  const sideSpace = detailsWidth + gap;
-  const fitsOnRight = menuWidth + sideSpace + 2 * gutter <= innerWidth;
-  menu.dataset.detailSide = fitsOnRight ? "right" : "inline";
-  // 打开列表时就留出右侧空间，悬停切换模型时列表不会横向跳动。
-  const maxLeft = innerWidth - menuWidth - gutter - (fitsOnRight ? sideSpace : 0);
-  const left = Math.max(gutter, Math.min(anchor.right - menuWidth, maxLeft));
-  menu.style.removeProperty("--model-menu-space");
-  const above = anchor.top - gap - topEdge;
-  const below = innerHeight - anchor.bottom - gap - gutter;
-  // 输入框在首页中部时，只要上方能容纳可滚动列表，就保持菜单在按钮上方。
-  const opensAbove = above >= Math.min(menu.offsetHeight, 260) || above >= below;
-  const available = Math.min(viewportSpace, Math.max(132, opensAbove ? above : below));
-  menu.style.setProperty("--model-menu-space", available + "px");
-  const menuHeight = menu.offsetHeight;
-  const placement = opensAbove ? anchor.top - menuHeight - gap : anchor.bottom + gap;
-  const top = Math.max(topEdge, Math.min(placement, innerHeight - menuHeight - gutter));
-  menu.style.left = left + "px";
-  menu.style.top = top + "px";
-  const details = menu.querySelector("[data-model-effort-panel]");
-  if (!details.hidden && fitsOnRight) {
-    const row = menu.querySelector('[data-model-info][aria-expanded="true"]').getBoundingClientRect();
-    const detailHeight = details.offsetHeight;
-    const desiredTop = row.top + (row.height - detailHeight) / 2;
-    const panelTop = Math.max(topEdge, Math.min(desiredTop, innerHeight - detailHeight - gutter));
-    details.style.top = panelTop - top + "px";
-  }
-}
-
-function filterComposerModelMenu(menu, query) {
-  const needle = String(query || "").trim().toLocaleLowerCase();
-  let visibleCount = 0;
-  for (const group of menu.querySelectorAll("[data-model-group]")) {
-    let groupCount = 0;
-    for (const choice of group.querySelectorAll("[data-model-choice]")) {
-      const label = String(choice.dataset.modelSearch || choice.textContent || "").toLocaleLowerCase();
-      const visible = !needle || label.includes(needle);
-      choice.hidden = !visible;
-      if (visible) groupCount += 1;
-    }
-    group.hidden = groupCount === 0;
-    visibleCount += groupCount;
-  }
-  const empty = menu.querySelector("[data-model-empty]");
-  if (empty) empty.hidden = visibleCount !== 0;
-  return visibleCount;
-}
-
-function focusComposerModelChoice(menu, key, currentTarget) {
-  const choices = Array.from(menu.querySelectorAll("[data-model-choice]"))
-    .filter((choice) => !choice.hidden && !choice.disabled);
-  if (!choices.length) return null;
-  const current = choices.indexOf(currentTarget);
-  let next;
-  if (key === "Home") next = 0;
-  else if (key === "End") next = choices.length - 1;
-  else if (current < 0) next = key === "ArrowUp" ? choices.length - 1 : 0;
-  else next = (current + (key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
-  return choices[next] || null;
 }
 
 // 状态只来自核心的能力投影；配置存在不代表网络连接或模型服务已验证。
 function mediaConnectionInfo(kind) {
   return window.OwoMediaCapability.describe(state.capabilities, kind);
 }
-function mediaHintHtml() {
+function mediaHintText() {
   const image = mediaConnectionInfo("image"), speech = mediaConnectionInfo("audio");
-  return '<div class="composer-model-scope">文生图：' + esc(image.label) +
-    '　语音：' + esc(speech.label) + '</div>';
+  return "文生图：" + image.label + " · 语音：" + speech.label;
 }
 
 // 首页最近任务：复用侧栏会话数据，轻量文字列表；无真实标题的会话不展示。
@@ -3262,8 +3139,9 @@ function renderHomeRecent(emptyOverride = false) {
   }
   const sessions = !emptyOverride && state.sessionsKnown && Array.isArray(state.sessionIndex) ? state.sessionIndex : [];
   const rows = sessions
-    .filter((session) => !session.archived && !owoSessionHasAutoTitle(session)
-      && !(state.owobotWorkerIds || new Set()).has(session.id))
+    .filter((session) => window.OwoSessionMode.normalize(session.mode) === currentSessionMode()
+      && !session.archived && !owoSessionHasAutoTitle(session) && owoSessionDisplayTitle(session) !== "新对话"
+      && !state.owobotWorkerIds?.has(session.id))
     .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")))
     .slice(0, 3);
   if (!rows.length) {
@@ -3272,13 +3150,17 @@ function renderHomeRecent(emptyOverride = false) {
     return;
   }
   box.hidden = false;
-  box.innerHTML = '<div class="home-recent-head">最近任务</div>' + rows.map((session) => {
+  const chat = currentSessionMode() === "chat";
+  const heading = chat ? "最近对话" : "最近任务";
+  box.innerHTML = '<div class="home-recent-head">' + heading + '</div>' + rows.map((session) => {
     const raw = session.updated_at || session.created_at || "";
-    const time = raw ? raw.slice(5, 16).replace("T", " ") : "";
+    // 与侧栏、任务中心同一套本地时间格式；不截取宿主的原始 UTC 字符串。
+    const time = localTimeText(raw);
     const title = owoSessionDisplayTitle(session);
     return '<button type="button" class="home-recent-row" data-home-session="' + escapeAttribute(session.id) +
-      '" title="打开会话：' + escapeAttribute(title) + '">' +
-      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.2"/><path d="M8 5.4V8l1.8 1.2"/></svg>' +
+      '" title="打开会话：' + escapeAttribute(title) + (raw ? " · " + escapeAttribute(localTimeText(raw, "full")) : "") + '">' +
+      (chat ? '<span class="session-kind-icon" data-kind="chat" aria-hidden="true"></span>' :
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.2"/><path d="M8 5.4V8l1.8 1.2"/></svg>') +
       '<span class="home-recent-title">' + esc(title) + '</span>' +
       '<span class="home-recent-time">' + esc(time) + '</span></button>';
   }).join("");
@@ -3382,13 +3264,16 @@ async function applySystemPrompt(systemPrompt, options = {}) {
     showToast(text ? "新会话将使用该提示词" : "新会话将使用默认提示词", "ok");
     return;
   }
+  const id = state.sessionId;
   try {
-    const result = await api(`/session/${state.sessionId}/system-prompt`, {
+    const result = await api(`/session/${id}/system-prompt`, {
       method: "POST",
       body: JSON.stringify(body),
     });
-    state.sessionSystemPrompt = String((result && result.system_prompt) || "");
-    cacheSessionMeta(state.sessionId, { systemPrompt: state.sessionSystemPrompt });
+    const systemPrompt = String(result?.system_prompt || "");
+    cacheSessionMeta(id, { systemPrompt });
+    if (state.sessionId !== id) return;
+    state.sessionSystemPrompt = systemPrompt;
     refreshComposerPromptChip();
     showToast(text ? "已切换提示词（下一回合生效）" : "已恢复默认提示词", "ok");
   } catch (error) {
@@ -3585,7 +3470,7 @@ function openPromptManager(selectedId) {
 
 // ---------- 工作模式（对话 / Work） ----------
 
-/// 模式偏好（localStorage）：只影响"新建会话时的默认值"，绝不覆盖已有会话的真实模式。
+// 记住上次使用的入口，会话模式仍以服务端返回的值为准。
 const MODE_PREF_KEY = "owo.homeMode.v2";
 
 function rememberSessionMode(mode) {
@@ -3617,19 +3502,8 @@ function cacheSessionMeta(id, patch) {
   state.sessionMeta.set(id, { ...current, ...patch });
 }
 
-function restoreCachedSessionMeta(id) {
-  const meta = id ? state.sessionMeta.get(id) : null;
-  if (!meta) return false;
-  if (meta.mode) state.sessionMode = meta.mode;
-  if (typeof meta.systemPrompt === "string") state.sessionSystemPrompt = meta.systemPrompt;
-  if (typeof refreshComposerModeChip === "function") refreshComposerModeChip();
-  if (typeof refreshComposerPromptChip === "function") refreshComposerPromptChip();
-  return true;
-}
-
-/// 当前会话模式（缺省 agent）。模式是会话属性，由服务端持久化。
 function currentSessionMode() {
-  return window.OwoSessionMode ? window.OwoSessionMode.normalize(state.sessionMode) : "agent";
+  return window.OwoSessionMode.normalize(state.sessionMode);
 }
 
 /// 空状态跟随模式：对话给问答示例，Work 给工作流入口。
@@ -3640,7 +3514,7 @@ const EMPTY_STATE_COPY = {
   },
   chat: {
     title: "今天想聊点什么？",
-    description: "提问、解释、查资料。对话模式不会读写本机文件，也不会执行命令。",
+    description: "提问、讨论或查资料。",
   },
 };
 
@@ -3697,17 +3571,23 @@ function syncChatStarters(mode) {
     const description = $("emptyStateDescription");
     if (description) description.textContent = copy.description;
   }
-  document.querySelectorAll(".workspace-welcome-actions, .workspace-welcome-flow").forEach((el) => {
-    el.classList.toggle("hidden", chat);
-  });
+  document.querySelector(".workspace-welcome-actions")?.classList.toggle("hidden", chat);
 }
 
-/// 顶部中栏切换：对话 / Work。模式是会话属性，切换入口必须始终可见。
+// 顶部标签用于导航，各自打开同模式的会话。
 function refreshModeSwitch(mode) {
   const box = $("modeSwitch");
   if (!box) return;
   document.body.classList.toggle("chat-mode", mode === "chat");
   document.body.classList.toggle("agent-mode", mode === "agent");
+  box.dataset.activeMode = mode;
+  const moveFocus = Boolean(state.sessionId) && !box.hidden && box.contains(document.activeElement);
+  box.hidden = Boolean(state.sessionId);
+  const header = $("sessionHeader");
+  if (header) header.hidden = !state.sessionId;
+  const mark = $("sessionKindMark");
+  if (mark) mark.dataset.kind = mode;
+  if (moveFocus) $("sessionTitleButton")?.focus();
   for (const button of box.querySelectorAll("[data-mode-switch]")) {
     const active = button.dataset.modeSwitch === mode;
     button.classList.toggle("is-active", active);
@@ -3716,7 +3596,22 @@ function refreshModeSwitch(mode) {
   }
 }
 
-/// 把模式同步到输入区：chip 文案 + 对话提示条（提示"不会碰本机文件"）。
+function refreshModeActivity() {
+  const activity = $("workspaceActivity");
+  if (!activity) return;
+  const approvalCount = [...state.pendingApprovals.values()]
+    .filter(entry => !entry.sessionId || state.sessionMeta.get(entry.sessionId)?.mode !== "chat").length;
+  const running = [...state.activeTurns].some(([id, turn]) =>
+    (turn.mode || state.sessionMeta.get(id)?.mode) === "agent"
+  );
+  const label = approvalCount ? `工作区，${approvalCount} 项待审批` : running ? "工作区，有任务运行中" : "工作区";
+  activity.dataset.state = approvalCount ? "waiting" : "running";
+  activity.hidden = !approvalCount && !running;
+  const tab = activity.closest("button");
+  if (tab?.getAttribute("aria-label") !== label) tab?.setAttribute("aria-label", label);
+}
+
+// 同步当前入口的输入区、空状态和项目控件。
 function refreshComposerModeChip() {
   const mode = currentSessionMode();
   if (typeof refreshModeSwitch === "function") refreshModeSwitch(mode);
@@ -3727,96 +3622,20 @@ function refreshComposerModeChip() {
     media.setAttribute("aria-disabled", mode === "chat" ? "true" : "false");
     media.title = mode === "chat"
       ? "对话模式不开放媒体生成（切到 Work 使用）"
-      : "插入媒体指令（图片 / 语音）";
+      : "插入媒体指令 · " + mediaHintText();
+    media.dataset.tip = media.title;
   }
-  // 输入框文案跟随模式：问答会话不该提示"描述要完成的目标"。
-  const promptEl = $("prompt");
-  if (promptEl) {
-    promptEl.placeholder = mode === "chat"
-      ? "问点什么…（Enter 发送，Shift+Enter 换行）"
-      : "描述你想完成的工作…（Enter 开始，Shift+Enter 换行）";
-  }
-  const text = $("modeChipText");
-  if (text) text.textContent = window.OwoSessionMode ? window.OwoSessionMode.label(mode) : mode;
-  $("modeChip")?.classList.toggle("is-chat-mode", mode === "chat");
-  // 输入区上方的模式提示行已按用户要求去掉：只在模式菜单里保留说明。
-  if (typeof syncChatStarters === "function") syncChatStarters(mode);
-  // 空状态换了文案，项目入口也必须同一拍：否则切到对话后输入区仍写
-  // 「未选择项目 / 未设置工作区」，与旁边「今天想聊点什么」自相矛盾。
-  if (typeof syncProjectChip === "function") syncProjectChip();
+  syncChatStarters(mode);
+  syncProjectChip();
+  refreshModeActivity();
 }
 
-function openModeMenu() {
-  const current = currentSessionMode();
-  const html = '<div class="composer-menu-title">工作模式（Ctrl+Shift+M 快速切换）</div>' +
-    (window.OwoSessionMode ? window.OwoSessionMode.options() : []).map((option) =>
-      '<button type="button" class="composer-menu-item has-desc' + (option.id === current ? " is-active" : "") +
-      '" data-session-mode="' + option.id + '">' +
-      '<span class="composer-menu-label">' + option.label + (option.id === current ? "（当前）" : "") + '</span>' +
-      '<span class="composer-menu-desc">' + option.description + '</span></button>'
-    ).join("") +
-    '<div class="composer-model-scope">模式由服务端执行：对话下模型拿不到本地工具</div>';
-  openComposerMenu($("modeChip"), html, (menu) => {
-    for (const button of menu.querySelectorAll("[data-session-mode]")) {
-      button.addEventListener("click", () => setSessionMode(button.dataset.sessionMode));
-    }
-    const first = menu.querySelector("[data-session-mode]");
-    if (first) first.focus();
-  });
-  $("modeChip").setAttribute("aria-expanded", "true");
-}
-
-/// 切换模式：先写服务端，成功后再改本地显示（失败时不能"看起来切了"）。
-async function setSessionMode(mode) {
-  const target = window.OwoSessionMode ? window.OwoSessionMode.parse(mode) : mode;
-  closeComposerMenu();
-  if (!target) return;
-  if (!state.sessionId) {
-    // 还没有会话：记住选择，建会话时带上（createSession 读取 state.sessionMode）。
-    state.sessionMode = target;
-    rememberSessionMode(target);
-    refreshComposerModeChip();
-    return;
-  }
-  if (target === currentSessionMode()) return;
-  try {
-    await api(`/session/${state.sessionId}/mode`, {
-      method: "POST",
-      body: JSON.stringify({ mode: target }),
-    });
-    state.sessionMode = target;
-    cacheSessionMeta(state.sessionId, { mode: target });
-    rememberSessionMode(target);
-    refreshComposerModeChip();
-    // 模式在服务端是会话属性，但正在跑的回合早已按旧模式抓取工具表：
-    // 切换立即改的是下一回合。必须说清楚，不能让用户以为本回合已停止写文件。
-    const running = Boolean(currentTurn());
-    if (target === "chat") {
-      addEventChip(
-        "system",
-        running ? "已切换到对话模式（下一回合生效）" : "已切换到对话模式",
-        running
-          ? "当前回合仍按原模式执行，可能继续读写本地文件；需要立即停止请点击停止。"
-          : "不读写本地文件；需要改代码时切到 Work"
-      );
-    } else if (!$("workspace").value.trim()) {
-      // 无工作区对话会落在隔离沙盒：切 Work 后工具仍只能在此沙盒内工作，必须说清楚，
-      // 避免用户以为已经连上自己的项目。
-      addEventChip(
-        "system",
-        running ? "已切换到 Work 模式（隔离目录，下一回合生效）" : "已切换到 Work 模式（隔离目录）",
-        "本会话没有项目工作区，文件工具只会在对话隔离目录内运行；需要项目文件请新建会话并选择工作区"
-      );
-    } else if (running) {
-      addEventChip(
-        "system",
-        "已切换到 Work 模式（下一回合生效）",
-        "当前回合仍按对话模式执行，不会读写本地文件。"
-      );
-    }
-  } catch (error) {
-    addEventChip("system", "切换模式失败", String((error && error.message) || error));
-  }
+function switchSessionMode(mode) {
+  const target = mode && window.OwoSessionMode.parse(mode);
+  if (!target || target === currentSessionMode()) return;
+  const id = rememberedModeSession(target);
+  if (id) void selectSession(id, false, { mode: target });
+  else showHomeView({ mode: target, focus: false });
 }
 
 function openMediaMenu() {
@@ -3855,47 +3674,94 @@ function openMediaMenu() {
   $("mediaBtn").setAttribute("aria-expanded", "true");
 }
 
-// 加号菜单：附件 / 媒体 / 命令三个低频入口共用一个触发器，全部复用既有处理函数。
+// The same command registry serves keyboard completion and the searchable add menu.
 function openComposerPlusMenu() {
-  if (composerMenuEl && composerMenuEl.dataset.owner === "plus") {
+  const trigger = $("attachmentBtn");
+  if (composerMenuEl?.dataset.owner === "plus") {
     closeComposerMenu();
     return;
   }
-  const html = '<div class="composer-menu-title">添加内容</div>' +
-    '<button type="button" class="composer-menu-item has-desc" data-plus-action="attach">' +
-      '<span class="composer-menu-label">附件（图片 / 文档）</span>' +
-      '<span class="composer-menu-desc">上传到当前会话，随下一条消息发送</span></button>' +
-    '<button type="button" class="composer-menu-item has-desc" data-plus-action="media">' +
-      '<span class="composer-menu-label">生成图片 / 语音</span>' +
-      '<span class="composer-menu-desc">插入媒体指令模板，发送后按权限审批</span></button>' +
-    '<button type="button" class="composer-menu-item has-desc" data-plus-action="slash">' +
-      '<span class="composer-menu-label">/ 命令</span>' +
-      '<span class="composer-menu-desc">新建、回退、导出等斜杠命令</span></button>' +
-    '<button type="button" class="composer-menu-item has-desc" data-plus-action="prompt">' +
-      '<span class="composer-menu-label">' + esc(($("promptChipText") && $("promptChipText").textContent) || "默认提示词") + '</span>' +
-      '<span class="composer-menu-desc">persona 预设，作用于下一条新会话</span></button>';
-  openComposerMenu($("attachmentBtn"), html, (menu) => {
+  const actions = [
+    { label: "添加图片或文件", desc: "也可拖入文件或粘贴截图", run: () => attachmentInput.click() },
+    { label: "提示词预设", desc: "设置后续回合使用的提示词", run: async () => {
+      const selection = state.selectionVersion;
+      await loadPromptPresets();
+      if (selection === state.selectionVersion) openPromptMenu();
+    } },
+    { label: "协作任务", desc: "组长、执行员与评审员分工完成同一个目标", run: () => openCollabTask() },
+  ];
+  if (currentSessionMode() === "agent") {
+    actions.push(
+      { label: "选择项目文件夹", desc: "设置新任务的工作区", run: () => openWorkspaceMenu(trigger) },
+      { label: "生成图片或语音", desc: "选择模板，编辑后发送", run: () => openMediaMenu() }
+    );
+  }
+  const commandRows = SLASH_COMMANDS.map(command => ({
+    label: "/" + command.name,
+    desc: command.desc,
+    run: () => runSlashCommand(command, "", { keepDraft: true }),
+  }));
+  const rows = [...actions, ...commandRows];
+  const item = (action, index) =>
+    '<button type="button" class="composer-menu-item has-desc" data-plus-index="' + index + '">' +
+    '<span class="composer-menu-label">' + esc(action.label) + '</span>' +
+    '<span class="composer-menu-desc">' + esc(action.desc) + '</span></button>';
+  const html = '<input class="composer-plus-search" type="search" placeholder="搜索操作或 / 命令" aria-label="搜索操作或命令">' +
+    '<div class="composer-plus-items">' + rows.map(item).join("") +
+    '<p class="composer-plus-empty" hidden>没有匹配的操作</p></div>';
+  openComposerMenu(trigger, html, (menu) => {
     menu.dataset.owner = "plus";
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-label", "添加内容和命令");
     menu.classList.add("composer-plus-menu");
-    for (const button of menu.querySelectorAll("[data-plus-action]")) {
-      button.addEventListener("click", () => {
-        const action = button.dataset.plusAction;
-        closeComposerMenu();
-        if (action === "attach") attachmentInput.click();
-        else if (action === "media") openMediaMenu();
-        else if (action === "slash") $("slashHint")?.click();
-        else if (action === "prompt") loadPromptPresets().then(() => openPromptMenu());
+    const search = menu.querySelector("input");
+    const buttons = Array.from(menu.querySelectorAll("[data-plus-index]"));
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLowerCase();
+      buttons.forEach((button, index) => {
+        const action = rows[index];
+        button.hidden = ![action.label, action.desc].some(text => text.toLowerCase().includes(query));
       });
-    }
-    const first = menu.querySelector("[data-plus-action]");
-    if (first) first.focus();
+      menu.querySelector(".composer-plus-empty").hidden = buttons.some(button => !button.hidden);
+      menu.querySelector(".composer-plus-items").scrollTop = 0;
+    });
+    menu.addEventListener("keydown", event => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const visible = buttons.filter(button => !button.hidden);
+      if (event.key === "Enter" && document.activeElement === search) {
+        event.preventDefault();
+        visible[0]?.click();
+      } else if (["ArrowDown", "ArrowUp"].includes(event.key) && visible.length) {
+        event.preventDefault();
+        const current = visible.indexOf(document.activeElement);
+        if (event.key === "ArrowDown") visible[(current + 1) % visible.length].focus();
+        else if (current > 0) visible[current - 1].focus();
+        else search.focus();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        closeComposerMenu();
+        trigger.focus();
+      }
+    });
+    menu.addEventListener("click", event => {
+      const button = event.target.closest("[data-plus-index]");
+      if (!button || button.hidden) return;
+      closeComposerMenu();
+      try {
+        Promise.resolve(rows[Number(button.dataset.plusIndex)].run())
+          .catch(error => showToast(friendlyError(error), "error"));
+      } catch (error) {
+        showToast(friendlyError(error), "error");
+      }
+    });
+    search.focus({ preventScroll: true });
   });
-  $("attachmentBtn").setAttribute("aria-expanded", "true");
+  trigger.setAttribute("aria-expanded", "true");
 }
 
 function openModelMenu() {
   const catalog = composerModelCatalog();
-  const choices = catalog.entries;
+  const choices = window.OwoModelDisplay.orderEntries(catalog.entries);
   if (!choices.length) {
     // 空目录以前是静默跳设置，用户只看到“点了就跳走”。这里先把原因说清楚：
     // 当前模型既不在自定义连接里，服务商也没有就绪（缺端点或密钥）。
@@ -3910,331 +3776,59 @@ function openModelMenu() {
     openModelGateSettings();
     return;
   }
-  const usableIds = new Set(choices.map((choice) => choice.id));
-  const selected = state.sessionId ? state.selectedModel : state.pendingModelOverride;
-  const effectiveModel = getComposerModel();
-  const defaultModel = getDefaultModel();
-  const defaultUsable = !!defaultModel && usableIds.has(defaultModel);
-  const soleDefault = defaultUsable && choices.length === 1 && choices[0].id === defaultModel;
-  const currentUnusable = !usableIds.has(effectiveModel);
+  const display = window.OwoModelDisplay;
+  const view = window.OwoModelPickerView;
+  const appliedId = getComposerModel(catalog);
+  const currentUnusable = !choices.some(choice => choice.id === appliedId);
   const customModels = catalog.customModels;
-  const presets = catalog.presets;
-  const scope = state.sessionId ? "只影响当前会话" : "用于下一条新会话";
-  const groupOf = (item) => {
-    let preset = item.preset || null;
-    if (item.custom) {
-      const connection = customModels.find((model) => model.id === item.id);
-      preset = connection
-        ? ModelRouting.findProviderPreset("", presets, connection.baseUrl)
-        : null;
-    }
-    if (preset && (preset.label || preset.id)) {
-      return { key: String(preset.id || preset.label), label: String(preset.label || preset.id) };
-    }
-    return item.custom
-      ? { key: "custom", label: "自定义连接" }
-      : { key: "other", label: "其他模型" };
-  };
-  const groups = [];
-  const groupIndex = new Map();
-  for (const item of choices) {
-    const group = groupOf(item);
-    let bucket = groupIndex.get(group.key);
-    if (!bucket) {
-      bucket = { key: group.key, label: group.label, items: [] };
-      groupIndex.set(group.key, bucket);
-      groups.push(bucket);
-    }
-    bucket.items.push(item);
-  }
-  const check = '<span class="composer-menu-check" aria-hidden="true">✓</span>';
-  const chainIcon = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" ' +
-    'stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M6.6 9.4 9.4 6.6"/><path d="M7.4 4.8 8.5 3.7a2 2 0 0 1 2.8 2.8l-1.1 1.1"/>' +
-    '<path d="M8.6 11.2 7.5 12.3a2 2 0 0 1-2.8-2.8l1.1-1.1"/></svg>';
-  const modelIcon = '<span class="composer-model-glyph" aria-hidden="true"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="m10 2.2 6.2 3.5v8.6L10 17.8l-6.2-3.5V5.7z"/><path d="m4.3 6 5.7 3.2L15.7 6M10 9.2v8"/></svg></span>';
-  const gearIcon = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.1"/><path d="M6.7 2.4h2.6l.4 1.5 1.2.7 1.5-.4 1.3 2.2-1.1 1.1v1.4l1.1 1.1-1.3 2.2-1.5-.4-1.2.7-.4 1.5H6.7l-.4-1.5-1.2-.7-1.5.4-1.3-2.2 1.1-1.1V7.5L2.3 6.4l1.3-2.2 1.5.4 1.2-.7z"/></svg>';
-  const customMark = (item) => {
-    const title = "独立连接：" + (item.label || item.id);
-    return '<span class="composer-model-custom" title="' + escapeAttribute(title) +
-      '" aria-label="' + escapeAttribute(title) + '">' + chainIcon + '</span>';
-  };
-  const freeBadgeMark = (item) => {
-    const registry = window.OwoProviderPresets;
-    if (!registry || typeof registry.freeBadge !== "function") return "";
-    let subject = item.preset || null;
-    if (!subject && item.custom) {
-      const connection = customModels.find((model) => model.id === item.id);
-      subject = connection ? ModelRouting.findProviderPreset("", presets, connection.baseUrl) : null;
-    }
-    if (!subject) {
-      subject = catalog.activePreset ||
-        (state.settings && state.settings.provider && state.settings.provider.base_url) || "";
-    }
-    const text = registry.freeBadge(subject, item.id);
-    return text ? '<span class="model-free-badge">' + esc(text) + '</span>' : "";
-  };
-  const chevron = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
-    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>';
-  const renderChoice = ({ id, label, provider, search, active, isDefault = false, marks = "" }) => {
-    const modelAttr = isDefault ? "data-model-default" : 'data-model="' + escapeAttribute(id) + '"';
-    const infoLabel = "查看 " + (isDefault ? "默认模型 " : "") + id + " 的详情";
-    return '<div class="composer-model-row' + (active ? ' is-selected' : '') + '">' +
-      '<button type="button" class="composer-menu-item" ' + modelAttr + ' data-model-choice ' +
-      'data-model-preview="' + escapeAttribute(id) + '" data-model-provider="' + escapeAttribute(provider) +
-      '" data-model-search="' + escapeAttribute(search) + '" aria-pressed="' + active + '">' + modelIcon +
-      '<span class="composer-menu-label">' + label + '</span>' + marks + (active ? check : "") + '</button>' +
-      '<button type="button" class="composer-model-info" data-model-info aria-expanded="false" ' +
-      'aria-controls="composerModelDetails" aria-label="' + escapeAttribute(infoLabel) + '">' + chevron + '</button></div>';
-  };
-  let html = '<div class="composer-model-browser">' + (currentUnusable
-      ? '<div class="composer-model-warning"><strong>当前模型不可用</strong><span>' +
-        esc(effectiveModel || "当前模型") + ' 没有可用连接，请选择下面的模型</span></div>'
-      : '') +
-    '<div class="composer-menu-head"><div class="composer-menu-title">选择模型</div>' +
-    '<div class="composer-model-scope">' + esc(scope) + '</div></div>';
-  if (choices.length >= 6) {
-    html += '<label class="composer-model-search-wrap"><span class="sr-only">筛选模型</span>' +
-      '<svg class="composer-model-search-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" ' +
-      'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">' +
-      '<circle cx="7" cy="7" r="4.1"/><path d="M10.2 10.2 13.4 13.4"/></svg>' +
-      '<input type="search" class="composer-model-search" data-model-search-input aria-label="筛选模型" ' +
-      'placeholder="搜索模型" autocomplete="off" spellcheck="false"></label>';
-  }
-  html += '<div class="composer-model-list">';
-  if (defaultUsable && !soleDefault) {
-    html += '<div class="composer-model-section composer-model-section-default" data-model-group>' +
-      renderChoice({
-        id: defaultModel,
-        label: '默认<span class="composer-model-default-name"> · ' + esc(defaultModel) + '</span>',
-        provider: "默认模型",
-        search: "默认 " + defaultModel,
-        active: !selected,
-        isDefault: true,
-      }) + '</div>';
-  }
-  for (const group of groups) {
-    html += '<div class="composer-model-section" data-model-group>' +
-      '<div class="composer-menu-group">' + esc(group.label) + '</div>';
-    for (const item of group.items) {
-      html += renderChoice({
-        id: item.id,
-        label: esc(item.id) + freeBadgeMark(item),
-        provider: group.label,
-        search: item.id + " " + item.label + " " + group.label,
-        active: item.id === selected || (soleDefault && !selected),
-        marks: item.custom ? customMark(item) : "",
-      });
-    }
-    html += '</div>';
-  }
-  html += '<div class="composer-model-empty" data-model-empty hidden>没有找到匹配的模型</div></div>' +
-    '<div class="composer-menu-foot"><button type="button" class="composer-menu-link" data-go-settings>' +
-      gearIcon + '<span>管理模型</span></button></div></div>' +
-    '<aside id="composerModelDetails" class="composer-model-details" data-model-effort-panel aria-label="模型详情" hidden>' +
-      '<div class="composer-model-detail-head">' +
-        '<button type="button" class="composer-model-back" data-model-back aria-label="返回模型列表">' + chevron + '</button>' +
-        '<div><strong class="composer-model-detail-name" data-model-detail-name></strong>' +
-          '<span class="composer-model-detail-provider" data-model-detail-provider></span></div></div>' +
-      '<section class="composer-model-capabilities" aria-label="可用功能">' +
-        '<div class="composer-detail-section-title">可用功能</div>' +
-        '<div class="composer-model-feature" data-state="supported"><span class="composer-feature-icon" aria-hidden="true">✓</span><span>文本对话</span><small>支持</small></div>' +
-        '<div class="composer-model-feature" data-model-reasoning-feature><span class="composer-feature-icon" aria-hidden="true"></span><span>推理模型</span><small data-model-reasoning-state></small></div>' +
-        '<div class="composer-model-feature" data-model-image-feature><span class="composer-feature-icon" aria-hidden="true"></span><span>图片理解</span><small data-model-image-state></small></div>' +
-      '</section>' +
-      '<section class="composer-model-effort" aria-label="思考强度" hidden>' +
-        '<div class="composer-detail-section-title">思考强度</div>' +
-        '<div class="composer-effort-segments" role="group" aria-label="思考强度">' +
-        EFFORT_MODES.map((mode) =>
-          '<button type="button" class="composer-effort-segment" data-effort="' + escapeAttribute(mode.id) +
-          '" data-effort-segment aria-pressed="false">' + esc(mode.label) + '</button>'
-        ).join("") + '</div><div class="composer-effort-desc" data-effort-desc></div>' +
-      '</section>' +
-      (typeof mediaHintHtml === "function"
-        ? '<section class="composer-model-media"><div class="composer-detail-section-title">媒体服务</div>' + mediaHintHtml() + '</section>'
-        : '') +
-      '<button type="button" class="composer-menu-link composer-model-use" data-model-use hidden>使用此模型</button>' +
-    '</aside>';
-  openComposerMenu($("modelChip"), html, (menu) => {
-    const trigger = $("modelChip");
-    const keyboardOpen = trigger.matches(":focus-visible");
-    menu.dataset.owner = "model";
-    menu.classList.add("composer-menu-model");
-    menu.setAttribute("role", "dialog");
-    menu.setAttribute("aria-label", "选择模型");
-    menu.tabIndex = -1;
-    trigger.setAttribute("aria-expanded", "true");
+  const models = choices.map(item => {
+    const { id } = item;
+    const { name, tags } = display.describe(id);
+    const connection = item.custom && customModels.find(model => model.id === id);
+    const preset = connection ? ModelRouting.findProviderPreset("", catalog.presets, connection.baseUrl) : item.preset;
+    const free = window.OwoProviderPresets?.freeBadge?.(preset || catalog.activePreset, id);
+    return { id, name, tags: free ? [...tags, free] : tags };
+  });
+  const trigger = $("modelChip");
+  const menu = document.createElement("div");
+  menu.id = "composerModelPicker";
+  menu.className = "model-picker";
+  menu.dataset.owner = "model";
+  menu.setAttribute("role", "dialog");
+  menu.setAttribute("aria-label", "选择模型");
+  menu.tabIndex = -1;
+  menu.innerHTML = view.render({
+    models,
+    appliedId,
+    unavailableName: currentUnusable ? display.describe(appliedId).name || "当前模型" : "",
+    scope: state.sessionId ? "只影响当前会话" : "新会话默认",
+    effortModes: EFFORT_MODES,
+  });
 
-    const filter = menu.querySelector("[data-model-search-input]");
-    const details = menu.querySelector("[data-model-effort-panel]");
-    const back = details.querySelector("[data-model-back]");
-    const use = details.querySelector("[data-model-use]");
-    const effortSection = details.querySelector(".composer-model-effort");
-    const effortButtons = [...effortSection.querySelectorAll("[data-effort-segment]")];
-    let detailsTrigger = null;
-    let hoverTimer;
-    const cancelHover = () => window.clearTimeout(hoverTimer);
-    const reposition = () => positionComposerModelMenu(trigger, menu);
-    const closeAndRestore = () => {
-      closeComposerMenu();
-      trigger.focus({ preventScroll: true });
-    };
-    const choose = (choice) => {
-      const id = choice.dataset.model || "";
-      closeAndRestore();
-      selectModel(id);
-    };
-    const hideDetails = (restoreFocus) => {
-      cancelHover();
-      const previous = detailsTrigger;
-      if (!previous) return;
-      const focusInDetails = details.contains(document.activeElement);
-      previous.setAttribute("aria-expanded", "false");
-      detailsTrigger = null;
-      details.hidden = true;
-      reposition();
-      if (restoreFocus || focusInDetails) previous.focus({ preventScroll: true });
-    };
-    const renderEffort = () => {
-      const effort = getEffort();
-      const mode = EFFORT_MODES.find((item) => item.id === effort) || EFFORT_MODES[0];
-      for (const button of effortButtons) {
-        const active = button.dataset.effort === effort;
-        button.classList.toggle("is-active", active);
-        button.setAttribute("aria-pressed", String(active));
-        button.setAttribute("aria-disabled", String(effortSaving));
-      }
-      details.querySelector("[data-effort-desc]").textContent = mode.desc;
-    };
-    const showDetails = (button) => {
-      cancelHover();
-      if (detailsTrigger === button) return;
-      detailsTrigger?.setAttribute("aria-expanded", "false");
-      detailsTrigger = button;
-      button.setAttribute("aria-expanded", "true");
-      const choiceButton = button.parentElement.querySelector("[data-model-choice]");
-      const id = choiceButton.dataset.modelPreview;
-      details.querySelector("[data-model-detail-name]").textContent = id;
-      details.querySelector("[data-model-detail-provider]").textContent = choiceButton.dataset.modelProvider;
-      const reasoner = isReasoningModel(id);
-      const reasoningFeature = details.querySelector("[data-model-reasoning-feature]");
-      reasoningFeature.dataset.state = reasoner ? "supported" : "unsupported";
-      reasoningFeature.querySelector(".composer-feature-icon").textContent = reasoner ? "✓" : "—";
-      reasoningFeature.querySelector("[data-model-reasoning-state]").textContent = reasoner ? "支持" : "直接回答";
-
-      const custom = customModels.find((model) => model.id === id);
-      const choice = choices.find((item) => item.id === id);
-      const preset = choice?.preset || catalog.activePreset;
+  mountComposerMenu(menu);
+  view.bind(menu, {
+    trigger, models, appliedId, effortModes: EFFORT_MODES,
+    getCapabilities(id) {
+      const custom = customModels.find(model => model.id === id);
+      const preset = choices.find(item => item.id === id)?.preset || catalog.activePreset;
       const baseUrl = custom
         ? custom.baseUrl
         : String(state.settings?.runtime?.provider?.base_url || state.settings?.provider?.base_url || preset?.baseUrl || preset?.base_url || "");
       const declaration = custom
         ? ModelRouting.customImageInputDeclaration(custom)
         : ModelRouting.imageInputDeclaration({ model: id, base_url: baseUrl, api_format: "openai" }, currentCapabilityBindings());
-      const imageFeature = details.querySelector("[data-model-image-feature]");
-      imageFeature.dataset.state = declaration;
-      imageFeature.querySelector(".composer-feature-icon").textContent = declaration === "supported" ? "✓" : "—";
-      imageFeature.querySelector("[data-model-image-state]").textContent =
-        declaration === "supported" ? "声明支持" : declaration === "unsupported" ? "声明不支持" : "能力未知";
-
-      // 档位写入现有设置，只有正在使用的推理模型才显示可调整的控件。
-      effortSection.hidden = id !== getComposerModel() || !reasoner;
-      if (!effortSection.hidden) renderEffort();
-      use.hidden = choiceButton.getAttribute("aria-pressed") === "true";
-      details.hidden = false;
-      reposition();
-      details.scrollTop = 0;
-    };
-    const enterDetails = (button) => {
-      showDetails(button);
-      back.focus({ preventScroll: true });
-    };
-    const leavePreview = (event) => {
-      if (event.pointerType === "touch") return;
-      cancelHover();
-      if (!detailsTrigger || menu.dataset.detailSide !== "right") return;
-      // 给指针留出跨过列表和详情之间空隙的时间。
-      hoverTimer = window.setTimeout(() => {
-        if (menu.isConnected && !details.matches(":hover") && !details.contains(document.activeElement)) {
-          hideDetails(false);
-        }
-      }, 240);
-    };
-
-    filter?.addEventListener("input", () => {
-      cancelHover();
-      filterComposerModelMenu(menu, filter.value);
-      if (detailsTrigger) hideDetails(false);
-      else reposition();
-    });
-    menu.addEventListener("keydown", (event) => {
-      const target = event.target;
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        if (event.isComposing) return;
-        event.preventDefault();
-        if (detailsTrigger) hideDetails(true);
-        else closeAndRestore();
-        return;
-      }
-      if (event.key === "ArrowRight" && target.matches("[data-model-choice]")) {
-        event.preventDefault();
-        enterDetails(target.nextElementSibling);
-        return;
-      }
-      if (event.isComposing || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-      if (target === filter && ["Home", "End"].includes(event.key)) return;
-      if (target !== menu && target !== filter && !target.matches("[data-model-choice]")) return;
-      const choice = focusComposerModelChoice(menu, event.key, event.target);
-      if (choice) {
-        event.preventDefault();
-        choice.focus();
-      }
-    });
-    for (const choice of menu.querySelectorAll("[data-model-choice]")) {
-      const row = choice.parentElement;
-      const info = choice.nextElementSibling;
-      choice.addEventListener("click", () => choose(choice));
-      info.addEventListener("click", () => enterDetails(info));
-      row.addEventListener("pointerenter", (event) => {
-        if (event.pointerType === "touch" || menu.dataset.detailSide !== "right") return;
-        cancelHover();
-        if (detailsTrigger === info) return;
-        hoverTimer = window.setTimeout(() => {
-          if (menu.isConnected && row.matches(":hover") && menu.dataset.detailSide === "right") showDetails(info);
-        }, 90);
-      });
-      row.addEventListener("pointerleave", leavePreview);
-    }
-    details.addEventListener("pointerenter", cancelHover);
-    details.addEventListener("pointerleave", leavePreview);
-    for (const button of effortButtons) {
-      button.addEventListener("click", async () => {
-        if (effortSection.hidden || effortSaving || button.dataset.effort === getEffort()) return;
-        const pending = selectEffort(button.dataset.effort);
-        renderEffort();
-        await pending;
-        renderEffort();
-      });
-    }
-    back.addEventListener("click", () => hideDetails(true));
-    use.addEventListener("click", () => {
-      if (detailsTrigger) choose(detailsTrigger.parentElement.querySelector("[data-model-choice]"));
-    });
-    menu.addEventListener("focusout", (event) => {
-      if (event.relatedTarget && !menu.contains(event.relatedTarget) && event.relatedTarget !== trigger) {
-        closeComposerMenu();
-      }
-    });
-    menu.querySelector("[data-go-settings]").addEventListener("click", () => {
-      closeComposerMenu();
+      return { reasoning: isReasoningModel(id), imageInput: declaration === "supported" };
+    },
+    getAppliedModel: getComposerModel,
+    getEffort,
+    isEffortSaving: () => effortSaving,
+    selectModel,
+    selectEffort,
+    close: closeComposerMenu,
+    manageModels() {
       setSettingsPageVisible(true);
       setSettingsTab("models");
-    });
-    const initial = keyboardOpen
-      ? filter || menu.querySelector("[data-model-choice][aria-pressed='true']") || menu.querySelector("[data-model-choice]")
-      : menu;
-    initial.focus({ preventScroll: true });
+    },
   });
 }
 
@@ -4256,12 +3850,13 @@ async function selectModel(id) {
       if (result.error) throw result.error;
       state.selectedModel = model;
     } else {
-      state.pendingModelOverride = model || null;
+      rememberHomeModel(model);
     }
-    refreshComposerModelChip();
+    updateModelGate();
     showToast(model
-      ? "此" + (state.sessionId ? "会话" : "新会话") + "将使用 " + model
+      ? (sessionId ? "当前会话" : "主页和新会话") + "将使用 " + model
       : "已恢复跟随默认模型", "ok");
+    return true;
   } catch (error) {
     showToast("模型切换失败：" + friendlyError(error), "error");
   }
@@ -4272,8 +3867,6 @@ async function selectModel(id) {
 // 因此只有用户显式选择档位时才写进请求体（后端 settings → OWO_REASONING_EFFORT → 请求体）。
 
 const EFFORT_MODES = [
-  { id: "", label: "默认", desc: "跟随模型自身默认" },
-  { id: "minimal", label: "极简", desc: "最快返回" },
   { id: "low", label: "低", desc: "偏速度" },
   { id: "medium", label: "中", desc: "平衡" },
   { id: "high", label: "高", desc: "最深入" },
@@ -4286,13 +3879,13 @@ function getEffort() {
 }
 
 function renderEffortChip() {
-  const mode = EFFORT_MODES.find((item) => item.id === getEffort()) || EFFORT_MODES[0];
+  const mode = EFFORT_MODES.find((item) => item.id === getEffort());
   const text = $("effortChipText");
   const chip = $("effortChip");
-  if (text) text.textContent = mode.id ? `推理 ${mode.label}` : "推理";
+  if (text) text.textContent = mode ? `推理 ${mode.label}` : "推理";
   if (chip) {
-    chip.dataset.effort = mode.id;
-    chip.title = `推理档位：${mode.label}（${mode.desc}）`;
+    chip.dataset.effort = mode?.id || "";
+    chip.title = mode ? `推理档位：${mode.label}（${mode.desc}）` : "思考强度";
   }
   refreshComposerModelChip();
 }
@@ -4300,15 +3893,15 @@ function renderEffortChip() {
 let effortSaving = false;
 
 async function selectEffort(id) {
-  if (effortSaving) return;
+  const mode = EFFORT_MODES.find(item => item.id === id);
+  if (effortSaving || !mode) return;
   effortSaving = true;
   try {
-    const result = await saveSettings({ silent: true, reasoningEffort: id || null });
+    const result = await saveSettings({ silent: true, reasoningEffort: id });
     if (!result.ok) {
       showToast(result.note, "error");
       return;
     }
-    const mode = EFFORT_MODES.find((item) => item.id === id) || EFFORT_MODES[0];
     showToast("推理档位：" + mode.label, "ok");
   } finally {
     effortSaving = false;
@@ -4436,10 +4029,10 @@ const SLASH_COMMANDS = [
   { name: "settings", desc: "打开设置页", run: () => setSettingsPageVisible(true) },
   { name: "help", desc: "查看全部命令", run: () => showSlashHelp() },
   { name: "goal", desc: "打开目标与计划；带描述可填入新目标", run: (args) => openGoalPanel(args) },
-  { name: "plan", desc: "打开任务规划", run: () => openPanelById("project-launcher") },
+  { name: "plan", desc: "发起协作任务：组长、执行员与评审员分工完成", run: () => openCollabTask() },
   { name: "model", desc: "打开模型设置与能力声明", run: () => openModelSettings() },
   { name: "diff", desc: "在右侧检查器查看当前会话文件变更", run: () => openSessionDiff() },
-  { name: "review", desc: "打开评审与产物面板", run: () => openSessionReview() },
+  { name: "review", desc: "查看当前任务的成果与证据", run: () => openSessionReview() },
   { name: "status", desc: "查看本次连接与能力状态", run: () => showConnectionStatus() },
 ];
 
@@ -4521,15 +4114,9 @@ function refreshSlashMenu() {
   if (composerMenuEl) composerMenuEl.dataset.owner = "slash";
 }
 
-/// 执行命令并清空输入框；命令返回 Promise 时静默吞掉错误交由各命令自身提示。
-/// 指定模式新建会话：只影响"这次新建"的请求体，不会把当前会话改掉。
 async function newSessionWithMode(mode) {
-  const target = window.OwoSessionMode ? window.OwoSessionMode.parse(mode) : mode;
-  if (!target) return;
-  state.sessionMode = target;
-  rememberSessionMode(target);
-  refreshComposerModeChip();
-  await newSession();
+  const target = mode && window.OwoSessionMode.parse(mode);
+  if (target) await newSession(undefined, { mode: target });
 }
 
 function openModelSettings() {
@@ -4552,10 +4139,18 @@ function openSessionDiff() {
 }
 
 function openSessionReview() {
-  if (!openPanelById("evidence")) return;
-  if (!state.sessionId) return;
-  const panel = window.OwoPanels?.evidence;
-  panel?.openSession?.(state.sessionId);
+  const sessionId = state.sessionId;
+  if (!sessionId) {
+    showToast("打开一个任务后，才能查看它的成果与证据");
+    return false;
+  }
+  if (currentSessionMode() === "chat") return openEvidence({ mode: "session", id: sessionId, back: "session" });
+  if (document.body.classList.contains("tools-open") || document.body.classList.contains("settings-open") || document.body.classList.contains("panel-open")) {
+    setToolsVisible(false);
+  }
+  if (!document.body.classList.contains("inspector-open")) setTaskDetailsVisible(true);
+  selectInspectorTab("results", true);
+  return true;
 }
 
 function openGoalPanel(objective) {
@@ -4583,14 +4178,16 @@ function openGoalPanel(objective) {
   setTimeout(fill, 0);
 }
 
-function runSlashCommand(command, args = "") {
+function runSlashCommand(command, args = "", { keepDraft = false } = {}) {
   if (!command) return;
   closeSlashMenu();
-  const raw = String($("prompt").value || "");
-  const space = raw.slice(1).search(/\s/);
-  if (space >= 0 && !args) args = raw.slice(space + 2).trim();
-  $("prompt").value = "";
-  updateComposerHint();
+  if (!keepDraft) {
+    const raw = String($("prompt").value || "");
+    const space = raw.slice(1).search(/\s/);
+    if (space >= 0 && !args) args = raw.slice(space + 2).trim();
+    $("prompt").value = "";
+    updateComposerHint();
+  }
   try {
     const result = command.run(args);
     if (result && typeof result.catch === "function") {
@@ -4708,69 +4305,30 @@ function setChipTip(chip, text) {
   chip.setAttribute("aria-label", text);
 }
 
-/// 模型 chip 元信息：档位只在右侧用信号条表示；不匹配时标红，不再挂「深度思考」徽标。
-function updateModelChipMeta() {
+function updateModelChipMeta(catalog = composerModelCatalog()) {
   const chip = $("modelChip");
   if (!chip) return;
   const effort = getEffort();
+  const model = getComposerModel(catalog);
+  const connected = !modelGateMissing(catalog);
+  const needsSwitch = !connected && catalog.entries.length > 0;
   chip.dataset.effort = effort;
   chip.classList.remove("is-reasoner");
   chip.querySelector(".reasoner-badge")?.remove();
-  const missing = modelGateMissing();
-  if (missing) {
-    if (!composerModelCatalog().entries.length) {
-      chip.classList.remove("is-model-incompatible");
-      chip.querySelector(".model-warning-badge")?.remove();
-      setChipTip(chip, "请先在设置中连接模型服务");
-      return;
-    }
-    // 当前模型没有连接，但还有别的可用模型：保持按钮可用，标红提示换一个。
-    const disconnected = (getComposerModel() || "模型") + " · 没有可用连接；点击切换可用模型";
-    chip.classList.add("is-model-incompatible");
-    setChipTip(chip, disconnected);
-    let disconnectedBadge = chip.querySelector(".model-warning-badge");
-    if (!disconnectedBadge) {
-      disconnectedBadge = document.createElement("span");
-      disconnectedBadge.className = "model-warning-badge";
-      chip.appendChild(disconnectedBadge);
-    }
-    disconnectedBadge.textContent = "未连接";
-    return;
+  chip.classList.toggle("is-model-incompatible", needsSwitch);
+  const effortMode = EFFORT_MODES.find(mode => mode.id === effort);
+  const tip = connected
+    ? window.OwoModelDisplay.describe(model).name + (isReasoningModel(model) && effortMode ? " · 思考强度 " + effortMode.label : "") + " · 点击切换模型"
+    : needsSwitch ? model + " · 没有可用连接；点击切换模型" : "请先在设置中连接模型服务";
+  setChipTip(chip, tip);
+  let badge = chip.querySelector(".model-warning-badge");
+  if (needsSwitch && !badge) {
+    badge = document.createElement("span");
+    badge.className = "model-warning-badge";
+    badge.textContent = "需切换";
+    chip.appendChild(badge);
   }
-  const model = getComposerModel();
-  const reasoner = isReasoningModel(model);
-  const registry = window.OwoProviderPresets;
-  const settings = state.settings || {};
-  const preset = registry && registry.presets
-    ? ModelRouting.findProviderPreset(settings.runtime && settings.runtime.provider, registry.presets(),
-        settings.provider && settings.provider.base_url) : null;
-  const select = $("settingsModel");
-  const custom = !!(select && Array.from(select.options).some((option) =>
-    option.value === model && option.dataset.custom === "1"));
-  const connectionPreset = custom
-    ? ModelRouting.findModelProviderPreset(model, loadCustomModels(),
-        settings.runtime && settings.runtime.provider, registry.presets(),
-        settings.provider && settings.provider.base_url)
-    : null;
-  const supportedModels = (connectionPreset || preset)?.models || [];
-  const compatibility = ModelRouting.providerModelCompatibility(model, supportedModels, custom);
-  const incompatible = compatibility.known && !compatibility.compatible;
-  chip.classList.toggle("is-model-incompatible", incompatible);
-  const effortMode = EFFORT_MODES.find((mode) => mode.id === effort) || EFFORT_MODES[0];
-  const chipLabel = incompatible
-    ? model + " 不在当前服务商 " + ((preset && (preset.label || preset.id)) || "当前服务商") +
-      " 的可用清单中；发送可能失败，点击切换兼容模型"
-    : model + (reasoner ? " · 思考强度 " + effortMode.label : " · 直接回答") + "；点击切换模型";
-  // 悬浮直接显示当前模型与思考强度；无障碍名称同步更新。
-  setChipTip(chip, chipLabel);
-  let warningBadge = chip.querySelector(".model-warning-badge");
-  if (incompatible && !warningBadge) {
-    warningBadge = document.createElement("span");
-    warningBadge.className = "model-warning-badge";
-    chip.appendChild(warningBadge);
-  }
-  if (incompatible) warningBadge.textContent = "需切换";
-  else if (warningBadge) warningBadge.remove();
+  if (!needsSwitch) badge?.remove();
 }
 
 /// 读取当前端点真实提供的模型列表；失败时保留预设列表，不阻塞设置页。
@@ -4801,7 +4359,7 @@ function hydrateRemoteModels() {
 /// 判定顺序：runtime.provider（核心识别出的服务商 id）→ settings.provider.base_url.
 function syncProviderModels(presetOverride) {
   const registry = window.OwoProviderPresets;
-  const ready = !(typeof modelGateMissing === "function" && modelGateMissing());
+  const ready = Boolean(getDefaultModel());
   const select = $("settingsModel");
   if (!registry || !select || typeof registry.presets !== "function") return;
   const settings = state.settings || {};
@@ -4926,7 +4484,7 @@ function renderCustomModels() {
   const storage = $("customModelStorageState");
   const modelProblem = window.OwoCustomModels.status().problem;
   if (storage) storage.textContent = modelProblem === "credentials/unlock_failed"
-    ? "有模型的密钥在当前环境解不开（常见于旧机器或旧凭据留下的密文）。请在下方编辑该模型、重新填写 API Key 保存一次。"
+    ? "请编辑下方标有「需要重新填写密钥」的连接，填写 API Key 后保存。"
     : modelProblem ? "部分旧配置尚未迁移或凭据存储不可用。原数据已保留，请检查桌面核心与加密存储。" : "模型配置跨重启保存；密钥由桌面壳加密托管，不返回给页面。";
   const select = $("settingsModel");
   for (const option of [...select.options]) {
@@ -4935,22 +4493,24 @@ function renderCustomModels() {
   for (const model of models) {
     const option = document.createElement("option");
     option.value = model.id;
-    option.textContent = model.label || model.id;
+    option.textContent = window.OwoModelDisplay.label(model.id, model.label);
     option.dataset.custom = "1";
     select.appendChild(option);
   }
   if (!models.length) {
-    list.innerHTML = '<div class="sub">暂无额外模型连接，普通使用无需添加。</div>';
+    list.innerHTML = '<div class="sub">暂无额外模型。</div>';
     return;
   }
   list.innerHTML = "";
   for (const model of models) {
     const row = document.createElement("div");
     row.className = "model-row";
+    const displayName = window.OwoModelDisplay.label(model.id, model.label);
+    const keyStatus = model.unlockFailed ? " ｜ 需要重新填写密钥" : model.hasKey ? " ｜ 已加密存储" : "";
     row.innerHTML = `
       <div class="model-row-main">
-        <strong>${esc(model.label || model.id)}</strong>
-        <span class="sub">${esc(model.id)} ｜ ${esc(model.apiFormat === "anthropic" ? "Anthropic" : "OpenAI 兼容")} ｜ ${esc(model.baseUrl || "默认端点")}${model.hasKey ? " ｜ 已加密存储" : ""} ｜ ${esc(ModelRouting.imageInputLabel(ModelRouting.customImageInputDeclaration(model)))}</span>
+        <strong>${esc(displayName)}</strong>
+        <span class="sub">${esc(model.id)} ｜ ${esc(model.apiFormat === "anthropic" ? "Anthropic" : "OpenAI 兼容")} ｜ ${esc(model.baseUrl || "默认端点")}${keyStatus} ｜ ${esc(ModelRouting.imageInputLabel(ModelRouting.customImageInputDeclaration(model)))}</span>
       </div>
       <div class="model-row-actions">
         <button type="button" class="ghost" data-act="default">设为默认</button>
@@ -4959,20 +4519,21 @@ function renderCustomModels() {
       </div>`;
     row.querySelector('[data-act="default"]').addEventListener("click", async () => {
       select.value = model.id;
-      await saveSettings();
-      showToast(`默认模型已切换为 ${model.label || model.id}`, "ok");
+      const result = await saveSettings({ defaultModelChanged: true });
+      if (result.ok) showToast(`默认模型已切换为 ${displayName}`, "ok");
     });
     row.querySelector('[data-act="edit"]').addEventListener("click", () => openCustomModelDialog(model));
     row.querySelector('[data-act="remove"]').addEventListener("click", () =>
       confirmModal({
         title: "移除自定义模型",
-        message: `确定移除「${model.label || model.id}」？该操作只影响本机设置。`,
+        message: `确定移除「${displayName}」？该操作只影响本机设置。`,
         confirmText: "移除",
         kind: "danger",
         onConfirm: async () => {
           await window.OwoCustomModels.remove(model.id);
           state.settings.custom_models = loadCustomModels();
           renderCustomModels();
+          updateModelGate();
           showToast("已移除自定义模型", "ok");
         },
       })
@@ -5053,7 +4614,7 @@ function openCustomModelDialog(existing) {
           <span class="sub">能力未知或不支持时拒绝图片；连通性测试不会验证图片理解。</span>
         </label>
         <label class="field-label">API 密钥（桌面壳加密保存，不进入浏览器存储）
-          <input type="password" id="cmKey" autocomplete="new-password" placeholder="${model.hasKey ? "已加密保存，留空保留" : "填写此端点的密钥"}">
+          <input type="password" id="cmKey" autocomplete="new-password" placeholder="${model.unlockFailed ? "旧密钥无法解锁，请重新填写" : model.hasKey ? "已加密保存，留空保留" : "填写此端点的密钥"}">
         </label>
         <details class="form-advanced">
           <summary>高级配置</summary>
@@ -5108,7 +4669,7 @@ function openCustomModelDialog(existing) {
       {
         label: existing ? "保存修改" : "添加模型",
         kind: "primary",
-        onClick: async ({ close }) => {
+        onClick: async ({ body, close }) => {
           const id = $("cmId").value.trim();
           if (!id) {
             showToast("请填写模型 ID", "error");
@@ -5132,13 +4693,26 @@ function openCustomModelDialog(existing) {
           };
           try { ModelRouting.buildCustomModelConnection(id, [next], {}); }
           catch (error) { showToast(error.message, "error"); return; }
+          const apiKey = $("cmKey").value.trim();
+          if (existing?.unlockFailed && !apiKey) {
+            showToast("请重新填写此模型的 API Key", "error");
+            return;
+          }
           try {
-            await window.OwoCustomModels.upsert(next, $("cmKey").value.trim(), existing?.id);
+            await window.OwoCustomModels.upsert(next, apiKey, existing?.id);
             $("cmKey").value = "";
             state.settings = state.settings || {};
             state.settings.custom_models = loadCustomModels();
-          } catch (error) { showToast("模型未保存：" + friendlyError(error), "error"); return; }
+          } catch (error) {
+            const message = window.OwoCustomModels.saveErrorMessage(error) || "模型未保存：" + friendlyError(error);
+            const result = body.querySelector("#cmTestResult");
+            result.hidden = false;
+            result.textContent = message;
+            showToast(message, "error");
+            return;
+          }
           renderCustomModels();
+          updateModelGate();
           close();
           showToast(`已保存额外模型连接 ${next.label}`, "ok");
         },
@@ -5162,13 +4736,12 @@ function openCustomModelDialog(existing) {
   }
   fillPresetOptions();
 }
-$("modeChip").addEventListener("click", () => openModeMenu());
 $("promptChip").addEventListener("click", async () => {
   await loadPromptPresets();
   openPromptMenu();
 });
 loadPromptPresets();
-// 初始显示按当前状态（未建会话时恢复上次选择，默认 Agent）。
+// 初始显示恢复上次入口，首次打开默认对话。
 restoreSessionModePreference();
 refreshComposerModeChip();
 $("mediaBtn").addEventListener("click", () => openMediaMenu());
@@ -5226,7 +4799,7 @@ $("settingsModel").addEventListener("change", () => {
     return;
   }
   settingsModelPrevious = select.value;
-  saveSettings();
+  saveSettings({ defaultModelChanged: true });
 });
 
 // 本地偏好：select / toggle → LOCAL_PREFS（仅本机生效）
@@ -5368,6 +4941,7 @@ async function saveSettings(options = {}) {
     });
     const note = `设置已保存：${(resp && resp.note) || "ok"}`;
     if (!options.silent) showToast(note, "ok");
+    if (options.defaultModelChanged) rememberHomeModel("");
     await refreshSettings();
     return { ok: true, note };
   } catch (error) {
@@ -5410,7 +4984,7 @@ function renderPresetInfo() {
   $("presetModel").textContent = preset.model || "（不指定，保持当前模型）";
   $("presetKeyEnv").textContent = preset.keyEnv || "（本地端点无需密钥）";
   $("presetCmdPreview").textContent = command || "（自定义端点无预设命令）";
-  $("presetHint").textContent = `${preset.note ? preset.note + " " : ""}选预设会填入上方端点与模型，密钥填在「API 密钥」后点「保存配置」。`;
+  $("presetHint").textContent = preset.note || "";
   renderPresetPromo(preset);
   updatePresetApplyAvailability(preset);
   // 预设一键填入表单：端点 + 默认模型，用户只需补密钥。
@@ -5470,7 +5044,7 @@ function renderPresetPromo(preset) {
   const until = promo.until ? `（至 ${esc(promo.until)}）` : "";
   const trial = preset.trialKeyVia
     ? "试用密钥由桌面端托管，点「启用免费试用」直接写入本机配置"
-    : "未内置试用密钥：请在下方「API 密钥」填入自己的 key";
+    : "请在「API 密钥」填入你领取的密钥";
   const site = promo.siteUrl
     ? ` · <a href="${escapeAttribute(promo.siteUrl)}" target="_blank" rel="noreferrer">去中转站领 key</a>`
     : "";
@@ -5867,7 +5441,7 @@ function initProviderPresets() {
       return;
     }
     modelSelect.value = preset.model;
-    const result = await saveSettings({ silent: true });
+    const result = await saveSettings({ silent: true, defaultModelChanged: true });
     $("presetHint").textContent = result.ok
       ? `已保存模型 ${preset.model}（下一回合生效，无需重启；若终端里设了 OPENAI_MODEL，此处会覆盖它）。`
       : result.note;
@@ -5909,39 +5483,37 @@ function providerGateMissing() {
   return true;
 }
 
-function modelGateMissing() {
-  if (loadCustomModels().some((item) => item.id === getComposerModel())) return false;
-  return providerGateMissing();
+function modelGateMissing(catalog = composerModelCatalog()) {
+  return !catalog.entries.some(entry => entry.id === getComposerModel(catalog));
 }
 
-// 模型菜单/触发按钮的候选：只列真正能用的模型。
-//   * 独立连接（用户配置过、带端点/密钥）永远可用；
-//   * 服务商预设模型只有在该服务商已就绪时才可用，且只取当前服务商的清单。
-// 不能直接照搬设置页的 <select>：它会把 provider-presets 里的整份目录都塞进来，
-// 用户只配了一个 deepseek-flash，却会看到一串没有连接的模型可选。
 function composerModelCatalog() {
-  const customModels = loadCustomModels().filter((model) => !model.disabled);
-  const registry = window.OwoProviderPresets;
   const settings = state.settings || {};
   const runtime = settings.runtime || {};
-  const presets = registry && registry.presets ? registry.presets() : [];
+  const presets = window.OwoProviderPresets?.presets?.() || [];
   const providerReady = !providerGateMissing();
-  const activePreset = registry && registry.presets
-    ? ModelRouting.findProviderPreset(runtime.provider, presets,
-        settings.provider && settings.provider.base_url)
-    : null;
+  const baseUrl = String(settings.provider?.base_url || "").trim();
+  const activePreset = ModelRouting.findProviderPreset(runtime.provider, presets, baseUrl);
   const entries = [];
+  const customModels = [];
   const seen = new Set();
-  for (const model of customModels) {
-    const id = String(model.id || "").trim();
+  for (const record of loadCustomModels()) {
+    const id = record.id;
     if (!id || seen.has(id)) continue;
+    // A deleted custom id must not be routed through the default provider.
     seen.add(id);
-    entries.push({ id, label: model.label || id, custom: true });
+    const connection = ModelRouting.configuredCustomModelConnection(record, providerReady ? baseUrl : "");
+    if (!connection) continue;
+    customModels.push(record);
+    entries.push({ id, label: record.label || id, custom: true, connection });
   }
-  if (providerReady && activePreset) {
-    for (const raw of activePreset.models || []) {
+  if (providerReady) {
+    const remote = window.OwoRemoteModels;
+    const remoteIds = remote?.baseUrl === baseUrl.toLowerCase().replace(/\/+$/, "") ? remote.ids : null;
+    const providerIds = remoteIds?.length ? remoteIds : activePreset?.models;
+    for (const raw of providerIds?.length ? providerIds : [ModelRouting.effectiveDefaultModel(settings)]) {
       const id = String(raw || "").trim();
-      if (!id || seen.has(id)) continue;
+      if (!id || id === "default" || seen.has(id)) continue;
       seen.add(id);
       entries.push({ id, label: id, custom: false, preset: activePreset });
     }
@@ -5968,9 +5540,8 @@ function updateModelGate() {
       }
     }
   }
-  const send = $("sendBtn");
-  if (send) send.disabled = missing;
   document.body.classList.toggle("model-gate-active", missing);
+  updateComposerRunning();
   updatePresetApplyAvailability();
   if (typeof syncProviderModels === "function") syncProviderModels();
   else refreshComposerModelChip();
@@ -6101,13 +5672,13 @@ function applyTheme(theme) {
   if (appearanceTheme && LOCAL_PREFS.theme !== "system") appearanceTheme.value = dark ? "dark" : "light";
   $("themeToggle").textContent = dark ? "☀" : "☾";
   $("themeToggle").title = dark ? "切换白色主题" : "切换深色主题";
-  // 主题按钮用线性图标（与其余图标同一笔触），文字符号在不同字体下粗细不一。
-  const themeIcon = dark
-    ? '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.9"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1"/></svg>'
-    : '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg>';
   const side = $("themeToggleSide");
   if (side) {
-    side.innerHTML = themeIcon;
+    // 与侧栏图标共用 20 × 20 坐标和 1.5 描边。
+    const shape = dark
+      ? '<circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.75M10 15.75v1.75M2.5 10h1.75M15.75 10h1.75M4.7 4.7l1.25 1.25M14.05 14.05l1.25 1.25M4.7 15.3l1.25-1.25M14.05 5.95l1.25-1.25"/>'
+      : '<path d="M16.5 12A7 7 0 0 1 8 3.5a7 7 0 1 0 8.5 8.5z"/>';
+    side.innerHTML = '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + shape + '</svg>';
     // 侧栏图标轨用 CSS 提示（读 aria-label），不再设原生 title，避免两层提示叠加。
     side.removeAttribute("title");
     side.setAttribute("aria-label", $("themeToggle").title);
@@ -6291,14 +5862,14 @@ document.addEventListener("click", (event) => {
 }, true);
 window.addEventListener("resize", () => {
   if (!window.matchMedia("(max-width: 860px)").matches) setMobileSidebarOpen(false);
-  if (composerMenuEl?.dataset.owner === "model") positionComposerModelMenu($("modelChip"), composerMenuEl);
+  if (composerMenuEl?.dataset.owner === "model") composerMenuEl.dispatchEvent(new Event("model-menu-resize"));
 });
 // 会话、工具与设置三态由 core/workbench-view.js 唯一维护；本文件保留兼容调用名。
 const workbenchView = window.OwoWorkbenchView.create({
   body: document.body,
   toggleButton: $("toggleTools"),
   clearToolGroups: () => clearCodexGroup(),
-  scrollSettings: () => document.querySelector("#sidebar section.settings-section")?.scrollIntoView({ block: "start" }),
+  scrollSettings: () => { $("sidebar").scrollTop = 0; },
   replaceRoute: (route) => window.OwoWorkbenchView.replaceRouteHash(window.location, window.history, route, true),
   leavePanel: () => unmountActivePanel(),
 });
@@ -6363,6 +5934,16 @@ function openToolsView() {
   setToolsVisible(true);
   void refreshPluginSkillOverview();
 }
+// 设置 → 插件与技能 → 已安装插件与本机技能：直接进入工具页的插件分组。
+function openToolsGroup(group) {
+  clearCodexGroup();
+  if (group) document.body.classList.add(`tools-group-${group}`);
+  setToolsVisible(true);
+  void refreshPluginSkillOverview();
+  syncToolsJump();
+  const sidebar = $("sidebar");
+  if (sidebar) sidebar.scrollTop = 0;
+}
 for (const button of document.querySelectorAll("[data-codex-group]")) {
   button.addEventListener("click", () => {
     const group = button.dataset.codexGroup;
@@ -6380,20 +5961,35 @@ for (const button of document.querySelectorAll("[data-codex-group]")) {
     syncToolsJump();
   });
 }
-$("sidebarHome")?.addEventListener("click", showHomeView);
+$("sidebarHome")?.addEventListener("click", () => {
+  if (document.body.classList.contains("settings-open")) {
+    setSettingsPageVisible(false);
+    $("prompt")?.focus();
+    return;
+  }
+  showHomeView({ preserveSelection: true });
+});
+$("sessionHeaderBack")?.addEventListener("click", () => {
+  showHomeView({ focus: false, preserveSelection: true });
+  $("modeSwitch")?.querySelector('[aria-selected="true"]')?.focus();
+});
 for (const button of document.querySelectorAll("[data-workbench-panel]")) {
   button.addEventListener("click", () => openPanelById(button.dataset.workbenchPanel));
 }
-// Ctrl+K 只聚焦工作台的页面搜索，不再弹出与导航重复的“全部功能”清单。
-function focusWorkbenchSearch() {
-  const current = $("panelSearch");
-  if (!current || current.offsetParent === null) openPanelById("home");
-  const input = $("panelSearch");
-  if (input) {
-    input.focus();
-    input.select?.();
-  }
+for (const button of document.querySelectorAll("[data-session-evidence]")) {
+  button.addEventListener("click", openSessionReview);
 }
+$("taskResultFilesBtn")?.addEventListener("click", openSessionDiff);
+// 输入框下方的「文件」看当前会话的变更；未打开会话时原位提示，不跳到全局成果页。
+$("trayFilesBtn")?.addEventListener("click", () => openSessionDiff());
+// 设置分类里的入口：打开对应页面，页面标题栏提供返回该分类的入口。
+document.addEventListener("click", event => {
+  const button = event.target instanceof Element ? event.target.closest("[data-settings-page]") : null;
+  if (!button) return;
+  const id = button.dataset.settingsPage;
+  if (id === "tools-plugins") { openToolsGroup("system"); return; }
+  openPanelById(id, { direct: true, tab: button.dataset.settingsPageTab || "" });
+});
 // 工具入口：侧栏按钮与搜索里的「工具」共用一个绑定，codexToolsEntry 走到功能搜索。
 function bindToolsEntry(id) {
   const button = $(id);
@@ -6409,37 +6005,12 @@ bindToolsEntry("sidebarToolsBtn");
 $("codexSettingsEntry").addEventListener("click", () => setSettingsPageVisible(true));
 $("codexViewBack").addEventListener("click", () => setSettingsPageVisible(false));
 $("inspectorToggle").addEventListener("click", () => setTaskDetailsVisible(!document.body.classList.contains("inspector-open")));
-const startNewConversation = () => {
-  setSettingsPageVisible(false);
-  // 不预建空会话：先回到首页，首次发送时 sendPrompt 再按需创建。
-  // 这样侧栏不会堆满「未命名任务」，也不需要为每条空记录等一次网络往返。
-  showHomeView({ keepMode: true });
-};
-$("railNewChat")?.addEventListener("click", startNewConversation);
-$("newChatTop")?.addEventListener("click", startNewConversation);
-$("sidebarNewChat")?.addEventListener("click", startNewConversation);
+const startNewConversation = () => showHomeView();
+for (const id of ["railNewChat", "newChatTop", "sidebarNewChat", "newSession"]) {
+  $(id)?.addEventListener("click", startNewConversation);
+}
 $("workbenchReturnChat")?.addEventListener("click", () => setToolsVisible(false));
 $("settingsBackBtn")?.addEventListener("click", () => setSettingsPageVisible(false));
-const modeSwitch = $("modeSwitch");
-if (modeSwitch) {
-  const modeTabs = Array.from(modeSwitch.querySelectorAll("[data-mode-switch]"));
-  const setModeTab = (mode) => {
-    setSessionMode(mode);
-    modeTabs.forEach((tab) => {
-      const active = tab.dataset.modeSwitch === mode;
-      tab.classList.toggle("is-active", active);
-      tab.setAttribute("aria-selected", String(active));
-      tab.tabIndex = active ? 0 : -1;
-    });
-    modeSwitch.dataset.activeMode = mode;
-    syncProjectChip();
-  };
-  setModeTab(modeSwitch.querySelector('[aria-selected="true"]')?.dataset.modeSwitch || "chat");
-  modeSwitch.addEventListener("click", (event) => {
-    const tab = event.target.closest?.("[data-mode-switch]");
-    if (tab) setModeTab(tab.dataset.modeSwitch || "chat");
-  });
-}
 // 功能页内主侧栏常驻：在功能页点会话或「新对话」，先回到对话视图，再交给原有处理器。
 document.addEventListener("click", (event) => {
   if (!document.body.classList.contains("panel-open")) return;
@@ -6455,7 +6026,7 @@ $("taskStatusPill").addEventListener("click", () => {
 $("taskDetailsClose").addEventListener("click", () => { setTaskDetailsVisible(false); $("inspectorToggle").focus(); });
 $("taskDetailReview").addEventListener("click", () => {
   setTaskDetailsVisible(false);
-  const target = state.pendingQuestion ? document.querySelector(".msg.question") : $("approvalBar");
+  const target = currentTurn()?.pendingQuestion ? sessionView(state.sessionId).querySelector(".msg.question:not(.is-answered)") : $("approvalBar");
   target?.scrollIntoView({ block: "nearest" }); target?.querySelector("button,input,textarea")?.focus();
 });
 $("taskAdvanced").addEventListener("toggle", () => {
@@ -6504,6 +6075,12 @@ function dismissToast(text) {
 
 // 菜单项图标（与侧栏同一套 16px 线性图标）
 const MENU_ICONS = {
+  rename:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="m3 10.6-.6 3 3-.6 7.6-7.6a1.55 1.55 0 0 0-2.2-2.2zM9.6 4.4l2 2"/></svg>',
+  archive:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 6.3v6.3h9.6V6.3M2.4 3.2h11.2v3.1H2.4zM6.6 9h2.8"/></svg>',
+  delete:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.5h10.4M6.3 4.5V2.7h3.4v1.8M4.1 4.5l.6 8.7h6.6l.6-8.7M6.7 7.1v3.6m2.6-3.6v3.6"/></svg>',
   newChat:
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>',
   folder:
@@ -6544,6 +6121,14 @@ const MENU_ICONS = {
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 13.2H3.6c-.66 0-1.2-.54-1.2-1.2V4c0-.66.54-1.2 1.2-1.2h2.8M10.4 11 13.2 8l-2.8-3M13.2 8H6"/></svg>',
   pet:
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.1 9.5c-1.1 0-1.9-.9-1.9-2s.8-2 1.9-2 1.9.9 1.9 2-.8 2-1.9 2zM10.9 9.5c1.1 0 1.9-.9 1.9-2s-.8-2-1.9-2-1.9.9-1.9 2 .8 2 1.9 2zM6.7 5.4c.9 0 1.6-.9 1.6-1.9S7.6 1.6 6.7 1.6 5.1 2.5 5.1 3.5s.7 1.9 1.6 1.9zM9.3 5.4c.9 0 1.6-.9 1.6-1.9s-.7-1.9-1.6-1.9S7.7 2.5 7.7 3.5s.7 1.9 1.6 1.9z"/><path d="M8 8.4c-1.9 0-3.4 1.3-3.4 2.9 0 1.1.9 1.8 1.9 1.8.6 0 1-.3 1.5-.3s.9.3 1.5.3c1 0 1.9-.7 1.9-1.8 0-1.6-1.5-2.9-3.4-2.9z"/></svg>',
+  team:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.8" cy="5.4" r="2"/><path d="M2.4 13v-.4a3.4 3.4 0 0 1 6.8 0v.4"/><circle cx="11.4" cy="6.2" r="1.6"/><path d="M10.6 9.4a2.8 2.8 0 0 1 3.2 2.8v.8"/></svg>',
+  history:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.4 2.6v2.6H5"/><path d="M8 5.2V8l2 1.3"/></svg>',
+  delivery:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.9 13.6 5v6L8 14.1 2.4 11V5z"/><path d="m2.6 5.1 5.4 3 5.4-3M8 8.1v5.8"/></svg>',
+  device:
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.8" width="12" height="8.4" rx="1.2"/><path d="M5.8 13.6h4.4"/></svg>',
 };
 
 const menuPopover = $("menuPopover");
@@ -6567,6 +6152,7 @@ function buildMenuItems(items) {
         `<span class="menu-profile-avatar" aria-hidden="true">${esc(item.profile.initial || "")}</span>` +
         `<span class="menu-profile-copy"><strong>${esc(item.profile.name || "")}</strong>` +
         `<span>${esc(item.profile.meta || "")}</span></span>`;
+      if (item.profile.color) profile.firstElementChild.style.setProperty("--owo-avatar-bg", item.profile.color);
       frag.appendChild(profile);
       continue;
     }
@@ -6587,7 +6173,7 @@ function buildMenuItems(items) {
       `${item.shortcut ? `<span class="menu-shortcut">${esc(item.shortcut)}</span>` : ""}` +
       `${item.hint ? `<span class="menu-hint">${esc(item.hint)}</span>` : ""}`;
     button.addEventListener("click", () => {
-      closeMenu();
+      closeMenu({ restoreFocus: true });
       if (item.action) item.action();
     });
     frag.appendChild(button);
@@ -6596,7 +6182,11 @@ function buildMenuItems(items) {
 }
 
 function openMenuAt(anchor, items) {
+  closeSessionTitleMenu();
+  if (anchor.id === "sessionTitleButton") menuPopover.setAttribute("aria-labelledby", anchor.id);
   menuPopover.innerHTML = "";
+  // 账户菜单使用独立的紧凑样式；须在测量尺寸前切换，定位才准确。
+  menuPopover.classList.toggle("account-menu", anchor.id === "codexUserCard");
   menuPopover.appendChild(buildMenuItems(items));
   menuPopover.classList.remove("hidden");
   menuPopover.setAttribute("aria-hidden", "false");
@@ -6618,15 +6208,71 @@ function openMenuAt(anchor, items) {
   }
 }
 
-function closeMenu() {
+function closeMenu({ restoreFocus = false } = {}) {
+  const titleTrigger = menuAnchor?.id === "sessionTitleButton" ? menuAnchor : null;
+  if (titleTrigger) {
+    titleTrigger.setAttribute("aria-expanded", "false");
+    menuPopover.removeAttribute("aria-labelledby");
+  }
   menuPopover.classList.add("hidden");
+  menuPopover.classList.remove("account-menu");
   menuPopover.setAttribute("aria-hidden", "true");
   menuPopover.innerHTML = "";
   menuAnchor = null;
   for (const button of document.querySelectorAll(".menubar-menu-btn")) {
     button.classList.remove("open");
   }
+  if (restoreFocus) titleTrigger?.focus();
 }
+
+function closeSessionTitleMenu() {
+  if (menuAnchor?.id === "sessionTitleButton") closeMenu();
+}
+
+function openSessionTitleMenu(anchor, last = false) {
+  const id = state.sessionId;
+  if (!id) return;
+  const session = state.sessionIndex?.find(item => item.id === id)
+    || { id, mode: currentSessionMode(), ...state.sessionMeta.get(id) };
+  closeComposerMenu();
+  closeSessionMenus();
+  const action = (name) => () => runSessionAction(name, session);
+  openMenuAt(anchor, [
+    { icon: MENU_ICONS.rename, label: "重命名", action: action("rename") },
+    { icon: owoPinIcon(), label: session.pinned ? "取消置顶" : "置顶", action: action("pin") },
+    { icon: MENU_ICONS.archive, label: session.archived ? "取消归档" : "归档", action: action("archive") },
+    { sep: true },
+    { icon: MENU_ICONS.delete, label: "删除", danger: true, action: action("delete") },
+  ]);
+  anchor.setAttribute("aria-expanded", "true");
+  const buttons = menuPopover.querySelectorAll('[role="menuitem"]');
+  buttons[last ? buttons.length - 1 : 0]?.focus();
+}
+
+$("sessionTitleButton")?.addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  if (menuAnchor === button) closeMenu({ restoreFocus: true });
+  else openSessionTitleMenu(button);
+});
+$("sessionTitleButton")?.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  openSessionTitleMenu(event.currentTarget, event.key === "ArrowUp");
+});
+menuPopover.addEventListener("keydown", (event) => {
+  if (menuAnchor?.id !== "sessionTitleButton") return;
+  if (event.key === "Tab") {
+    closeMenu({ restoreFocus: true });
+    return;
+  }
+  if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+  const items = [...menuPopover.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+  const index = items.indexOf(document.activeElement);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+    : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+  event.preventDefault();
+  items[next]?.focus();
+});
 
 // 打开系统原生文件夹选择器（由同机核心服务代劳；取消返回空路径）。
 // 服务暂不支持该端点时退回手动打开工作区分组，保证旧版本可用。
@@ -6656,7 +6302,7 @@ const workspaceSelection = window.OwoWorkspaceRouting.createWorkspaceSelectionCo
     // 避免芯片已是新工作区、标题仍停在上一个会话的工作区。
     const active = (state.sessionIndex || []).find((session) => session.id === state.sessionId);
     const activeWorkspace = String(active?.workspace || "").trim();
-    if (activeWorkspace && path && workspacePathKey(activeWorkspace) !== workspacePathKey(path)) {
+    if (currentSessionMode() === "agent" && activeWorkspace && path && workspacePathKey(activeWorkspace) !== workspacePathKey(path)) {
       showHomeView();
     }
     // 当前工作区的分组应排在列表最前；切换后重排一次，避免旧工作区仍占首行。
@@ -6719,14 +6365,13 @@ async function pickDirectory() {
 async function clearWorkspaceSelection() {
   try { await shellInvoke("clear_workspace"); } catch (_) { /* 旧壳没有该命令时仍清理本页状态 */ }
   localStorage.removeItem("owo.workspace");
-  localStorage.removeItem("owo.lastSession");
-  state.sessionWorkspace = "";
+  rememberModeSession("agent", null);
   const input = $("workspace");
   if (input) {
     input.value = "";
     input.dispatchEvent(new Event("change"));
   }
-  showHomeView({ keepMode: true });
+  if (currentSessionMode() === "agent") showHomeView();
   syncProjectChip();
   showToast("已取消工作区选择；未选择工作区时不会新建任务", "ok");
 }
@@ -6841,7 +6486,7 @@ async function createProjectWorkspace() {
     }
     // Keep a model explicitly selected for the next session; newSession consumes and clears it.
     phase = "session";
-    await newSession();
+    await newSession(undefined, { mode: "agent" });
     showToast("项目工作区已创建并打开：" + result.path, "ok");
   } catch (error) {
     if (workspaceSelection.isCurrent(revision)) {
@@ -6865,7 +6510,8 @@ function copyLastReply() {
 
 const MENU_DEFS = {
   file: () => [
-    { icon: MENU_ICONS.newChat, label: "新对话", shortcut: "Ctrl+N", action: () => startNewConversation() },
+    { icon: MENU_ICONS.newChat, label: currentSessionMode() === "chat" ? "新建对话" : "新建任务", shortcut: "Ctrl+N", action: startNewConversation },
+    { icon: MENU_ICONS.team, label: "新建协作任务…", action: () => openCollabTask() },
     { icon: MENU_ICONS.folder, label: "打开文件夹…", shortcut: "Ctrl+O", action: () => pickDirectory() },
     { sep: true },
     {
@@ -6918,6 +6564,11 @@ const MENU_DEFS = {
     { sep: true },
     { icon: MENU_ICONS.info, label: "关于 OwO Agent", action: () => showAboutVersion() },
   ],
+  // OwOBot 的协作入口与任务记录使用同一条任务流程。
+  owobot: () => [
+    { icon: MENU_ICONS.team, label: "新建协作任务…", action: () => openCollabTask({ back: "owobot" }) },
+    { icon: MENU_ICONS.history, label: "协作任务记录", action: () => openPanelById("owobot-history") },
+  ],
 };
 
 // 打开「帮助与关于」面板（快捷键表 / 能力面速览 / 文档 / 许可 / 诊断）。
@@ -6964,25 +6615,37 @@ for (const button of document.querySelectorAll(".menubar-menu-btn")) {
 
 // 左下用户卡菜单（设置 / 桌宠 / 使用情况和计费 / 重连 / 退出登录）
 const userCard = $("codexUserCard");
+// 账户菜单专用线性图标：统一 24 栅格、线宽 2，按 18px 渲染时视觉线宽约 1.5px。
+// 共享的 MENU_ICONS 仍供其他菜单使用，因此不改它。
+const accountMenuIcon = (body) =>
+  `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const ACCOUNT_MENU_ICONS = {
+  settings: accountMenuIcon('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'),
+  pet: accountMenuIcon('<circle cx="4.6" cy="10.4" r="1.8"/><circle cx="8.9" cy="5.2" r="1.8"/><circle cx="15.1" cy="5.2" r="1.8"/><circle cx="19.4" cy="10.4" r="1.8"/><path d="M12 11.6c-2.7 0-5.6 3.5-5.6 6 0 1.6 1.1 2.5 2.6 2.5 1.2 0 2-.6 3-.6s1.8.6 3 .6c1.5 0 2.6-.9 2.6-2.5 0-2.5-2.9-6-5.6-6z"/>'),
+  usage: accountMenuIcon('<path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/>'),
+  reconnect: accountMenuIcon('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'),
+  logout: accountMenuIcon('<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>'),
+};
 function openUserMenu() {
+  const avatarColor = userCard.querySelector(".codex-avatar")?.style.getPropertyValue("--owo-avatar-bg") || "";
   openMenuAt(userCard, [
-    { profile: { initial: "用", name: "用户1", meta: "本地账户" } },
+    { profile: { initial: "用", name: "用户1", meta: "本地账户", color: avatarColor } },
+    { sep: true },
     {
-      icon: MENU_ICONS.gear,
+      icon: ACCOUNT_MENU_ICONS.settings,
       label: "设置",
       shortcut: "Ctrl+,",
       action: () => setSettingsPageVisible(true),
     },
     {
-      icon: MENU_ICONS.pet,
+      icon: ACCOUNT_MENU_ICONS.pet,
       label: "桌面桌宠",
       hint: petLinkState.effective === true ? "已显示" : "已隐藏",
       action: () => { void toggleDesktopPet(); },
     },
     {
-      icon: MENU_ICONS.chart,
+      icon: ACCOUNT_MENU_ICONS.usage,
       label: "使用情况和计费",
-      hint: "设置页",
       action: () => {
         setSettingsPageVisible(true);
         setTimeout(() => $("usagePanel")?.scrollIntoView({ block: "center", behavior: "smooth" }), 80);
@@ -6990,15 +6653,13 @@ function openUserMenu() {
     },
     { sep: true },
     {
-      icon: MENU_ICONS.refresh,
+      icon: ACCOUNT_MENU_ICONS.reconnect,
       label: "重新连接服务",
       action: reconnectService,
     },
-    { sep: true },
     {
-      icon: MENU_ICONS.logout,
+      icon: ACCOUNT_MENU_ICONS.logout,
       label: "退出登录",
-      hint: "清除本地配对",
       danger: true,
       action: () =>
         confirmModal({
@@ -7041,16 +6702,17 @@ userCard.addEventListener("keydown", (event) => {
 // 点击空白处 / Esc 关闭菜单
 document.addEventListener("click", (event) => {
   if (!menuAnchor) return;
-  if (menuPopover.contains(event.target)) return;
+  if (menuPopover.contains(event.target) || menuAnchor.contains(event.target)) return;
   if (event.target.closest(".menubar-menu-btn") || event.target.closest("#codexUserCard")) return;
   closeMenu();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && menuAnchor) closeMenu();
+  if (event.key === "Escape" && menuAnchor) closeMenu({ restoreFocus: true });
 });
 
 // 全局快捷键：Ctrl+N 新对话 / Ctrl+O 打开文件夹 / Ctrl+B 会话栏 / Ctrl+, 设置 / F11 全屏
 document.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.isComposing) return;
   if (!(event.ctrlKey || event.metaKey)) {
     if (event.key === "F11") {
       event.preventDefault();
@@ -7061,15 +6723,15 @@ document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   if (key === "k") {
     event.preventDefault();
-    focusWorkbenchSearch();
+    // 跨功能查找走命令面板；工作台不再有独立的功能搜索框。
+    openWorkbenchSearch();
   } else if (key === "r") {
     event.preventDefault();
     if (state.activeTurns.size) showToast("任务运行中，请结束任务后刷新界面");
     else window.location.reload();
   } else if (key === "n") {
     event.preventDefault();
-    setSettingsPageVisible(false);
-    newSession().catch((error) => addMessage("error", `创建会话失败：${error.message || error}`));
+    startNewConversation();
   } else if (key === "o") {
     event.preventDefault();
     pickDirectory();
@@ -7083,9 +6745,8 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     setSettingsPageVisible(true);
   } else if (key === "m" && event.shiftKey) {
-    // Ctrl+Shift+M：Agent / 纯对话 快速互切（模式是本轮最常用的开关）。
     event.preventDefault();
-    setSessionMode(currentSessionMode() === "chat" ? "agent" : "chat");
+    switchSessionMode(currentSessionMode() === "chat" ? "agent" : "chat");
   }
 });
 
@@ -7134,7 +6795,7 @@ if (workspacePickerHint) {
 
 $("composerProjectBtn").addEventListener("click", () => {
   if (composerMenuEl && composerMenuEl.dataset.owner === "project") closeComposerMenu();
-  else openWorkspaceMenu($("trayProjectBtn"));
+  else openWorkspaceMenu($("composerProjectBtn"));
 });
 $("emptyStateWorkspaceBtn").addEventListener("click", () => openWorkspaceMenu($("emptyStateWorkspaceBtn")));
 $("sidebarCollapseBtn")?.addEventListener("click", () => {
@@ -7268,12 +6929,10 @@ document.addEventListener("click", event => {
   prompt.dispatchEvent(new Event("input", { bubbles: true }));
 });
 function syncProjectChip() {
-  const value = state.sessionId && state.sessionWorkspace
-    ? state.sessionWorkspace : $("workspace").value.trim();
-  // 有工作区时空状态跟随会话模式：对话显示问答文案，Work 显示任务文案。
-  const chat = typeof currentSessionMode === "function" && currentSessionMode() === "chat";
-  const name = value ? value.split(/[\\/]/).filter(Boolean).pop() : "";
-  // 对话不占用本地项目：没有目录时显示「对话」，而不是催用户去选工作区。
+  const chat = currentSessionMode() === "chat";
+  const value = chat ? "" : (state.sessionId && state.sessionWorkspace
+    ? state.sessionWorkspace : $("workspace").value.trim());
+  const name = value ? workspaceLabel(value) : "";
   const displayName = name || (chat ? "对话" : "未选择项目");
   const isChat = chat;
   // 测试与无 DOM 的调用方可能没有 body；壳层类名只是视觉提示，缺失不影响业务。
@@ -7296,26 +6955,38 @@ function syncProjectChip() {
   if (emptyState) emptyState.classList.toggle("needs-workspace", needsWorkspace);
   const copy = chat ? EMPTY_STATE_COPY.chat : EMPTY_STATE_COPY.agent;
   const emptyTitle = $("emptyStateTitle");
-  if (emptyTitle) emptyTitle.textContent = needsWorkspace ? "先选择一个项目工作区" : (!chat && name ? "在 " + name + " 中开始构建" : copy.title);
+  if (emptyTitle) {
+    if (!chat && name) {
+      const project = document.createElement("button");
+      project.type = "button";
+      project.className = "welcome-project-name";
+      project.textContent = name;
+      project.setAttribute("aria-label", "切换工作区：" + name);
+      project.addEventListener("click", () => openWorkspaceMenu(project));
+      emptyTitle.replaceChildren("在 ", project, " 中开始构建");
+    } else {
+      emptyTitle.textContent = needsWorkspace ? "先选择一个项目工作区" : copy.title;
+    }
+  }
   const emptyDescription = $("emptyStateDescription");
   if (emptyDescription) emptyDescription.textContent = needsWorkspace
-    ? "顶部文件夹入口还没有选择工作区。请先选择或新建项目文件夹；如果只是聊天，可以切到「对话」模式直接开始。"
+    ? "选择一个项目文件夹，即可给 OwO 分派任务。"
     : copy.description;
   const emptyWorkspaceButton = $("emptyStateWorkspaceBtn");
   if (emptyWorkspaceButton) {
     emptyWorkspaceButton.hidden = !needsWorkspace;
-    emptyWorkspaceButton.textContent = "在顶部选择工作区";
+    emptyWorkspaceButton.textContent = "选择项目文件夹";
   }
   // 没有会话时，顶部标题里的工作区别名也跟随当前工作区，避免首页仍显示默认「个人工作台」。
   if (!state.sessionId && typeof syncTaskDetails === "function") syncTaskDetails();
   // 输入框提示随模式切换：对话是提问，工作区是任务目标。
   const promptBox = $("prompt");
-  if (promptBox) promptBox.placeholder = isChat ? "问点什么… 输入 / 使用命令" : "写下任务目标、约束，或期望的交付物";
+  if (promptBox) promptBox.placeholder = isChat ? "发消息给 OwO…" : "描述任务目标，输入 / 使用命令…";
   // 同一概念只用一套称呼：对话模式叫「对话」，工作区模式叫「任务」。
   const newChatLabel = $("sidebarNewChat")?.querySelector("span");
   if (newChatLabel) newChatLabel.textContent = isChat ? "新建对话" : "新建任务";
   const sessionsHead = document.querySelector(".codex-sessions-head");
-  if (sessionsHead) sessionsHead.textContent = isChat ? "最近对话" : "最近任务";
+  if (sessionsHead) sessionsHead.textContent = isChat ? "最近对话" : "项目";
   const headingNew = $("newSession");
   if (headingNew) headingNew.title = isChat ? "新建空白对话" : "新建空白任务";
   const sidebarNewChat = $("sidebarNewChat");
@@ -7389,34 +7060,25 @@ $("workspace").addEventListener("change", () => {
 });
 $("workspaceTrustRefreshBtn")?.addEventListener("click", () => refreshWorkspaceTrust());
 $("workspaceTrustBtn")?.addEventListener("click", () => toggleWorkspaceTrust());
-$("newSession").addEventListener("click", () => {
-  setSettingsPageVisible(false);
-  newSession().catch((error) =>
-    error && error.userFacing
-      ? showToast(error.message, "error")
-      : addMessage("error", `创建会话失败：${friendlyError(error)}`)
-  );
-});
-$("newChatTop")?.addEventListener("click", () => $("newSession").click());
-$("railNewChat")?.addEventListener("click", () => $("newSession").click());
 $("modeSwitch")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-mode-switch]");
   if (!button) return;
-  setSessionMode(button.dataset.modeSwitch);
+  switchSessionMode(button.dataset.modeSwitch);
 });
 $("modeSwitch")?.addEventListener("keydown", (event) => {
-  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
   event.preventDefault();
   const buttons = [...$("modeSwitch").querySelectorAll("[data-mode-switch]")];
   const current = buttons.findIndex((button) => button.getAttribute("aria-selected") === "true");
-  const next = (current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+  const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 :
+    (current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
   buttons[next]?.focus();
   buttons[next]?.click();
 });
 $("showArchived").addEventListener("change", () => refreshSessions(state.sessionId));
 const attachmentInput = $("attachmentInput");
 attachmentInput.setAttribute("accept", "image/png,image/jpeg,image/gif,image/webp,.txt,.md,.pdf,.json,.csv,.docx,.xlsx,.pptx,.zip,.py,.js,.ts,.rs,.html,.css,.log,.yaml,.yml,.toml,.xml");
-$("attachmentBtn").title = "添加附件、生成媒体或输入 / 命令";
+$("attachmentBtn").title = "添加附件或搜索操作";
 $("attachmentBtn").addEventListener("click", () => openComposerPlusMenu());
 $("attachmentInput").addEventListener("change", () => uploadAttachments(attachmentInput.files));
 // 只在外层表单接 drop：#prompt / #attachmentChips 的 drop 会冒泡到这里，
@@ -7446,8 +7108,26 @@ $("prompt").addEventListener("paste", (event) => {
 });
 $("chatForm").addEventListener("submit", (event) => {
   event.preventDefault();
-  sendPrompt();
+  if (currentTurn()) queueFollowup();
+  else sendPrompt();
 });
+const followupControls = $("followupTemplate").content.cloneNode(true);
+$("prompt").before(followupControls.querySelector("#queuedFollowup"));
+$("sendBtn").before(followupControls.querySelector("#queueFollowupBtn"));
+$("queueFollowupBtn").addEventListener("click", queueFollowup);
+$("withdrawFollowupBtn").addEventListener("click", () => {
+  const followup = state.queuedFollowups.get(state.sessionId);
+  if (!followup) return;
+  state.queuedFollowups.delete(state.sessionId);
+  const input = $("prompt");
+  if (!input.value.trim() && !state.attachments.length) {
+    input.value = followup.prompt;
+    input.focus();
+    updateComposerHint();
+  }
+  updateComposerRunning();
+});
+$("sendFollowupBtn").addEventListener("click", () => sendQueuedFollowup(state.sessionId, true));
 // 审批队列：事件委托（多张卡各自带 request_id，允许/拒绝按类名区分）。
 $("approvalList").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-rid]");
@@ -7632,7 +7312,8 @@ $("prompt").addEventListener("keydown", (event) => {
   }
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
-    sendPrompt();
+    if (currentTurn()) queueFollowup();
+    else sendPrompt();
   }
 });
 updateComposerHint();
@@ -7768,9 +7449,16 @@ window.addEventListener("owo:connection", (event) => {
     // point at which desktop authorization has actually succeeded.
     if (detail.reason === "token") markConnectionReady();
     if (shellHydrated) startInvalidation();
+    // 断线后重新连上：先与宿主对账，再由同一份结果更新任务中心角标。
+    // （每个成功响应都会派发 ready，只在离线→在线的转换时刷新一次。）
+    if (shellHydrated && taskCenterNeedsReconcile) {
+      taskCenterNeedsReconcile = false;
+      void taskCenterStore()?.refresh();
+    }
   } else {
     markConnectionUnavailable(detail.error);
     stopInvalidation();
+    taskCenterNeedsReconcile = true;
   }
 });
 
@@ -7778,6 +7466,8 @@ const WORKBENCH_REFRESH_PLANS = [
   { refresh: refreshHealth, intervalMs: 30000 },
   { refresh: refreshPerception, intervalMs: 30000 },
   { refresh: refreshPetState, intervalMs: 60000 },
+  // 任务中心与左侧角标共用的来源；进入页面、重新获得焦点与断线重连时另行立即对账。
+  { refresh: () => taskCenterStore()?.refresh(), intervalMs: 60000 },
 ];
 workbenchRefresh = window.OwoRefresh.createScheduler(WORKBENCH_REFRESH_PLANS, {
   concurrency: 2,
@@ -7811,11 +7501,11 @@ if (emptyLayoutRoot && typeof MutationObserver !== "undefined") {
   syncEmptyLayout();
   new MutationObserver(syncEmptyLayout).observe(emptyLayoutRoot, { attributes: true, attributeFilter: ["class"] });
 }
-$("composerProjectBtn")?.setAttribute("hidden", "");
 $("composerEnvironmentBtn")?.setAttribute("hidden", "");
 
 async function boot() {
   await window.OwoCustomModels.init();
+  loadHomeModel();
   initSpeech();
   window.OwoAccessibility?.annotate($("settingsContent"));
   initPanels();
@@ -7859,6 +7549,35 @@ async function boot() {
   else void imeTaskLink?.flush();
 
   workbenchRefresh.start();
+  startTaskCenter();
+}
+
+// 任务中心角标：与任务中心列表读同一个 store；取到宿主结果之前不显示数字。
+function renderTaskCenterBadge(snap) {
+  const badge = $("taskCenterBadge");
+  const button = badge?.closest("button");
+  if (!badge || !button) return;
+  const count = snap && snap.everLoaded ? snap.todoCount : 0;
+  badge.hidden = !count;
+  badge.textContent = count > 99 ? "99+" : count ? String(count) : "";
+  button.setAttribute("aria-label", count ? "任务中心，" + count + " 个任务待处理" : "任务中心");
+  button.title = count ? "任务中心 · " + count + " 个任务待处理" : "任务中心";
+}
+let taskCenterFocusRefreshAt = 0;
+let taskCenterNeedsReconcile = false;
+function startTaskCenter() {
+  const store = taskCenterStore();
+  if (!store) return;
+  store.subscribe(renderTaskCenterBadge);
+  // 首屏水合完成后再读取任务中心来源，不增加冷启动的关键请求。
+  setTimeout(() => { if (!uiHidden()) void store.refresh(); }, 1200);
+  // 回合阶段、提问和审批都在本页事件里变化：只做本地重算，内容不变时不重绘。
+  setInterval(() => { if (!uiHidden()) store.recompute(); }, 2000);
+  window.addEventListener("focus", () => {
+    if (Date.now() - taskCenterFocusRefreshAt < 5000) return;
+    taskCenterFocusRefreshAt = Date.now();
+    void store.refresh();
+  });
 }
 
 boot();
@@ -7872,7 +7591,8 @@ $("prefZoom")?.addEventListener("change", async event => {
 
 function openPetFeedRun(ref) {
   if (!shellHydrated) return;
-  if(ref?.panel==='permissions'){openPanelById('permissions');return;}
+  // 桌宠的审批提醒前往任务中心的「待我处理」，再从那里回到具体任务的审批卡。
+  if(ref?.panel==='permissions'){openPanelById('task-center');return;}
   openPanelById('workswarm');
   if(ref?.id) window.OwoPanels.workswarm.open(ref.id);
 }

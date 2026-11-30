@@ -66,7 +66,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** OwOBot worker session ownership index for sidebar task aggregation */
+        /** Saved OwOBot project tasks and worker session ownership */
         get: operations["owobotWorkerSessions"];
         put?: never;
         post?: never;
@@ -85,7 +85,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Open the OwOBot workbench for a selected project workspace */
+        /** Open OwOBot chat, or collaboration when a workspace is explicitly supplied */
         post: operations["openOwobot"];
         delete?: never;
         options?: never;
@@ -4856,6 +4856,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/flows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Flow Studio: list saved node-graph flows */
+        get: operations["listFlows"];
+        put?: never;
+        /** Flow Studio: create or update a flow document; validation runs before persistence and version is server-assigned */
+        post: operations["upsertFlow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFlow"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteFlow"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Flow Studio: start a background run of a validated flow; per-node events stream on the run SSE endpoint */
+        post: operations["runFlow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/run/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["flowRunSnapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/run/{run_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** run-level SSE: history replay then live frames; each frame is a serialized FlowEvent (node_running/node_succeeded/node_failed/node_skipped/flow_finished). */
+        get: operations["flowRunEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workflows/user": {
         parameters: {
             query?: never;
@@ -5352,6 +5436,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agent-tasks/{id}/artifacts/{artifact}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agentTasksArtifactPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agent-tasks/{id}/approvals": {
         parameters: {
             query?: never;
@@ -5759,54 +5859,6 @@ export interface components {
             content_ref?: string;
             created_at: string;
         };
-        /** @description 构建信息（§7.1 单一来源 owo-build-info：编译期烧录优先，OWO_BUILD_INFO 覆写文件兼容发布链） */
-        BuildInfo: {
-            commit: string;
-            dirty: boolean;
-            built_at: string;
-        };
-        /** @description 预测校准报告（WM0 聚合：命中、误差与不确定度分桶） */
-        CalibrationReport: {
-            /** Format: int64 */
-            samples: number;
-            success_hit_rate: number;
-            mean_calibration_error: number;
-            mean_delta_jaccard: number;
-            uncertainty_buckets: {
-                label: string;
-                /** Format: int64 */
-                samples: number;
-                hit_rate: number;
-            }[];
-        };
-        /** @description 候选 provider 身份（§5.12.4 治理，声明≠接线）：external 需进程内真实接线后才积累影子样本；metadata_only 零样本且不可晋升 */
-        CandidateProviderRef: {
-            /** @enum {string} */
-            type: "external";
-            /** @description provider 类型标识（如 wm1-http、local-onnx） */
-            kind: string;
-            /** @description 定位串（端点或资源标识） */
-            locator: string;
-        } | {
-            /** @enum {string} */
-            type: "metadata_only";
-        };
-        /** @description 按 (case_id, mode) 分组的细分统计（单 Agent vs WorkSwarm 对照列） */
-        CaseModeMetrics: {
-            case_id: string;
-            /** @enum {string} */
-            category: "code" | "research" | "document";
-            /** @enum {string} */
-            agent_mode: "single" | "multi";
-            runs_total: number;
-            passed: number;
-            success_rate: number;
-            mean_wall_ms: number;
-            mean_model_calls: number;
-            mean_tool_calls: ((number | null) | null) | null;
-            /** Format: int64 */
-            total_tokens: ((number | null) | null) | null;
-        };
         CreateSessionRequest: {
             /** @description 工作目录。agent 模式必填；chat 模式可省略，服务端会在数据目录下分配隔离工作区，显式给出的路径仍必须存在。 */
             workspace?: string;
@@ -5818,19 +5870,31 @@ export interface components {
              */
             mode?: "agent" | "chat";
         };
-        /** @description Explicit connection for this turn only; credentials are never persisted with sessions or traces. */
-        CustomModelConnection: {
-            model: string;
-            /** Format: uri */
-            base_url: string;
-            /** @enum {string} */
-            api_format?: "openai" | "anthropic";
-            use_full_url?: boolean;
-            api_key?: string;
-            api_key_env?: string;
-            temperature?: number;
-            timeout_secs?: number;
-            input_capabilities?: components["schemas"]["ModelInputCapabilityBinding"];
+        SessionInfo: {
+            id?: string;
+            workspace?: string;
+            updated_at?: string;
+            title?: string;
+            archived?: boolean;
+            pinned?: boolean;
+            parent_id?: string;
+            fork_point?: number;
+            model?: string;
+            created_at?: string;
+            /**
+             * @description 会话工作模式：agent 可读写工作区，chat 只给联网检索/提问等必要工具。
+             * @enum {string}
+             */
+            mode?: "agent" | "chat";
+            /** @description 会话级目标状态；null = 未设定。 */
+            goal?: {
+                objective: string;
+                iterations: number;
+                done: boolean;
+                updated_at: string;
+                /** @enum {string} */
+                origin: "user" | "model";
+            } | null;
         };
         DesktopModelCredentialBinding: {
             credential_ref: string;
@@ -5842,212 +5906,27 @@ export interface components {
             /** @description Omit to revoke. Never persisted by this API. */
             api_key?: string | null;
         };
-        EnablementRule: {
-            name: string;
-            satisfied: boolean;
-            detail: string;
-        };
-        Error: {
-            error: string;
-        };
-        EvalRunRequest: {
-            suite_id: string;
-        };
-        ExpressionOriginCapsule: {
-            payload: {
-                /** @enum {string} */
-                audience: "owo-daemon-expression";
-                binding: {
-                    request_id: string;
-                    session_id: string;
-                    task_revision: number;
+        SessionTurnHistoryV1: {
+            last_turn_id?: string;
+            latest_seq?: number;
+            last_event_at?: string;
+            last_event_type?: string;
+            last_terminal?: {
+                turn_id?: string;
+                seq?: number;
+                created_at?: string;
+                payload?: {
+                    [key: string]: unknown;
                 };
-                capsule_id: string;
-                freshness: {
-                    issued_at_ms: number;
-                    ttl_ms: number;
+            } | null;
+            last_stats?: {
+                turn_id?: string;
+                seq?: number;
+                created_at?: string;
+                payload?: {
+                    [key: string]: unknown;
                 };
-                /** @enum {integer} */
-                ic_version: 1;
-                /** @enum {string} */
-                issuer: "owo-intent-gateway";
-                nonce: string;
-                origin: {
-                    /** @enum {string} */
-                    application_metadata: "connector_claim";
-                    connector_pid: number;
-                    context_id: string;
-                    executable_sha256: string;
-                    process_created_at_hex: string;
-                    selection_sha256: string | null;
-                    /** @enum {string} */
-                    source: "ime";
-                };
-                origin_request_sha256: string;
-                prompt_sha256: string;
-                scope: {
-                    /** @enum {string} */
-                    mode: "expression_only";
-                };
-            };
-            signature: {
-                /** @enum {string} */
-                alg: "HMAC-SHA256";
-                /** @enum {string} */
-                key_id: "gateway-expression-v1";
-                value: string;
-            };
-        };
-        /** @description /health 响应（十期一路：build 为 additive 字段；§4.2 实例握手字段 additive） */
-        HealthResponse: {
-            healthy: boolean;
-            version: string;
-            /** @description 桌面壳与核心服务兼容性握手版本 */
-            api_version: string;
-            auto_approve: boolean;
-            build?: components["schemas"]["BuildInfo"];
-            /** @description 桌面壳注入的实例身份（开发模式不序列化） */
-            instance_id?: string | null;
-            /** @description 服务进程 pid */
-            pid?: number;
-            /** @description 启动阶段（当前恒为 ready） */
-            stage?: string;
-            /** @description 构建标识（git_commit，缺失 unknown） */
-            build_id?: string;
-        };
-        /** @description 矩阵单元格：(case_id, agent_mode, repetition)；agent_mode 为核心小写词（workswarm 拓扑序列化为 multi） */
-        MatrixKey: {
-            case_id: string;
-            /** @enum {string} */
-            agent_mode: "single" | "multi";
-            repetition: number;
-        };
-        /** @description 共享 Team 自动启用结论：质量/成功率守卫、样本量、收益与资源护栏 */
-        ModeComparison: {
-            multi_success_rate_diff: number;
-            multi_wall_rel_change: ((number | null) | null) | null;
-            multi_calls_rel_change: ((number | null) | null) | null;
-            multi_tool_calls_rel_change: ((number | null) | null) | null;
-            multi_tokens_rel_change: ((number | null) | null) | null;
-            multi_cost_rel_change: ((number | null) | null) | null;
-            rules: components["schemas"]["EnablementRule"][];
-            alignment_guardrails: components["schemas"]["EnablementRule"][];
-            quality_guardrails: components["schemas"]["EnablementRule"][];
-            resource_guardrails: components["schemas"]["EnablementRule"][];
-            enabled: boolean;
-            sample_sufficient: boolean;
-        };
-        /** @description 世界模型候选（新候选恒 shadow 起步，达标后显式人工晋升；Option 字段缺省序列化为 null） */
-        ModelCandidate: {
-            candidate_id: string;
-            model_id: string;
-            model_version: string;
-            source: string;
-            /** @enum {string} */
-            status: "shadow" | "active" | "rejected";
-            /** @description RFC3339 */
-            created_at: string;
-            promoted_at: string | null;
-            promote_reason: string | null;
-            /** @description provider 身份治理（响应 wire 字段名为 provider；注册请求侧字段名为 provider_ref） */
-            provider: components["schemas"]["CandidateProviderRef"];
-            /** @description 晋升时刻的校准摘要快照（从未晋升过为 null） */
-            calibration_summary: components["schemas"]["CalibrationReport"] | null;
-        };
-        /** @description 聚合指标：成功率分母为全部已尝试运行（失败/错误/超时一律计入，禁止剔除重算） */
-        ProductEvalMetrics: {
-            runs_total: number;
-            passed: number;
-            failed: number;
-            errors: number;
-            timeouts: number;
-            cancelled: number;
-            success_rate: number;
-            mean_wall_ms: number;
-            /** Format: int64 */
-            total_model_calls: number;
-            /** Format: int64 */
-            total_tool_calls: ((number | null) | null) | null;
-            /** Format: int64 */
-            total_tokens: ((number | null) | null) | null;
-            estimated_cost_usd: ((number | null) | null) | null;
-        };
-        /** @description ProductEvalReport 原样（core 序列化；聚合全部 journal 记录含失败 + 未完成单元格清单） */
-        ProductEvalReport: {
-            schema_version: number;
-            suite_name: string;
-            suite_hash: string;
-            /** @enum {string} */
-            execution: "reference" | "live";
-            model: ((string | null) | null) | null;
-            generated_at: string;
-            runs: components["schemas"]["ProductEvalRun"][];
-            pending: components["schemas"]["MatrixKey"][];
-            metrics: components["schemas"]["ProductEvalMetrics"];
-            per_case: components["schemas"]["CaseModeMetrics"][];
-            comparison?: components["schemas"]["ModeComparison"];
-        };
-        /** @description 一次运行的完整记录（journal 最小单元；失败记录同样保留；Option 字段缺数据时序列化为 null） */
-        ProductEvalRun: {
-            key: components["schemas"]["MatrixKey"];
-            /** @enum {string} */
-            category: "code" | "research" | "document";
-            /**
-             * @description 单元格级状态（核心 RunStatus 小写词）
-             * @enum {string}
-             */
-            status: "passed" | "failed" | "error" | "timeout" | "cancelled";
-            /** Format: int64 */
-            wall_ms: number;
-            model_calls: number;
-            /** @description 精确工具调用数；旧记录或执行器无法观测时为 null */
-            tool_calls: ((number | null) | null) | null;
-            /** Format: int64 */
-            prompt_tokens: ((number | null) | null) | null;
-            /** Format: int64 */
-            completion_tokens: ((number | null) | null) | null;
-            /** Format: int64 */
-            total_tokens: ((number | null) | null) | null;
-            cost_usd: ((number | null) | null) | null;
-            /** @description 失败步骤（检查器描述/执行器阶段名） */
-            failed_steps: string[];
-            retries: number;
-            cancellations: number;
-            /** @description 最终 Artifact 引用（沙盒内相对路径） */
-            artifact_refs: string[];
-            /** @description 真实工具调用轨迹（单 Agent 执行器填写：工具+实参摘要+结果；旧记录缺省为空数组） */
-            tool_log: string[];
-            model: ((string | null) | null) | null;
-            started_at: string;
-            finished_at: string;
-            error: ((string | null) | null) | null;
-        };
-        /** @description ProductEval 运行摘要（列表元素与详情基底；六态：queued/running/cancelled/completed/failed/interrupted） */
-        ProductEvalRunSummary: {
-            run_id: string;
-            suite: string;
-            /** @enum {string} */
-            execution: "reference" | "live";
-            modes: ("single" | "workswarm")[];
-            repetitions: number;
-            /** @enum {string|null} */
-            category?: "code" | "research" | "document" | null;
-            only?: string | null;
-            model?: string | null;
-            /** @enum {string} */
-            status: "queued" | "running" | "cancelled" | "completed" | "failed" | "interrupted";
-            created_at: string;
-            started_at?: string | null;
-            finished_at?: string | null;
-            /** @description 计划单元格总数（modes × cases × repetitions） */
-            planned_total: number;
-            progress: {
-                /** @description 已完成单元格（journal 行数） */
-                done: number;
-                /** @description = planned_total */
-                total: number;
-            };
-            error?: string | null;
+            } | null;
         };
         SessionDetail: {
             id?: string;
@@ -6090,53 +5969,33 @@ export interface components {
             /** @description 会话级自定义提示词；null = 使用默认提示词。 */
             system_prompt?: string | null;
         };
-        SessionInfo: {
-            id?: string;
-            workspace?: string;
-            updated_at?: string;
-            title?: string;
-            archived?: boolean;
-            pinned?: boolean;
-            parent_id?: string;
-            fork_point?: number;
-            model?: string;
-            created_at?: string;
-            /**
-             * @description 会话工作模式：agent 可读写工作区，chat 只给联网检索/提问等必要工具。
-             * @enum {string}
-             */
-            mode?: "agent" | "chat";
-            /** @description 会话级目标状态；null = 未设定。 */
-            goal?: {
-                objective: string;
-                iterations: number;
-                done: boolean;
-                updated_at: string;
-                /** @enum {string} */
-                origin: "user" | "model";
-            } | null;
+        /** @description Explicit connection for this turn only; credentials are never persisted with sessions or traces. */
+        CustomModelConnection: {
+            model: string;
+            /** Format: uri */
+            base_url: string;
+            /** @enum {string} */
+            api_format?: "openai" | "anthropic";
+            use_full_url?: boolean;
+            api_key?: string;
+            api_key_env?: string;
+            temperature?: number;
+            timeout_secs?: number;
+            input_capabilities?: components["schemas"]["ModelInputCapabilityBinding"];
         };
-        SessionTurnHistoryV1: {
-            last_turn_id?: string;
-            latest_seq?: number;
-            last_event_at?: string;
-            last_event_type?: string;
-            last_terminal?: {
-                turn_id?: string;
-                seq?: number;
-                created_at?: string;
-                payload?: {
-                    [key: string]: unknown;
-                };
-            } | null;
-            last_stats?: {
-                turn_id?: string;
-                seq?: number;
-                created_at?: string;
-                payload?: {
-                    [key: string]: unknown;
-                };
-            } | null;
+        TurnRequest: {
+            prompt: string;
+            model_connection?: components["schemas"]["CustomModelConnection"];
+            attachments?: string[];
+            /** @description Narrow this turn to host-verified read operations; false never relaxes host policy */
+            read_only?: boolean;
+            /**
+             * Format: uuid
+             * @description Preallocated identity for scoped cancellation, replay and duplicate suppression
+             */
+            turn_id?: string;
+            /** @description Immutable session-owned input references; images become native vision content. Audio/video currently return 422 until an input adapter is configured. */
+            content_parts?: components["schemas"]["ContentPart"][];
         };
         TurnEventRecord: {
             session_id: string;
@@ -6158,19 +6017,260 @@ export interface components {
             /** Format: int64 */
             next_after_seq: number;
         };
-        TurnRequest: {
-            prompt: string;
-            model_connection?: components["schemas"]["CustomModelConnection"];
-            attachments?: string[];
-            /** @description Narrow this turn to host-verified read operations; false never relaxes host policy */
-            read_only?: boolean;
+        EvalRunRequest: {
+            suite_id: string;
+        };
+        Error: {
+            error: string;
+        };
+        /** @description ProductEval 运行摘要（列表元素与详情基底；六态：queued/running/cancelled/completed/failed/interrupted） */
+        ProductEvalRunSummary: {
+            run_id: string;
+            suite: string;
+            /** @enum {string} */
+            execution: "reference" | "live";
+            modes: ("single" | "workswarm")[];
+            repetitions: number;
+            /** @enum {string|null} */
+            category?: "code" | "research" | "document" | null;
+            only?: string | null;
+            model?: string | null;
+            /** @enum {string} */
+            status: "queued" | "running" | "cancelled" | "completed" | "failed" | "interrupted";
+            created_at: string;
+            started_at?: string | null;
+            finished_at?: string | null;
+            /** @description 计划单元格总数（modes × cases × repetitions） */
+            planned_total: number;
+            progress: {
+                /** @description 已完成单元格（journal 行数） */
+                done: number;
+                /** @description = planned_total */
+                total: number;
+            };
+            error?: string | null;
+        };
+        /** @description 矩阵单元格：(case_id, agent_mode, repetition)；agent_mode 为核心小写词（workswarm 拓扑序列化为 multi） */
+        MatrixKey: {
+            case_id: string;
+            /** @enum {string} */
+            agent_mode: "single" | "multi";
+            repetition: number;
+        };
+        EnablementRule: {
+            name: string;
+            satisfied: boolean;
+            detail: string;
+        };
+        /** @description 共享 Team 自动启用结论：质量/成功率守卫、样本量、收益与资源护栏 */
+        ModeComparison: {
+            multi_success_rate_diff: number;
+            multi_wall_rel_change: ((number | null) | null) | null;
+            multi_calls_rel_change: ((number | null) | null) | null;
+            multi_tool_calls_rel_change: ((number | null) | null) | null;
+            multi_tokens_rel_change: ((number | null) | null) | null;
+            multi_cost_rel_change: ((number | null) | null) | null;
+            rules: components["schemas"]["EnablementRule"][];
+            alignment_guardrails: components["schemas"]["EnablementRule"][];
+            quality_guardrails: components["schemas"]["EnablementRule"][];
+            resource_guardrails: components["schemas"]["EnablementRule"][];
+            enabled: boolean;
+            sample_sufficient: boolean;
+        };
+        /** @description 一次运行的完整记录（journal 最小单元；失败记录同样保留；Option 字段缺数据时序列化为 null） */
+        ProductEvalRun: {
+            key: components["schemas"]["MatrixKey"];
+            /** @enum {string} */
+            category: "code" | "research" | "document";
             /**
-             * Format: uuid
-             * @description Preallocated identity for scoped cancellation, replay and duplicate suppression
+             * @description 单元格级状态（核心 RunStatus 小写词）
+             * @enum {string}
              */
-            turn_id?: string;
-            /** @description Immutable session-owned input references; images become native vision content. Audio/video currently return 422 until an input adapter is configured. */
-            content_parts?: components["schemas"]["ContentPart"][];
+            status: "passed" | "failed" | "error" | "timeout" | "cancelled";
+            /** Format: int64 */
+            wall_ms: number;
+            model_calls: number;
+            /** @description 精确工具调用数；旧记录或执行器无法观测时为 null */
+            tool_calls: ((number | null) | null) | null;
+            /** Format: int64 */
+            prompt_tokens: ((number | null) | null) | null;
+            /** Format: int64 */
+            completion_tokens: ((number | null) | null) | null;
+            /** Format: int64 */
+            total_tokens: ((number | null) | null) | null;
+            cost_usd: ((number | null) | null) | null;
+            /** @description 失败步骤（检查器描述/执行器阶段名） */
+            failed_steps: string[];
+            retries: number;
+            cancellations: number;
+            /** @description 最终 Artifact 引用（沙盒内相对路径） */
+            artifact_refs: string[];
+            /** @description 真实工具调用轨迹（单 Agent 执行器填写：工具+实参摘要+结果；旧记录缺省为空数组） */
+            tool_log: string[];
+            model: ((string | null) | null) | null;
+            started_at: string;
+            finished_at: string;
+            error: ((string | null) | null) | null;
+        };
+        /** @description 聚合指标：成功率分母为全部已尝试运行（失败/错误/超时一律计入，禁止剔除重算） */
+        ProductEvalMetrics: {
+            runs_total: number;
+            passed: number;
+            failed: number;
+            errors: number;
+            timeouts: number;
+            cancelled: number;
+            success_rate: number;
+            mean_wall_ms: number;
+            /** Format: int64 */
+            total_model_calls: number;
+            /** Format: int64 */
+            total_tool_calls: ((number | null) | null) | null;
+            /** Format: int64 */
+            total_tokens: ((number | null) | null) | null;
+            estimated_cost_usd: ((number | null) | null) | null;
+        };
+        /** @description 按 (case_id, mode) 分组的细分统计（单 Agent vs WorkSwarm 对照列） */
+        CaseModeMetrics: {
+            case_id: string;
+            /** @enum {string} */
+            category: "code" | "research" | "document";
+            /** @enum {string} */
+            agent_mode: "single" | "multi";
+            runs_total: number;
+            passed: number;
+            success_rate: number;
+            mean_wall_ms: number;
+            mean_model_calls: number;
+            mean_tool_calls: ((number | null) | null) | null;
+            /** Format: int64 */
+            total_tokens: ((number | null) | null) | null;
+        };
+        /** @description ProductEvalReport 原样（core 序列化；聚合全部 journal 记录含失败 + 未完成单元格清单） */
+        ProductEvalReport: {
+            schema_version: number;
+            suite_name: string;
+            suite_hash: string;
+            /** @enum {string} */
+            execution: "reference" | "live";
+            model: ((string | null) | null) | null;
+            generated_at: string;
+            runs: components["schemas"]["ProductEvalRun"][];
+            pending: components["schemas"]["MatrixKey"][];
+            metrics: components["schemas"]["ProductEvalMetrics"];
+            per_case: components["schemas"]["CaseModeMetrics"][];
+            comparison?: components["schemas"]["ModeComparison"];
+        };
+        /** @description 预测校准报告（WM0 聚合：命中、误差与不确定度分桶） */
+        CalibrationReport: {
+            /** Format: int64 */
+            samples: number;
+            success_hit_rate: number;
+            mean_calibration_error: number;
+            mean_delta_jaccard: number;
+            uncertainty_buckets: {
+                label: string;
+                /** Format: int64 */
+                samples: number;
+                hit_rate: number;
+            }[];
+        };
+        /** @description 候选 provider 身份（§5.12.4 治理，声明≠接线）：external 需进程内真实接线后才积累影子样本；metadata_only 零样本且不可晋升 */
+        CandidateProviderRef: {
+            /** @enum {string} */
+            type: "external";
+            /** @description provider 类型标识（如 wm1-http、local-onnx） */
+            kind: string;
+            /** @description 定位串（端点或资源标识） */
+            locator: string;
+        } | {
+            /** @enum {string} */
+            type: "metadata_only";
+        };
+        /** @description 世界模型候选（新候选恒 shadow 起步，达标后显式人工晋升；Option 字段缺省序列化为 null） */
+        ModelCandidate: {
+            candidate_id: string;
+            model_id: string;
+            model_version: string;
+            source: string;
+            /** @enum {string} */
+            status: "shadow" | "active" | "rejected";
+            /** @description RFC3339 */
+            created_at: string;
+            promoted_at: string | null;
+            promote_reason: string | null;
+            /** @description provider 身份治理（响应 wire 字段名为 provider；注册请求侧字段名为 provider_ref） */
+            provider: components["schemas"]["CandidateProviderRef"];
+            /** @description 晋升时刻的校准摘要快照（从未晋升过为 null） */
+            calibration_summary: components["schemas"]["CalibrationReport"] | null;
+        };
+        /** @description /health 响应（十期一路：build 为 additive 字段；§4.2 实例握手字段 additive） */
+        HealthResponse: {
+            healthy: boolean;
+            version: string;
+            /** @description 桌面壳与核心服务兼容性握手版本 */
+            api_version: string;
+            auto_approve: boolean;
+            build?: components["schemas"]["BuildInfo"];
+            /** @description 桌面壳注入的实例身份（开发模式不序列化） */
+            instance_id?: string | null;
+            /** @description 服务进程 pid */
+            pid?: number;
+            /** @description 启动阶段（当前恒为 ready） */
+            stage?: string;
+            /** @description 构建标识（git_commit，缺失 unknown） */
+            build_id?: string;
+        };
+        /** @description 构建信息（§7.1 单一来源 owo-build-info：编译期烧录优先，OWO_BUILD_INFO 覆写文件兼容发布链） */
+        BuildInfo: {
+            commit: string;
+            dirty: boolean;
+            built_at: string;
+        };
+        ExpressionOriginCapsule: {
+            payload: {
+                /** @enum {integer} */
+                ic_version: 1;
+                capsule_id: string;
+                /** @enum {string} */
+                issuer: "owo-intent-gateway";
+                /** @enum {string} */
+                audience: "owo-daemon-expression";
+                binding: {
+                    session_id: string;
+                    request_id: string;
+                    task_revision: number;
+                };
+                origin: {
+                    /** @enum {string} */
+                    source: "ime";
+                    context_id: string;
+                    connector_pid: number;
+                    process_created_at_hex: string;
+                    executable_sha256: string;
+                    selection_sha256: string | null;
+                    /** @enum {string} */
+                    application_metadata: "connector_claim";
+                };
+                origin_request_sha256: string;
+                prompt_sha256: string;
+                freshness: {
+                    issued_at_ms: number;
+                    ttl_ms: number;
+                };
+                nonce: string;
+                scope: {
+                    /** @enum {string} */
+                    mode: "expression_only";
+                };
+            };
+            signature: {
+                /** @enum {string} */
+                alg: "HMAC-SHA256";
+                /** @enum {string} */
+                key_id: "gateway-expression-v1";
+                value: string;
+            };
         };
         ToolOutputArtifact: {
             artifact_id: string;
@@ -6595,36 +6695,36 @@ export interface components {
         /** @description Signed IME task admission provenance. Not tool authorization; task remains queued for the trusted main UI. */
         ImeTaskOriginCapsule: {
             payload: {
+                /** @enum {integer} */
+                ic_version: 1;
+                capsule_id: string;
+                /** @enum {string} */
+                issuer: "owo-intent-gateway";
                 /** @enum {string} */
                 audience: "owo-daemon-ime-task";
                 binding: {
-                    request_id: string;
                     session_id: string;
+                    request_id: string;
                     task_revision: number;
                 };
-                capsule_id: string;
+                origin: {
+                    /** @enum {string} */
+                    source: "ime";
+                    context_id: string;
+                    connector_pid: number;
+                    process_created_at_hex: string;
+                    executable_sha256: string;
+                    selection_sha256: string | null;
+                    /** @enum {string} */
+                    application_metadata: "connector_claim";
+                };
+                origin_request_sha256: string;
+                prompt_sha256: string;
                 freshness: {
                     issued_at_ms: number;
                     ttl_ms: number;
                 };
-                /** @enum {integer} */
-                ic_version: 1;
-                /** @enum {string} */
-                issuer: "owo-intent-gateway";
                 nonce: string;
-                origin: {
-                    /** @enum {string} */
-                    application_metadata: "connector_claim";
-                    connector_pid: number;
-                    context_id: string;
-                    executable_sha256: string;
-                    process_created_at_hex: string;
-                    selection_sha256: string | null;
-                    /** @enum {string} */
-                    source: "ime";
-                };
-                origin_request_sha256: string;
-                prompt_sha256: string;
                 scope: {
                     /** @enum {string} */
                     mode: "agent_task";
@@ -6675,7 +6775,7 @@ export interface operations {
     owobotDelivery: {
         parameters: {
             query?: {
-                /** @description Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace. */
+                /** @description Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery. */
                 owoProject?: string;
                 /** @description Read this immutable revision instead of the latest revision. */
                 revision?: number;
@@ -6744,7 +6844,7 @@ export interface operations {
     decideOwobotDelivery: {
         parameters: {
             query?: {
-                /** @description Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace. */
+                /** @description Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery. */
                 owoProject?: string;
             };
             header?: never;
@@ -6815,7 +6915,7 @@ export interface operations {
     getOwobotCollaboration: {
         parameters: {
             query?: {
-                /** @description Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace. */
+                /** @description Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery. */
                 owoProject?: string;
             };
             header?: never;
@@ -6863,7 +6963,7 @@ export interface operations {
     postOwobotCollaboration: {
         parameters: {
             query?: {
-                /** @description Group ID returned by openOwobot for the selected project. Omit for the original Daemon workspace. */
+                /** @description Group ID returned by openOwobot. An omitted ID selects ordinary chat, which has no project delivery. */
                 owoProject?: string;
             };
             header?: never;
@@ -6916,7 +7016,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Worker session links and per-thread task aggregation */
+            /** @description Worker session links and saved project tasks, including tasks without a worker session yet */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6964,12 +7064,18 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    /** @description Absolute path to an existing project directory. Defaults to the original Daemon workspace. */
+                    /** @description Absolute path to an existing project directory. Omit for ordinary chat without a project. */
                     workspace?: string;
                     /** @description Desktop-selected model, or the Daemon default. */
                     model?: string | null;
                     /** @description Desktop model connection. Credentials must use the bound environment reference; plaintext keys are refused. */
                     connection?: components["schemas"]["CustomModelConnection"] | null;
+                    /** @description Desktop-configured models eligible for per-Bot selection. Unavailable connections are omitted from the response. */
+                    model_catalog?: {
+                        model: string;
+                        /** @description Desktop model connection. Credentials must use the bound environment reference; plaintext keys are refused. */
+                        connection?: components["schemas"]["CustomModelConnection"] | null;
+                    }[];
                 };
             };
         };
@@ -6986,6 +7092,8 @@ export interface operations {
                         /** @constant */
                         url: "/owobot/";
                         groupId: string;
+                        /** @description Model ids accepted for individual Bots in this group. */
+                        models: string[];
                     };
                 };
             };
@@ -7135,19 +7243,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        artifact_id: string;
+                        kind: string;
+                        version: number;
+                        producer: string;
+                        /** @enum {string} */
+                        review_state: "draft" | "pending_review" | "approved" | "rejected" | "superseded";
+                        supersedes_artifact_id?: string | null;
+                        superseded_by?: string | null;
+                        reviews: components["schemas"]["ArtifactReviewRecord"][];
                         /** @description (project, kind) 的当前 approved head Artifact（指向真实存在且已批准版本；否则 null） */
                         approved_head: {
                             [key: string]: unknown;
                         } | null;
-                        artifact_id: string;
-                        kind: string;
-                        producer: string;
-                        /** @enum {string} */
-                        review_state: "draft" | "pending_review" | "approved" | "rejected" | "superseded";
-                        reviews: components["schemas"]["ArtifactReviewRecord"][];
-                        superseded_by?: string | null;
-                        supersedes_artifact_id?: string | null;
-                        version: number;
                     };
                 };
             };
@@ -7179,25 +7287,25 @@ export interface operations {
                 content: {
                     "application/json": {
                         artifact_id: string;
+                        team_id: string;
+                        task_id?: string | null;
                         attempt_id?: string | null;
-                        evidence_refs: string[];
+                        kind: string;
                         /** @enum {string} */
                         format: "json" | "csv" | "research" | "markdown";
+                        version: number;
+                        sha256: string;
+                        size_bytes: number;
+                        validation: {
+                            format: string;
+                            valid: boolean;
+                            reason?: string | null;
+                        };
+                        evidence_refs: string[];
                         /** @description 可选：WorkerOutputV1 handoff 记录（谁完成/遗留问题/下一步建议） */
                         handoff?: {
                             [key: string]: unknown;
                         } | null;
-                        kind: string;
-                        sha256: string;
-                        size_bytes: number;
-                        task_id?: string | null;
-                        team_id: string;
-                        validation: {
-                            format: string;
-                            reason?: string | null;
-                            valid: boolean;
-                        };
-                        version: number;
                     };
                 };
             };
@@ -7222,19 +7330,19 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    comment?: string;
+                    team_id: string;
                     /**
                      * @description 评审决定（snake_case）
                      * @enum {string}
                      */
                     decision: "approve" | "request_changes" | "reject";
+                    /** @description 评审者（member_id / user_id / 角色名） */
+                    reviewer: string;
+                    comment?: string;
                     /** @description 乐观并发目标版本；缺省跳过版本校验；不符 → 409 */
                     expected_version?: number;
                     /** @description 幂等键；同键重放零副作用返回既有记录 */
                     idempotency_key: string;
-                    /** @description 评审者（member_id / user_id / 角色名） */
-                    reviewer: string;
-                    team_id: string;
                 };
             };
         };
@@ -7246,17 +7354,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        /** @description decision=approve 时的 (project, kind) approved head Artifact */
-                        approved_head?: {
-                            [key: string]: unknown;
-                        } | null;
+                        /** @description 恒为 true（回放既有记录） */
+                        replayed: boolean;
+                        review: components["schemas"]["ArtifactReviewRecord"];
                         /** @description 评审后的 Artifact（当前状态） */
                         artifact: {
                             [key: string]: unknown;
                         };
-                        /** @description 恒为 true（回放既有记录） */
-                        replayed: boolean;
-                        review: components["schemas"]["ArtifactReviewRecord"];
+                        /** @description decision=approve 时的 (project, kind) approved head Artifact */
+                        approved_head?: {
+                            [key: string]: unknown;
+                        } | null;
                     };
                 };
             };
@@ -7267,16 +7375,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        /** @description decision=approve 时的 (project, kind) approved head Artifact */
-                        approved_head?: {
-                            [key: string]: unknown;
-                        } | null;
+                        replayed: boolean;
+                        review: components["schemas"]["ArtifactReviewRecord"];
                         /** @description 评审后的 Artifact（review_state 已迁移） */
                         artifact: {
                             [key: string]: unknown;
                         };
-                        replayed: boolean;
-                        review: components["schemas"]["ArtifactReviewRecord"];
+                        /** @description decision=approve 时的 (project, kind) approved head Artifact */
+                        approved_head?: {
+                            [key: string]: unknown;
+                        } | null;
                     };
                 };
             };
@@ -7329,13 +7437,13 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    /** @description 幂等键；同键/同评审重复请求幂等返回原任务 */
-                    idempotency_key?: string;
-                    /** @description 返工指令（注入重跑步骤输入 rework.instruction） */
-                    instruction: string;
+                    team_id: string;
                     /** @description 要求修改（request_changes）评审记录 id；同一评审仅允许一个返工任务 */
                     review_id: string;
-                    team_id: string;
+                    /** @description 返工指令（注入重跑步骤输入 rework.instruction） */
+                    instruction: string;
+                    /** @description 幂等键；同键/同评审重复请求幂等返回原任务 */
+                    idempotency_key?: string;
                 };
             };
         };
@@ -7775,11 +7883,11 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
+                    name?: string;
+                    workspace_dir?: string;
                     commands?: string[];
                     env_passthrough?: string[];
-                    name?: string;
                     timeout_secs?: number;
-                    workspace_dir?: string;
                 };
             };
         };
@@ -7935,8 +8043,8 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
-                    ocr_text?: string;
                     role?: string;
+                    ocr_text?: string;
                 };
             };
         };
@@ -7960,10 +8068,10 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    allowed_actions?: string[];
-                    description?: string;
-                    max_duration_ms?: number;
                     target_app: string;
+                    description?: string;
+                    allowed_actions?: string[];
+                    max_duration_ms?: number;
                 };
             };
         };
@@ -8011,8 +8119,8 @@ export interface operations {
             content: {
                 "application/json": {
                     goals?: {
-                        action?: string;
                         anchor_text?: string;
+                        action?: string;
                         value?: string;
                         verify_text?: string;
                     }[];
@@ -8158,13 +8266,13 @@ export interface operations {
             content: {
                 "application/json": {
                     env_id?: string;
-                    owner?: string;
                     task: {
-                        app: string;
-                        assets?: Record<string, never>;
-                        seed: number;
                         task_id: string;
+                        app: string;
+                        seed: number;
+                        assets?: Record<string, never>;
                     };
+                    owner?: string;
                 };
             };
         };
@@ -8198,18 +8306,18 @@ export interface operations {
             content: {
                 "application/json": {
                     fault: {
-                        dx?: number;
-                        dy?: number;
-                        element_id?: string;
-                        steps?: number;
-                        text?: string;
                         /** @enum {string} */
                         type: "modal_popup" | "element_drift" | "sluggish_steps";
+                        text?: string;
+                        element_id?: string;
+                        dx?: number;
+                        dy?: number;
+                        steps?: number;
                     };
                     lease: {
-                        epoch: number;
                         owner: string;
                         token: string;
+                        epoch: number;
                     };
                 };
             };
@@ -8251,8 +8359,8 @@ export interface operations {
             content: {
                 "application/json": {
                     success: {
-                        assertions: Record<string, never>[];
                         name: string;
+                        assertions: Record<string, never>[];
                     };
                 };
             };
@@ -8286,13 +8394,13 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    lease?: {
-                        epoch: number;
-                        owner: string;
-                        token: string;
-                    };
                     /** @enum {string} */
                     op: "acquire" | "renew" | "release";
+                    lease?: {
+                        owner: string;
+                        token: string;
+                        epoch: number;
+                    };
                     owner?: string;
                 };
             };
@@ -8367,16 +8475,16 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
+                    task: {
+                        task_id: string;
+                        app: string;
+                        seed: number;
+                        assets?: Record<string, never>;
+                    };
                     lease: {
-                        epoch: number;
                         owner: string;
                         token: string;
-                    };
-                    task: {
-                        app: string;
-                        assets?: Record<string, never>;
-                        seed: number;
-                        task_id: string;
+                        epoch: number;
                     };
                 };
             };
@@ -8417,12 +8525,12 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
+                    snapshot: string;
                     lease: {
-                        epoch: number;
                         owner: string;
                         token: string;
+                        epoch: number;
                     };
-                    snapshot: string;
                 };
             };
         };
@@ -8495,22 +8603,22 @@ export interface operations {
                 "application/json": {
                     action: {
                         action_id: string;
-                        arguments?: Record<string, never>;
                         kind: string;
-                        reversible?: boolean;
-                        risk?: string;
                         semantic_intent: string;
                         target_id?: string;
+                        arguments?: Record<string, never>;
+                        risk?: string;
+                        reversible?: boolean;
                     };
-                    episode_id?: string;
-                    history?: string[];
                     lease: {
-                        epoch: number;
                         owner: string;
                         token: string;
+                        epoch: number;
                     };
+                    episode_id?: string;
                     record?: boolean;
                     task_goal?: string;
+                    history?: string[];
                 };
             };
         };
@@ -8838,24 +8946,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        total: number;
+                        returned: number;
+                        cap: number;
                         aggregates: {
+                            health: number;
                             auth_token: number;
                             business: number;
-                            health: number;
                         };
-                        cap: number;
                         records: {
-                            duration_ms: number;
                             method: string;
                             route_template: string;
-                            /** @description x-owo-client 头消毒值（[a-z0-9_-]{1,32}），异常/缺失→other */
-                            source: string;
                             /** @description RFC3339 毫秒 UTC */
                             started_at: string;
+                            duration_ms: number;
                             status: number;
+                            /** @description x-owo-client 头消毒值（[a-z0-9_-]{1,32}），异常/缺失→other */
+                            source: string;
                         }[];
-                        returned: number;
-                        total: number;
                     };
                 };
             };
@@ -8931,8 +9039,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    model?: string;
                     suite?: string;
+                    model?: string;
                 };
             };
         };
@@ -9009,9 +9117,9 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    prompt: string;
                     /** @description Optional expression-only signed origin. Invalid supplied capsule fails closed; omission stays unverified and grants no tools. */
                     origin_capsule?: components["schemas"]["ExpressionOriginCapsule"];
-                    prompt: string;
                 };
             };
         };
@@ -9023,12 +9131,12 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        text: string;
                         /**
                          * @description True only after registered issuer, exact prompt, freshness and nonce checks.
                          * @default false
                          */
                         origin_verified: boolean;
-                        text: string;
                     };
                 };
             };
@@ -9109,9 +9217,9 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    approved_by: string;
                     /** @enum {string} */
                     decision: "approve" | "reject";
+                    approved_by: string;
                 };
             };
         };
@@ -9153,8 +9261,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    card: Record<string, never>;
                     node_id: string;
+                    card: Record<string, never>;
                 };
             };
         };
@@ -9231,12 +9339,12 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    approval_required?: boolean;
-                    correlation_id?: string;
-                    input: Record<string, never>;
-                    lineage?: string[];
                     task_id: string;
                     worker: string;
+                    input: Record<string, never>;
+                    correlation_id?: string;
+                    lineage?: string[];
+                    approval_required?: boolean;
                 };
             };
         };
@@ -9302,9 +9410,9 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    epoch: number;
-                    lease_token: string;
                     node_id: string;
+                    lease_token: string;
+                    epoch: number;
                 };
             };
         };
@@ -9330,9 +9438,9 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    epoch: number;
-                    lease_token: string;
                     node_id: string;
+                    lease_token: string;
+                    epoch: number;
                 };
             };
         };
@@ -9394,11 +9502,11 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    epoch: number;
-                    evidence?: Record<string, never>[];
-                    lease_token: string;
                     node_id: string;
+                    lease_token: string;
+                    epoch: number;
                     text: string;
+                    evidence?: Record<string, never>[];
                 };
             };
         };
@@ -9424,14 +9532,14 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    epoch: number;
-                    error?: string;
-                    evidence?: Record<string, never>[];
-                    lease_token: string;
                     node_id: string;
+                    lease_token: string;
+                    epoch: number;
                     ok: boolean;
                     output?: Record<string, never>;
                     output_cas?: string;
+                    evidence?: Record<string, never>[];
+                    error?: string;
                 };
             };
         };
@@ -9517,11 +9625,11 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    budget?: {
-                        max_replans?: number;
-                        max_steps?: number;
-                    };
                     objective: string;
+                    budget?: {
+                        max_steps?: number;
+                        max_replans?: number;
+                    };
                 };
             };
         };
@@ -9653,25 +9761,40 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
+                    /** @description wave 内并发执行步数上限 */
+                    parallelism?: number;
                     allow_replan?: boolean;
                     /** @description 执行路径选择；缺省 process。mode=worker_pool 必须提供非空 workers */
                     execution?: {
                         /** @enum {string} */
                         mode?: "process" | "worker_pool";
+                        /** @description worker_pool 受控子进程配置（命令仅限当前可执行文件；env 白名单拒凭据键） */
+                        workers?: {
+                            name: string;
+                            command: string;
+                            args?: string[];
+                            cwd: string;
+                            env?: {
+                                [key: string]: string;
+                            };
+                            budget?: {
+                                max_turns?: number;
+                                max_duration_secs?: number;
+                                max_memory_mb?: number;
+                                max_cpu_cores?: number;
+                            };
+                            max_restarts?: number;
+                            base_backoff_secs?: number;
+                        }[];
                         /** @description A2 显式执行目标绑定（按 worker 一个目标；显式绑定不可用即等待/询问/拒绝，不静默改派） */
                         targets?: {
-                            budget?: {
-                                /** @description 对 plan 步骤 retries 取 min */
-                                max_attempts?: number;
-                                /** @description 派发等待/池预算派生上限（0=不限） */
-                                max_duration_secs?: number;
-                            };
-                            capabilities?: string[];
-                            /** @description 缺省派生 <goal_id>/<run_id>/<worker> */
-                            correlation_id?: string;
-                            input_cas_ref?: string;
+                            /** @description 绑定键：计划步骤 id 或步骤声明的 worker 名（agent 只允许 in_process） */
+                            worker: string;
+                            /** @enum {string} */
+                            target: "in_process" | "local_process" | "fleet_node";
                             /** @description fleet_node 必填；不允许隐式选节点 */
                             node_id?: string;
+                            capabilities?: string[];
                             /** @description 默认 deny：未列出的能力一律不授予；deny 优先于 allow */
                             permission_scope?: {
                                 allow?: string[];
@@ -9679,32 +9802,17 @@ export interface operations {
                                 /** @default false */
                                 network_egress?: boolean;
                             };
-                            /** @enum {string} */
-                            target: "in_process" | "local_process" | "fleet_node";
-                            /** @description 绑定键：计划步骤 id 或步骤声明的 worker 名（agent 只允许 in_process） */
-                            worker: string;
-                        }[];
-                        /** @description worker_pool 受控子进程配置（命令仅限当前可执行文件；env 白名单拒凭据键） */
-                        workers?: {
-                            args?: string[];
-                            base_backoff_secs?: number;
                             budget?: {
-                                max_cpu_cores?: number;
+                                /** @description 对 plan 步骤 retries 取 min */
+                                max_attempts?: number;
+                                /** @description 派发等待/池预算派生上限（0=不限） */
                                 max_duration_secs?: number;
-                                max_memory_mb?: number;
-                                max_turns?: number;
                             };
-                            command: string;
-                            cwd: string;
-                            env?: {
-                                [key: string]: string;
-                            };
-                            max_restarts?: number;
-                            name: string;
+                            input_cas_ref?: string;
+                            /** @description 缺省派生 <goal_id>/<run_id>/<worker> */
+                            correlation_id?: string;
                         }[];
                     };
-                    /** @description wave 内并发执行步数上限 */
-                    parallelism?: number;
                 };
             };
         };
@@ -9820,29 +9928,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        counts: {
-                            [key: string]: unknown;
-                        };
                         items: ({
-                            assignee?: string | null;
-                            claimed_at?: string | null;
-                            created_at?: string;
-                            detail?: {
-                                [key: string]: unknown;
-                            };
                             item_id?: string;
                             /** @enum {string} */
                             kind?: "human_result" | "artifact_review" | "change_set" | "step_retry";
-                            project_id?: string;
-                            resolved_at?: string | null;
                             /** @enum {string} */
                             status?: "open" | "claimed" | "resolved";
-                            summary?: string;
-                            target_id?: string;
+                            assignee?: string | null;
                             team_id?: string;
+                            project_id?: string;
+                            target_id?: string;
+                            summary?: string;
+                            created_at?: string;
+                            claimed_at?: string | null;
+                            resolved_at?: string | null;
+                            detail?: {
+                                [key: string]: unknown;
+                            };
                         } & {
                             [key: string]: unknown;
                         })[];
+                        counts: {
+                            [key: string]: unknown;
+                        };
                     };
                 };
             };
@@ -9989,26 +10097,26 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    /**
-                     * @description change_set
-                     * @enum {string}
-                     */
-                    action?: "accept" | "reject";
-                    comment?: string;
+                    /** @description 处理人（审计/领取校验；review 类缺省兼作 reviewer） */
+                    user?: string;
+                    /** @description 幂等键（兼容别名 idempotency_key） */
+                    resolution_id?: string;
                     /**
                      * @description artifact_review
                      * @enum {string}
                      */
                     decision?: "approve" | "request_changes" | "reject";
-                    expected_version?: number;
-                    note?: string;
-                    /** @description 幂等键（兼容别名 idempotency_key） */
-                    resolution_id?: string;
+                    /**
+                     * @description change_set
+                     * @enum {string}
+                     */
+                    action?: "accept" | "reject";
                     /** @description human_result 结果文本 */
                     result?: string;
                     reviewer?: string;
-                    /** @description 处理人（审计/领取校验；review 类缺省兼作 reviewer） */
-                    user?: string;
+                    comment?: string;
+                    expected_version?: number;
+                    note?: string;
                 } & {
                     [key: string]: unknown;
                 };
@@ -10022,10 +10130,10 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        resolved?: boolean;
+                        replayed?: boolean;
                         item_id?: string;
                         kind?: string;
-                        replayed?: boolean;
-                        resolved?: boolean;
                         result?: {
                             [key: string]: unknown;
                         };
@@ -10368,11 +10476,11 @@ export interface operations {
             content: {
                 "application/json": {
                     app_id?: string;
-                    min_confidence?: number;
+                    role?: string;
                     name_pattern?: string;
                     parent?: string;
-                    role?: string;
                     stable_id?: string;
+                    min_confidence?: number;
                 };
             };
         };
@@ -10414,11 +10522,11 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    args?: string[];
-                    command?: string;
                     name: string;
                     /** @enum {string} */
                     transport: "stdio" | "http";
+                    command?: string;
+                    args?: string[];
                     url?: string;
                 };
             };
@@ -10443,8 +10551,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    enabled: boolean;
                     name: string;
+                    enabled: boolean;
                 };
             };
         };
@@ -10597,8 +10705,8 @@ export interface operations {
                 "application/json": {
                     a: string;
                     b: string;
-                    note?: string;
                     relation: string;
+                    note?: string;
                 };
             };
         };
@@ -10932,10 +11040,10 @@ export interface operations {
                     candidate_id?: string;
                     model_id: string;
                     model_version: string;
-                    /** @description 可执行 provider 身份声明（缺省 metadata_only；声明≠接线，还需进程内真实接线才积累影子样本） */
-                    provider_ref?: components["schemas"]["CandidateProviderRef"];
                     /** @description 来源说明（缺省：手动注册 shadow 起步） */
                     source?: string;
+                    /** @description 可执行 provider 身份声明（缺省 metadata_only；声明≠接线，还需进程内真实接线才积累影子样本） */
+                    provider_ref?: components["schemas"]["CandidateProviderRef"];
                 };
             };
         };
@@ -10983,35 +11091,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        active: string;
                         candidate: components["schemas"]["ModelCandidate"];
-                        /** @description 晋升门控明细快照（审计口径） */
-                        gates: {
-                            calibration_summary: components["schemas"]["CalibrationReport"];
-                            /** Format: int64 */
-                            min_shadow_samples: number;
-                            provider_wired: {
-                                kind: string;
-                                locator: string;
-                            };
-                            /** @description 相对上一任 active 的退化检查（无前任或前任无样本时为 null） */
-                            regression_check?: {
-                                hit_rate_delta?: number;
-                                max_regression_delta?: number;
-                                mean_calibration_error_delta?: number;
-                                mean_delta_jaccard_delta?: number;
-                                passed?: boolean;
-                                previous_active?: string;
-                                /** Format: int64 */
-                                previous_samples?: number;
-                            } | null;
-                        };
+                        active: string;
                         previous_active: string | null;
                         /**
                          * Format: int64
                          * @description 真实影子样本数
                          */
                         samples: number;
+                        /** @description 晋升门控明细快照（审计口径） */
+                        gates: {
+                            /** Format: int64 */
+                            min_shadow_samples: number;
+                            provider_wired: {
+                                kind: string;
+                                locator: string;
+                            };
+                            calibration_summary: components["schemas"]["CalibrationReport"];
+                            /** @description 相对上一任 active 的退化检查（无前任或前任无样本时为 null） */
+                            regression_check?: {
+                                previous_active?: string;
+                                /** Format: int64 */
+                                previous_samples?: number;
+                                hit_rate_delta?: number;
+                                mean_delta_jaccard_delta?: number;
+                                mean_calibration_error_delta?: number;
+                                max_regression_delta?: number;
+                                passed?: boolean;
+                            } | null;
+                        };
                     };
                 };
             };
@@ -11066,8 +11174,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    markdown?: string;
                     title: string;
+                    markdown?: string;
                 };
             };
         };
@@ -11091,8 +11199,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    markdown: string;
                     title: string;
+                    markdown: string;
                 };
             };
         };
@@ -11158,8 +11266,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    blocks?: Record<string, never>[];
                     title?: string;
+                    blocks?: Record<string, never>[];
                 };
             };
         };
@@ -11205,11 +11313,11 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    after?: string;
-                    data?: Record<string, never>;
-                    kind: string;
                     parent?: string;
+                    after?: string;
+                    kind: string;
                     text?: string;
+                    data?: Record<string, never>;
                 };
             };
         };
@@ -11235,9 +11343,9 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    after?: string;
                     block_id: string;
                     parent?: string;
+                    after?: string;
                 };
             };
         };
@@ -11285,8 +11393,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    data?: Record<string, never>;
                     text?: string;
+                    data?: Record<string, never>;
                 };
             };
         };
@@ -11702,9 +11810,9 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    all?: boolean;
                     grant_id?: string;
                     tool_id?: string;
+                    all?: boolean;
                 };
             };
         };
@@ -11746,13 +11854,11 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    confirm?: boolean;
-                    duration_secs?: number;
                     spec: {
                         /** @enum {string} */
-                        command: "deny" | "allowlisted" | "unrestricted";
-                        /** @enum {string} */
                         filesystem: "none" | "workspace_read" | "workspace_write" | "custom";
+                        /** @enum {string} */
+                        command: "deny" | "allowlisted" | "unrestricted";
                         /** @enum {string} */
                         network: "deny" | "allowlisted" | "unrestricted";
                         /** @enum {string} */
@@ -11760,6 +11866,8 @@ export interface operations {
                         /** @description 工作区相对字面量：path:… / host:… / command:… */
                         scopes?: string[];
                     };
+                    confirm?: boolean;
+                    duration_secs?: number;
                 };
             };
         };
@@ -11871,8 +11979,8 @@ export interface operations {
             content: {
                 "application/json": {
                     id: string;
-                    url?: string;
                     version?: string;
+                    url?: string;
                 };
             };
         };
@@ -11988,8 +12096,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    dir: string;
                     id: string;
+                    dir: string;
                 };
             };
         };
@@ -12161,10 +12269,10 @@ export interface operations {
             content: {
                 "application/json": {
                     /**
-                     * @description 只跑指定分类
-                     * @enum {string|null}
+                     * @description 仅允许注册名 v1；客户端本地路径一律拒绝
+                     * @enum {string}
                      */
-                    category?: "code" | "research" | "document" | null;
+                    suite: "v1";
                     /**
                      * @description reference=免模型参考回放+检查器；live=真实执行器（single→SingleAgentExecutor，workswarm→WorkSwarmExecutor）
                      * @enum {string}
@@ -12172,15 +12280,15 @@ export interface operations {
                     execution: "reference" | "live";
                     /** @description 对照拓扑子集；结果报告 wire 中 agent_mode 为核心小写词 single/multi（workswarm ≡ multi） */
                     modes: ("single" | "workswarm")[];
-                    /** @description 只跑 id 包含该子串的任务 */
-                    only?: string | null;
                     /** @description 重复次数（覆盖 suite 默认） */
                     repetitions: number;
                     /**
-                     * @description 仅允许注册名 v1；客户端本地路径一律拒绝
-                     * @enum {string}
+                     * @description 只跑指定分类
+                     * @enum {string|null}
                      */
-                    suite: "v1";
+                    category?: "code" | "research" | "document" | null;
+                    /** @description 只跑 id 包含该子串的任务 */
+                    only?: string | null;
                 };
             };
         };
@@ -12394,31 +12502,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        project_id: string;
                         artifacts: ({
                             artifact_id?: string;
-                            content_ref?: string;
-                            /** @description 七期（三路）additive：证据引用 */
-                            evidence_refs?: string[];
                             kind?: string;
-                            preview?: string;
+                            version?: number;
                             producer?: string;
+                            content_ref?: string;
                             review_state?: string;
+                            supersedes_artifact_id?: string | null;
+                            preview?: string;
+                            /** @description 七期（三路）additive：格式校验 {format, valid, reason?} */
+                            validation?: {
+                                format?: string;
+                                valid?: boolean;
+                                reason?: string | null;
+                            };
                             /** @description 七期（三路）additive：内容 SHA256（hex） */
                             sha256?: string;
                             /** @description 七期（三路）additive：内容字节数 */
                             size_bytes?: number;
-                            supersedes_artifact_id?: string | null;
-                            /** @description 七期（三路）additive：格式校验 {format, valid, reason?} */
-                            validation?: {
-                                format?: string;
-                                reason?: string | null;
-                                valid?: boolean;
-                            };
-                            version?: number;
+                            /** @description 七期（三路）additive：证据引用 */
+                            evidence_refs?: string[];
                         } & {
                             [key: string]: unknown;
                         })[];
-                        project_id: string;
                     };
                 };
             };
@@ -12442,13 +12550,13 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        project_id: string;
                         approved: {
                             [key: string]: unknown;
                         }[];
                         pending: {
                             [key: string]: unknown;
                         }[];
-                        project_id: string;
                         rejected_or_superseded: {
                             [key: string]: unknown;
                         }[];
@@ -12482,19 +12590,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        project_id: string;
                         generated_at: string;
                         manifest: {
-                            approved: boolean;
                             artifact_id: string;
-                            /** @description 内容端点相对路径（GET /artifacts/{id}/content） */
-                            content_url: string;
-                            format: string;
                             kind: string;
+                            format: string;
+                            version: number;
                             sha256: string;
                             size_bytes: number;
-                            version: number;
+                            approved: boolean;
+                            /** @description 内容端点相对路径（GET /artifacts/{id}/content） */
+                            content_url: string;
                         }[];
-                        project_id: string;
                     };
                 };
             };
@@ -12527,11 +12635,11 @@ export interface operations {
                     "application/json": {
                         workspace: {
                             project_id?: string;
-                            read_only?: boolean;
-                            root?: string;
                             team_id?: string;
-                            tree_depth?: number | null;
+                            root?: string;
+                            read_only?: boolean;
                             write_allowed_paths?: string[];
+                            tree_depth?: number | null;
                         } & {
                             [key: string]: unknown;
                         };
@@ -12559,10 +12667,10 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    read_only?: boolean;
                     root: string;
-                    tree_depth?: number;
+                    read_only?: boolean;
                     write_allowed_paths?: string[];
+                    tree_depth?: number;
                 };
             };
         };
@@ -12608,28 +12716,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        team_id: string;
+                        /** @description 最近一条记录是否取得有效 git 快照；无记录为 false */
+                        git: boolean;
                         changed_files: string[];
                         /** @description 最近一条记录的 git diff --stat 文本；无记录为空串 */
                         diff_summary: string;
-                        /** @description 最近一条记录是否取得有效 git 快照；无记录为 false */
-                        git: boolean;
                         has_violation: boolean;
                         records: ({
-                            /** @description 记录时刻（Unix 毫秒） */
-                            at?: number;
-                            changed_files?: string[];
-                            /** @description diff 补丁文件相对 run_dir 路径；非 git / 无变更为 null */
-                            diff_ref?: string | null;
-                            diff_summary?: string;
-                            git?: boolean;
                             role?: string;
                             step?: string;
+                            /** @description 记录时刻（Unix 毫秒） */
+                            at?: number;
+                            git?: boolean;
+                            changed_files?: string[];
+                            diff_summary?: string;
+                            /** @description diff 补丁文件相对 run_dir 路径；非 git / 无变更为 null */
+                            diff_ref?: string | null;
                             /** @description 白名单越界原因（scope_violation）；null = 通过 */
                             violation?: string | null;
                         } & {
                             [key: string]: unknown;
                         })[];
-                        team_id: string;
                     };
                 };
             };
@@ -12660,10 +12768,10 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        entries: string[];
+                        root?: string;
                         git?: boolean;
                         porcelain?: string;
-                        root?: string;
+                        entries: string[];
                     };
                 };
             };
@@ -12696,17 +12804,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        root?: string;
                         depth?: number;
+                        truncated?: boolean;
                         entries: ({
                             path?: string;
-                            size?: number | null;
                             /** @enum {string} */
                             type?: "dir" | "file";
+                            size?: number | null;
                         } & {
                             [key: string]: unknown;
                         })[];
-                        root?: string;
-                        truncated?: boolean;
                     };
                 };
             };
@@ -12902,9 +13010,9 @@ export interface operations {
                 content: {
                     "application/json": {
                         ok: boolean;
+                        turn_id?: string | null;
                         /** @enum {string} */
                         state: "cancellation_requested" | "cancellation_queued" | "no_active_turn" | "already_finished";
-                        turn_id?: string | null;
                     };
                 };
             };
@@ -12974,7 +13082,10 @@ export interface operations {
     };
     attachmentsList: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Read a bounded preview of an attachment owned by this session. */
+                preview?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -13132,7 +13243,17 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    message_index: number;
+                    /** @description Return the selected user input as an unsent draft in the new branch. */
+                    edit_input?: boolean;
+                    /** @description Original prompt text required when edit_input is true. */
+                    expected_prompt?: string;
+                };
+            };
+        };
         responses: {
             /** @description forked session */
             200: {
@@ -13280,9 +13401,9 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        ok: boolean;
                         allowed: boolean;
                         granted: boolean;
-                        ok: boolean;
                     };
                 };
             };
@@ -13897,15 +14018,15 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    completed_summary?: string;
-                    evidence_refs?: string[];
+                    team_id: string;
                     from_member: string;
-                    known_risks?: string[];
+                    to_member?: string;
+                    completed_summary?: string;
                     open_issues?: string[];
                     output_artifact_refs?: string[];
+                    evidence_refs?: string[];
                     suggested_next_actions?: string[];
-                    team_id: string;
-                    to_member?: string;
+                    known_risks?: string[];
                 };
             };
         };
@@ -13931,8 +14052,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    result: string;
                     team_id: string;
+                    result: string;
                 };
             };
         };
@@ -13974,8 +14095,8 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    id: string;
                     type: string;
+                    id: string;
                 };
             };
         };
@@ -14552,12 +14673,12 @@ export interface operations {
                 "application/json": {
                     /** Format: int64 */
                     expected_revision: number;
-                    file_hash?: string | null;
                     key: string;
-                    producer: string;
-                    source_refs?: string[];
-                    task_id?: string | null;
                     value: string;
+                    producer: string;
+                    task_id?: string | null;
+                    source_refs?: string[];
+                    file_hash?: string | null;
                 };
             };
         };
@@ -14681,17 +14802,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        active: boolean;
-                        audit: {
-                            detail?: string;
-                            event?: string;
-                            ts?: string;
-                        }[];
-                        /** @description R2：中断标记（磁盘 Running 但无活动运行） */
-                        interrupted: boolean;
+                        team_id: string;
                         /** @description Debug 格式团队状态（如 Running / Created / Completed） */
                         status: string;
-                        team_id: string;
+                        active: boolean;
+                        /** @description R2：中断标记（磁盘 Running 但无活动运行） */
+                        interrupted: boolean;
+                        audit: {
+                            ts?: string;
+                            event?: string;
+                            detail?: string;
+                        }[];
                     };
                 };
             };
@@ -14729,13 +14850,13 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        summary?: {
-                            [key: string]: unknown;
-                        };
                         team_id: string;
                         workers?: {
                             [key: string]: unknown;
                         }[];
+                        summary?: {
+                            [key: string]: unknown;
+                        };
                     };
                 };
             };
@@ -14765,18 +14886,18 @@ export interface operations {
                      * @enum {string}
                      */
                     command: "continue" | "retry" | "steer" | "replace" | "cancel";
+                    /** @description retry 必填（缺失/空 → 400）；steer 可选（空 = 全部未完成节点） */
+                    step_id?: string;
                     /** @description steer 专用：合并进步骤输入 */
                     new_input?: Record<string, never>;
-                    /** @description replace 专用：人节点新用户 ID */
-                    new_user_id?: string;
-                    /** @description replace 专用：agent 节点新 worker */
-                    new_worker?: string;
                     /** @description retry/steer/replace 的变更理由（进入 DecisionRecord） */
                     note?: string;
                     /** @description replace 专用：目标角色 */
                     role?: string;
-                    /** @description retry 必填（缺失/空 → 400）；steer 可选（空 = 全部未完成节点） */
-                    step_id?: string;
+                    /** @description replace 专用：agent 节点新 worker */
+                    new_worker?: string;
+                    /** @description replace 专用：人节点新用户 ID */
+                    new_user_id?: string;
                 };
             };
         };
@@ -14788,11 +14909,11 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        /** @description R2：中断标记（continue/retry 成功恢复后为 false） */
-                        interrupted: boolean;
+                        team_id: string;
                         /** @description Debug 格式团队状态 */
                         status: string;
-                        team_id: string;
+                        /** @description R2：中断标记（continue/retry 成功恢复后为 false） */
+                        interrupted: boolean;
                     };
                 };
             };
@@ -15815,6 +15936,231 @@ export interface operations {
             };
         };
     };
+    listFlows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description {count, flows:[{flow_id,name,version,nodes,edges}], broken:[{file,error}]}; broken files are reported, never silently dropped. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upsertFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    flow_id: string;
+                    name: string;
+                    version?: number;
+                    nodes: Record<string, never>[];
+                    edges?: Record<string, never>[];
+                };
+            };
+        };
+        responses: {
+            /** @description saved: {ok:true, flow_id, version} */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description body is not a flow document */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description validation failed: {error, errors:[...]}; the flow is not persisted */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description storage failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description {flow, valid, errors} */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description flow not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description deleted: {ok:true, flow_id} */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid flow id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description flow not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    runFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description optional model override for model nodes (defaults to the daemon model). */
+                    model?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description run accepted: {run_id, flow_id}; poll the snapshot endpoint or subscribe to the run SSE. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description flow not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description flow no longer valid: {error, errors}; fix the document before running. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    flowRunSnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description {run_id, flow_id, states:{node→pending|running|succeeded|failed|skipped}, summary:{ok,succeeded,failed,skipped,states}|null}; summary null while the run is in flight. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    flowRunEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description text/event-stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listUserWorkflows: {
         parameters: {
             query?: never;
@@ -16075,17 +16421,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        root?: string;
                         depth?: number;
+                        truncated?: boolean;
                         entries: ({
                             path?: string;
-                            size?: number | null;
                             /** @enum {string} */
                             type?: "dir" | "file";
+                            size?: number | null;
                         } & {
                             [key: string]: unknown;
                         })[];
-                        root?: string;
-                        truncated?: boolean;
                     };
                 };
             };
@@ -16150,17 +16496,17 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
+                    env_id: string;
                     action: {
                         action_id: string;
-                        arguments?: Record<string, never>;
                         kind: string;
                         semantic_intent: string;
                         target_id?: string;
+                        arguments?: Record<string, never>;
                     };
-                    candidates?: Record<string, never>[];
                     context?: Record<string, never>;
-                    env_id: string;
                     with_advice?: boolean;
+                    candidates?: Record<string, never>[];
                 };
             };
         };
@@ -17027,6 +17373,30 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description 任务产物列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agentTasksArtifactPreview: {
+        parameters: {
+            query?: {
+                /** @description 传入 1 以获取未经转换的文件内容；二进制使用 base64。 */
+                original?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+                artifact: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 读取任务限定的文本、二进制或 Office 正文快照 */
             200: {
                 headers: {
                     [name: string]: unknown;

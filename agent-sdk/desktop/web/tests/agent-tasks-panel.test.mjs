@@ -444,3 +444,25 @@ test("trusted task references open unified details without starting or approving
   await assert.rejects(panel.open("../session/x"));
   panel.dispose();
 });
+
+test("a correlated failed command keeps its request, receipt and failure on one row",()=>{
+  const {panel}=harness();
+  const events=[
+    {sequence:1,attempt:1,event_type:"task.tool.started",payload:{tool:"run_command",call_id:"call",args_preview:"pytest"}},
+    {sequence:2,attempt:1,event_type:"task.tool.completed",payload:{tool:"run_command",call_id:"call",ok:true,exit_code:1,duration_ms:30}},
+    {sequence:3,attempt:1,event_type:"task.verification.completed",payload:{verified:false,summary:"<missing receipt>"}},
+  ];
+  const html=panel._test.eventsHtml({events});
+  assert.equal((html.match(/<summary>/g)||[]).length,2);
+  assert.match(html,/pytest/);assert.match(html,/失败/);assert.match(html,/退出码 1/);
+  assert.match(html,/30 ms/);assert.match(html,/验证未通过/);assert.match(html,/&lt;missing receipt&gt;/);
+});
+
+test("timeline output reads only an unambiguous tool result from session history", () => {
+  const {panel} = harness();
+  const call = {role:"tool",tool_call_id:"one",content:"test output"};
+  const model = {role:"assistant",tool_call_id:"one",content:"private"};
+  assert.equal(panel._test.resultText({messages:[model,call]}, "one"), "test output");
+  assert.equal(panel._test.resultText({messages:[model]}, "one"), null);
+  assert.equal(panel._test.resultText({messages:[call,call]}, "one"), null);
+});

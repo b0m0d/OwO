@@ -143,6 +143,8 @@ fn tool_result_links_real_start_across_ack_and_records_actual_artifact_ids() {
                 error: None,
                 preview: None,
                 outputs: vec![output],
+                exit_code: None,
+                duration_ms: None,
             },
         )
         .unwrap();

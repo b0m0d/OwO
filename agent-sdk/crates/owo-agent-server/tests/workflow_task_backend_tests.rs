@@ -331,6 +331,34 @@ async fn workflow_task_runs_a_flow_and_stops_at_verifying() {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    let file = artifacts
+        .iter()
+        .find(|a| a["uri_or_path"] == "note.txt")
+        .unwrap();
+    assert_eq!(file["mime_type"], "text/plain");
+    assert_eq!(file["preview_component"], "text");
+    assert_eq!(file["source_ref"], "w1");
+    let id = file["artifact_id"].as_str().unwrap();
+    let preview = format!("/agent-tasks/{task_id}/artifacts/{id}/preview");
+    assert_eq!(
+        json_call(&app, &state, "GET", &preview, None).await["content"],
+        "hello"
+    );
+    std::fs::write(state.workspace.join("note.txt"), "later version").unwrap();
+    assert_eq!(
+        json_call(&app, &state, "GET", &preview, None).await["content"],
+        "hello"
+    );
+    assert!(json_call(
+        &app,
+        &state,
+        "GET",
+        &preview.replace(&task_id, "another-task"),
+        None
+    )
+    .await
+    .get("content")
+    .is_none());
     assert!(
         artifacts
             .iter()

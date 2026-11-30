@@ -53,6 +53,15 @@
     if (typeof t.get !== "function" || typeof t.post !== "function") {
       throw TaskApiError("TaskApiClient 需要 get/post", "INVALID_REQUEST");
     }
+    async function snapshot(id, artifactId, original = false) {
+      if (!artifactId) throw TaskApiError("缺少产物 ID", "INVALID_REQUEST");
+      const suffix = "/artifacts/" + encodeURIComponent(artifactId) + "/preview" + (original ? "?original=1" : "");
+      const body = await t.get(taskPath(id, suffix));
+      if (body?.artifact_id !== artifactId || (typeof body.content !== "string" && !Array.isArray(body.parts))) {
+        throw TaskApiError("产物快照响应无效", "INCOMPLETE_RESPONSE");
+      }
+      return body;
+    }
     return {
       list(params) {
         return t.get("/agent-tasks" + query(params)).then((body) => {
@@ -78,6 +87,10 @@
         return t
           .get(taskPath(id, "/events" + query({ after: opts.after, limit: opts.limit })))
           .then((body) => ({ events: eventsOf(body) }));
+      },
+      snapshot,
+      async preview(id, artifactId) {
+        return (await snapshot(id, artifactId, true)).content;
       },
       start(id) {
         return t.post(taskPath(id, "/start"), {}).then((body) => body || {});

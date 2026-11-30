@@ -57,20 +57,20 @@ test("输入区提示词入口已接线，且服务端先行", () => {
   assert.match(app, /await api\("\/prompts"\)/, "未拉取提示词库");
   assert.match(
     app,
-    /await api\(`\/session\/\$\{state\.sessionId\}\/system-prompt`/,
+    /await api\(`\/session\/\$\{id\}\/system-prompt`/,
     "未调用应用接口",
   );
   // 失败必须先于本地显示：不能先改 state 再请求。
   const applyBlock = app.slice(app.indexOf("async function applySystemPrompt"));
   assert.ok(
-    applyBlock.indexOf("await api(") < applyBlock.indexOf("state.sessionSystemPrompt = String("),
+    applyBlock.indexOf("await api(") < applyBlock.indexOf("state.sessionSystemPrompt = systemPrompt"),
     "切换提示词必须服务端先行",
   );
   assert.match(app, /state\.pendingSystemPrompt = text;/, "未建会话时应记到下一次创建");
 
   const domain = read("app-domain.js");
-  assert.match(domain, /state\.sessionSystemPrompt = String\(\(detail && detail\.system_prompt\)/, "切会话未同步提示词");
-  assert.match(domain, /state\.pendingSystemPrompt\n/, "建会话未带提示词");
+  assert.match(domain, /state\.sessionSystemPrompt = String\(detail\.system_prompt/, "切会话未同步提示词");
+  assert.match(domain, /carryDraft \? state\.pendingSystemPrompt : ""/, "建会话未带提示词");
 
   const routing = read("core", "model-routing.js");
   assert.match(routing, /request\.system_prompt = prompt;/, "建会话请求未带 system_prompt");

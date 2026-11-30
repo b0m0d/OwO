@@ -570,6 +570,8 @@
     rootEl = root;
     if (rootEl) rootEl.innerHTML = "";
     H = isPlainObject(helpers) ? helpers : {};
+    // 设置 → 工具与权限的三个入口分别落在「生效范围」「已有授权」「审批记录」。
+    if (tabs.some(tab => tab.key === H.initialTab)) selectedTab = H.initialTab;
     if (!rootEl) return;
     const domainModule = domain();
     const apiModule = global.OwoPermissionsApi;

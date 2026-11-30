@@ -214,11 +214,131 @@ fn unsupported_cmd_fragment(command: &str) -> Option<&'static str> {
         .find(|fragment| command.contains(fragment))
 }
 
+fn build_shell_command(
+    command: &str,
+    policy: crate::sandbox::SandboxPolicy,
+    cwd: PathBuf,
+) -> crate::sandbox::SandboxCommand {
+    #[cfg(windows)]
+    let (program, args) = ("cmd", vec!["/C".to_string(), command.to_string()]);
+    #[cfg(not(windows))]
+    let (program, args) = ("sh", vec!["-c".to_string(), command.to_string()]);
+    crate::sandbox::SandboxCommand::new(program, policy)
+        .with_args(args)
+        .with_cwd(cwd)
+}
+
+fn build_background_shell(
+    log_dir: &std::path::Path,
+    log_path: &std::path::Path,
+    shell_id: &str,
+    command: &str,
+    policy: crate::sandbox::SandboxPolicy,
+    cwd: PathBuf,
+) -> (PathBuf, String, crate::sandbox::SandboxCommand) {
+    #[cfg(windows)]
+    {
+        // 用包装脚本而不是 `cmd /C "<cmd> > "<log>" 2>&1"`：嵌套引号会被沙箱的
+        // 参数引用破坏（cmd 提前截断 → exit 1、日志不生成）。
+        let script_path = log_dir.join(format!("{shell_id}.cmd"));
+        let script = format!(
+            "@echo off\r\n{} > \"{}\" 2>&1\r\nexit /b %ERRORLEVEL%\r\n",
+            command,
+            log_path.display()
+        );
+        let background_command = crate::sandbox::SandboxCommand::new("cmd", policy)
+            .with_args(vec![
+                "/C".to_string(),
+                script_path.to_string_lossy().into_owned(),
+            ])
+            .with_cwd(cwd);
+        (script_path, script, background_command)
+    }
+    #[cfg(not(windows))]
+    {
+        let script_path = log_dir.join(format!("{shell_id}.sh"));
+        let log_escaped = log_path.to_string_lossy().replace('\'', "'\\''");
+        let script = format!("#!/bin/sh\nexec > '{log_escaped}' 2>&1\n{command}\n");
+        let background_command = crate::sandbox::SandboxCommand::new("sh", policy)
+            .with_args(vec![script_path.to_string_lossy().into_owned()])
+            .with_cwd(cwd);
+        (script_path, script, background_command)
+    }
+}
+
+const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 60_000;
+const HARD_MAX_COMMAND_TIMEOUT_MS: u64 = 600_000;
+
+const NONINTERACTIVE_COMMAND_ENV: &[(&str, &str)] = &[
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("MANPAGER", "cat"),
+    ("PIP_PROGRESS_BAR", "off"),
+    ("TQDM_DISABLE", "1"),
+    ("NO_COLOR", "1"),
+];
+
+pub(super) fn noninteractive_cmd_env_enabled() -> bool {
+    std::env::var("OWO_TOOL_CMD_NONINTERACTIVE_ENV")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+/// Opt-in (`OWO_TOOL_CMD_MAX_TIMEOUT_MS`): default remains 60,000ms.
+/// Values <= 60,000 or invalid keep the exact legacy 60,000ms cap.
+pub(super) fn configured_max_command_timeout_ms() -> u64 {
+    std::env::var("OWO_TOOL_CMD_MAX_TIMEOUT_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|value| *value > DEFAULT_COMMAND_TIMEOUT_MS)
+        .map(|value| value.min(HARD_MAX_COMMAND_TIMEOUT_MS))
+        .unwrap_or(DEFAULT_COMMAND_TIMEOUT_MS)
+}
+
+/// Inject non-interactive env defaults into child command env without overwriting
+/// variables already present in `env` or in the host process environment.
+fn apply_noninteractive_cmd_env(env: &mut Vec<(String, String)>) {
+    for &(key, value) in NONINTERACTIVE_COMMAND_ENV {
+        let already_in_cmd = env.iter().any(|(k, _)| k.eq_ignore_ascii_case(key));
+        if !already_in_cmd && std::env::var_os(key).is_none() {
+            env.push((key.to_string(), value.to_string()));
+        }
+    }
+}
+
 pub(super) struct RunCommandTool;
 
 #[async_trait]
 impl Tool for RunCommandTool {
     fn spec(&self) -> ToolSpec {
+        let max_timeout = configured_max_command_timeout_ms();
+        let input_schema = if max_timeout > DEFAULT_COMMAND_TIMEOUT_MS {
+            json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "background": { "type": "boolean", "description": "后台运行（返回 shell_id，用 shell_output/kill_shell 管理）" },
+                    "timeout_ms": { "type": "integer", "description": format!("可选单命令超时毫秒数（默认 60000，上限 {max_timeout}）") }
+                },
+                "required": ["command"]
+            })
+        } else {
+            json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "background": { "type": "boolean", "description": "后台运行（返回 shell_id，用 shell_output/kill_shell 管理）" }
+                },
+                "required": ["command"]
+            })
+        };
         ToolSpec {
             name: "run_command".into(),
             description: if cfg!(windows) {
@@ -229,15 +349,7 @@ impl Tool for RunCommandTool {
             } else {
                 "在工作区内执行 shell 命令（需审批，60 秒超时）".into()
             },
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string" },
-                    "cwd": { "type": "string" },
-                    "background": { "type": "boolean", "description": "后台运行（返回 shell_id，用 shell_output/kill_shell 管理）" }
-                },
-                "required": ["command"]
-            }),
+            input_schema,
             effect: None,
         }
     }
@@ -252,11 +364,18 @@ impl Tool for RunCommandTool {
                 ));
             }
         }
-        let timeout_ms = args
+        let max_timeout_ms = configured_max_command_timeout_ms();
+        let requested_timeout = args
             .get("_host_timeout_ms")
             .and_then(Value::as_u64)
-            .unwrap_or(60_000)
-            .clamp(1, 60_000);
+            .or_else(|| {
+                (max_timeout_ms > DEFAULT_COMMAND_TIMEOUT_MS)
+                    .then(|| args.get("timeout_ms").and_then(Value::as_u64))
+                    .flatten()
+            });
+        let timeout_ms = requested_timeout
+            .unwrap_or(DEFAULT_COMMAND_TIMEOUT_MS)
+            .clamp(1, max_timeout_ms);
         let cwd = args
             .get("cwd")
             .and_then(Value::as_str)
@@ -268,7 +387,7 @@ impl Tool for RunCommandTool {
         // 沙箱门卫：run_command 统一经 SandboxManager 执行（X01）。
         // 策略：工作区作用域 + 危险片段 deny + Job 级隔离（允许显式降级，审计记录）。
         let mut policy = tool_sandbox_policy(ctx, "run_command");
-        policy.cpu_ms = Some(60_000);
+        policy.cpu_ms = Some(max_timeout_ms);
         policy.mem_mb = Some(1024);
         // `cmd /C <外部命令>` 至少占 2 个 Job 进程（cmd + 子进程）；默认 limit=1 会
         // 直接报 "Not enough quota"。放宽到 16，仍能兜住进程炸弹。
@@ -277,15 +396,20 @@ impl Tool for RunCommandTool {
         // 覆盖 `rm -r -f`、`git  push`、`git -c … push`、`r^d /s`、`powershell -enc`
         // 等旧子串黑名单的绕过变体；自定义 deny 片段与沙箱 deny_programs 一并生效。
         let mut deny_fragments = ctx.policy.deny_fragments();
-        deny_fragments.extend(policy.deny_programs.iter().cloned());
+        let precise_guard = crate::command_guard::command_guard_precise_enabled();
+        deny_fragments.extend(policy.deny_programs.iter().filter_map(|item| {
+            if precise_guard && item.trim().eq_ignore_ascii_case("format") {
+                None
+            } else {
+                Some(item.clone())
+            }
+        }));
         if let Some(pattern) =
             crate::command_guard::dangerous_command_match(&command, &deny_fragments)
         {
             return Err(format!("命令命中危险模式：{pattern}"));
         }
-        let mut sandbox_command = crate::sandbox::SandboxCommand::new("cmd", policy.clone())
-            .with_args(vec!["/C".to_string(), command.to_string()])
-            .with_cwd(cwd.clone());
+        let mut sandbox_command = build_shell_command(&command, policy.clone(), cwd.clone());
         if args
             .get("background")
             .and_then(Value::as_bool)
@@ -301,25 +425,22 @@ impl Tool for RunCommandTool {
                 .await
                 .map_err(|error| format!("创建后台日志目录失败：{error}"))?;
             let log_path = log_dir.join(format!("{shell_id}.log"));
-            // 用包装脚本而不是 `cmd /C "<cmd> > "<log>" 2>&1"`：嵌套引号会被沙箱的
-            // 参数引用破坏（cmd 提前截断 → exit 1、日志不生成）。
-            let script_path = log_dir.join(format!("{shell_id}.cmd"));
-            let script = format!(
-                "@echo off\r\n{} > \"{}\" 2>&1\r\nexit /b %ERRORLEVEL%\r\n",
-                command,
-                log_path.display()
+            let (script_path, script, mut background_command) = build_background_shell(
+                &log_dir,
+                &log_path,
+                &shell_id,
+                &command,
+                policy.clone(),
+                cwd.clone(),
             );
             tokio::fs::write(&script_path, script)
                 .await
                 .map_err(|error| format!("写入后台脚本失败：{error}"))?;
-            let mut background_command = crate::sandbox::SandboxCommand::new("cmd", policy.clone())
-                .with_args(vec![
-                    "/C".to_string(),
-                    script_path.to_string_lossy().into_owned(),
-                ])
-                .with_cwd(cwd.clone());
             if let Some(path) = external_tools::path_with_bundled_tools() {
                 background_command.env.push(("PATH".to_string(), path));
+            }
+            if noninteractive_cmd_env_enabled() {
+                apply_noninteractive_cmd_env(&mut background_command.env);
             }
             let manager = crate::sandbox::default_manager();
             let process = {
@@ -367,6 +488,9 @@ impl Tool for RunCommandTool {
         }
         if let Some(path) = external_tools::path_with_bundled_tools() {
             sandbox_command.env.push(("PATH".to_string(), path));
+        }
+        if noninteractive_cmd_env_enabled() {
+            apply_noninteractive_cmd_env(&mut sandbox_command.env);
         }
 
         let manager = crate::sandbox::default_manager();
@@ -433,9 +557,13 @@ impl Tool for RunCommandTool {
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_command, read_log_tail, unsupported_cmd_fragment, RunCommandTool};
+    use super::{
+        build_background_shell, build_shell_command, prepare_command, read_log_tail,
+        unsupported_cmd_fragment, RunCommandTool,
+    };
     use crate::tools::Tool;
     use std::io::Write;
+    use std::path::PathBuf;
 
     #[test]
     fn cmd_preflight_catches_bash_pipeline_pieces_but_allows_cmd_redirection() {
@@ -461,13 +589,55 @@ mod tests {
             ),
             None
         );
-        // The execution path normalizes this safe display wrapper first, so the
-        // preflight must not reject what is actually run.
+        // The execution path normalizes this safe display wrapper first on Windows, so the
+        // preflight must not reject what is actually run; on non-Windows sh supports pipes.
         let normalized = prepare_command("node --test tests/design.test.cjs 2>&1 | tail -15");
         if cfg!(windows) {
             assert_eq!(normalized, "node --test tests/design.test.cjs");
+            assert_eq!(unsupported_cmd_fragment(&normalized), None);
+        } else {
+            assert_eq!(
+                normalized,
+                "node --test tests/design.test.cjs 2>&1 | tail -15"
+            );
         }
-        assert_eq!(unsupported_cmd_fragment(&normalized), None);
+    }
+
+    #[test]
+    fn build_shell_command_selects_platform_shell() {
+        let cwd = std::env::temp_dir();
+        let policy = crate::sandbox::SandboxPolicy::for_workspace("run_command", &cwd);
+        let cmd = build_shell_command("echo ok && ls", policy, cwd.clone());
+        assert_eq!(cmd.cwd, Some(cwd));
+        if cfg!(windows) {
+            assert_eq!(cmd.program, "cmd");
+            assert_eq!(cmd.args, vec!["/C", "echo ok && ls"]);
+        } else {
+            assert_eq!(cmd.program, "sh");
+            assert_eq!(cmd.args, vec!["-c", "echo ok && ls"]);
+        }
+    }
+
+    #[test]
+    fn build_background_shell_selects_platform_wrapper() {
+        let cwd = std::env::temp_dir();
+        let log_dir = cwd.join(".owo").join("shells");
+        let log_path = log_dir.join("id-1.log");
+        let policy = crate::sandbox::SandboxPolicy::for_workspace("run_command", &cwd);
+        let (script_path, script, cmd) =
+            build_background_shell(&log_dir, &log_path, "id-1", "echo hi", policy, cwd);
+        if cfg!(windows) {
+            assert_eq!(script_path, PathBuf::from(log_dir.join("id-1.cmd")));
+            assert!(script.starts_with("@echo off"));
+            assert_eq!(cmd.program, "cmd");
+            assert_eq!(cmd.args[0], "/C");
+        } else {
+            assert_eq!(script_path, PathBuf::from(log_dir.join("id-1.sh")));
+            assert!(script.starts_with("#!/bin/sh\nexec > '"));
+            assert!(script.contains("echo hi\n"));
+            assert_eq!(cmd.program, "sh");
+            assert_eq!(cmd.args, vec![script_path.to_string_lossy().into_owned()]);
+        }
     }
 
     #[test]
@@ -506,5 +676,84 @@ mod tests {
         assert!(total > bytes.len() as u64, "长日志必须能被判定为已截断");
         assert_eq!(&bytes[..], &big[big.len() - 32 * 1024..], "读的是最后 32KB");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn noninteractive_cmd_env_injects_defaults_without_overwriting_existing() {
+        let prev_flag = std::env::var_os("OWO_TOOL_CMD_NONINTERACTIVE_ENV");
+        let prev_pager = std::env::var_os("PAGER");
+        let prev_git_pager = std::env::var_os("GIT_PAGER");
+        let prev_no_color = std::env::var_os("NO_COLOR");
+
+        std::env::remove_var("OWO_TOOL_CMD_NONINTERACTIVE_ENV");
+        assert!(!super::noninteractive_cmd_env_enabled());
+
+        std::env::set_var("OWO_TOOL_CMD_NONINTERACTIVE_ENV", "1");
+        assert!(super::noninteractive_cmd_env_enabled());
+
+        // Host env PAGER should NOT be overwritten, and pre-populated cmd env NO_COLOR should NOT be overwritten.
+        std::env::set_var("PAGER", "less");
+        std::env::remove_var("GIT_PAGER");
+        std::env::remove_var("NO_COLOR");
+
+        let mut env = vec![("NO_COLOR".to_string(), "0".to_string())];
+        super::apply_noninteractive_cmd_env(&mut env);
+        assert!(
+            !env.iter().any(|(k, _)| k == "PAGER"),
+            "宿主机已设置的 PAGER 不应被覆盖"
+        );
+        assert!(
+            env.iter().any(|(k, v)| k == "NO_COLOR" && v == "0")
+                && env.iter().filter(|(k, _)| k == "NO_COLOR").count() == 1,
+            "命令中已存在的 NO_COLOR 不应被重复或覆盖"
+        );
+        assert!(env.iter().any(|(k, v)| k == "GIT_PAGER" && v == "cat"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "PIP_PROGRESS_BAR" && v == "off"));
+        assert!(env.iter().any(|(k, v)| k == "TQDM_DISABLE" && v == "1"));
+
+        for (key, prev) in [
+            ("OWO_TOOL_CMD_NONINTERACTIVE_ENV", prev_flag),
+            ("PAGER", prev_pager),
+            ("GIT_PAGER", prev_git_pager),
+            ("NO_COLOR", prev_no_color),
+        ] {
+            match prev {
+                Some(val) => std::env::set_var(key, val),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
+    #[test]
+    fn command_max_timeout_defaults_to_60s_and_only_expands_when_explicitly_set() {
+        let prev = std::env::var_os("OWO_TOOL_CMD_MAX_TIMEOUT_MS");
+        std::env::remove_var("OWO_TOOL_CMD_MAX_TIMEOUT_MS");
+        assert_eq!(super::configured_max_command_timeout_ms(), 60_000);
+        assert!(RunCommandTool.spec().input_schema["properties"]
+            .get("timeout_ms")
+            .is_none());
+
+        // Values <= 60_000 or invalid keep 60_000.
+        std::env::set_var("OWO_TOOL_CMD_MAX_TIMEOUT_MS", "30000");
+        assert_eq!(super::configured_max_command_timeout_ms(), 60_000);
+        std::env::set_var("OWO_TOOL_CMD_MAX_TIMEOUT_MS", "bad");
+        assert_eq!(super::configured_max_command_timeout_ms(), 60_000);
+
+        // Explicit higher cap expands up to 600_000 and exposes timeout_ms.
+        std::env::set_var("OWO_TOOL_CMD_MAX_TIMEOUT_MS", "180000");
+        assert_eq!(super::configured_max_command_timeout_ms(), 180_000);
+        assert!(RunCommandTool.spec().input_schema["properties"]
+            .get("timeout_ms")
+            .is_some());
+
+        std::env::set_var("OWO_TOOL_CMD_MAX_TIMEOUT_MS", "9999999");
+        assert_eq!(super::configured_max_command_timeout_ms(), 600_000);
+
+        match prev {
+            Some(val) => std::env::set_var("OWO_TOOL_CMD_MAX_TIMEOUT_MS", val),
+            None => std::env::remove_var("OWO_TOOL_CMD_MAX_TIMEOUT_MS"),
+        }
     }
 }

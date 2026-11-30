@@ -87,13 +87,13 @@ mod prompt_api;
 mod prompt_enhance_api;
 mod rate_limit;
 mod routes;
+mod sharedcore_api;
 /// Agent V2：WorkSwarm 执行后端（统一 Task Runtime 的第三个 Adapter）。
 /// 团队运行循环需要 `Arc<AppState>`，因此在 `build_router` 拿到 Arc 后注册（见 `routes.rs`）。
 pub mod work_swarm_backend;
 /// Agent V2：Workflow 执行后端（统一 Task Runtime 的第四个 Adapter）。
 /// 复用 `/workflow/{name}/run` 的运行装配，因此在 `build_router` 拿到 Arc 后注册。
 pub mod workflow_task_backend;
-mod sharedcore_api;
 pub use routes::build_router;
 /// Agent V2 Phase 7：输入法/桌宠协调协议（/agent-bridge）。
 mod agent_bridge_api;
@@ -117,6 +117,7 @@ mod subagent_api;
 mod symbols_api;
 /// Agent V2 统一 Task Runtime HTTP 面（/agent-tasks）。
 mod task_api;
+mod task_binary;
 mod team_api;
 mod team_template_catalog_api;
 mod traces_api;

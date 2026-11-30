@@ -27,6 +27,8 @@ pub(crate) struct AcpArgs {
     data_dir: PathBuf,
     #[arg(long, hide = true)]
     owobot_worker: bool,
+    #[arg(long, hide = true, requires = "owobot_worker")]
+    owobot_chat: bool,
 }
 
 struct ActiveTurn {
@@ -121,7 +123,13 @@ pub(crate) async fn run(args: AcpArgs) -> Result<(), Box<dyn std::error::Error>>
                             } else if sessions.len() >= MAX_SESSIONS {
                                 error(id, -32000, "ACP session capacity exhausted")
                             } else {
-                                match client.create_session(workspace.to_str().unwrap()).await {
+                                let workspace = workspace.to_str().unwrap();
+                                let session = if args.owobot_chat {
+                                    client.create_chat_session(Some(workspace)).await
+                                } else {
+                                    client.create_session(workspace).await
+                                };
+                                match session {
                                     Ok(session) => {
                                         sessions.insert(session.id.clone());
                                         reply(id, json!({"sessionId": session.id}))

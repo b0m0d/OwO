@@ -629,6 +629,40 @@ fn budget_violation_blocks_when_caps_exceeded() {
 }
 
 #[test]
+fn budget_wrapup_detects_gateway_usage_and_cost_budget_errors() {
+    let usage = TokenUsage {
+        prompt_tokens: 900,
+        completion_tokens: 200,
+        total_tokens: 1100,
+    };
+    let token_err = budget_violation(&usage, Some(1000), None, 0.0, 0.0).unwrap();
+    let cost_err = budget_violation(&usage, None, Some(0.001), 2.0, 8.0).unwrap();
+
+    assert!(is_usage_budget_error(&token_err));
+    assert!(is_usage_budget_error(&cost_err));
+    assert!(is_usage_budget_error(&format!(
+        "模型网关全部失败：{token_err}"
+    )));
+    assert!(is_usage_budget_error(&format!(
+        "{token_err}（流式中断：已输出正文内容，不再重试以免重复）"
+    )));
+    assert!(is_usage_budget_error(&format!(
+        "模型网关全部失败：{cost_err}"
+    )));
+
+    // Unrelated errors must never be misclassified as usage budget exhaustion.
+    assert!(!is_usage_budget_error(""));
+    assert!(!is_usage_budget_error(
+        "预算耗尽：phase=model elapsed_ms=1000（§9.2 DeadlineBudget）"
+    ));
+    assert!(!is_usage_budget_error(
+        "provider/reasoning_budget_exceeded: 连续 240s 只有思维链"
+    ));
+    assert!(!is_usage_budget_error("模型返回 429：rate limit"));
+    assert!(!is_usage_budget_error("模型请求失败：connection reset"));
+}
+
+#[test]
 fn parse_sse_payload_extracts_trailing_usage_block() {
     let payload = r#"{"id":"req-123","model":"model-real","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#;
     let delta = parse_sse_payload(payload).expect("usage 块应返回 Some");

@@ -75,6 +75,7 @@
   function computeRunSummary(input) {
     var team = (input && input.team) || {};
     var tasks = (input && input.tasks) || [];
+    var retryTarget = input && input.retryTarget;
     var byId = {};
     tasks.forEach(function (task) { byId[task.task_id] = task; });
     var counts = { total: tasks.length, succeeded: 0, failed: 0, waiting: 0, running: 0, blocked: 0 };
@@ -88,7 +89,9 @@
       if (status === "succeeded") counts.succeeded++;
       else if (status === "failed" || status === "aborted") {
         counts.failed++;
-        if (!failedStep) failedStep = {
+        var matchesTarget = !retryTarget || (task.task_id === retryTarget.id &&
+          (retryTarget.attempts == null || retryTarget.attempts === attempts));
+        if (!failedStep && matchesTarget) failedStep = {
           task_id: task.task_id,
           role: task.role || task.worker || task.task_id,
           attempts: attempts,
@@ -125,7 +128,7 @@
       totalAttempts: totalAttempts,
       failedStep: failedStep,
       artifactCount: input && input.artifactCount != null ? input.artifactCount : null,
-      canRetry: shouldShowRetry(tasks, status),
+      canRetry: Boolean(failedStep) && shouldShowRetry(tasks, status),
     };
   }
 

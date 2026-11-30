@@ -178,9 +178,7 @@
       return { total: tasks.length, done: done, failed: failed };
     }
 
-    // 过滤选项：模板（template_id 缺失 = 动态组队）、项目（project_space_id 缺失按
-    // "proj-"+team_id 派生，与 action-center 同款）。返回 [{value,label}]，value=""
-    // 表示不过滤。
+    // 下拉选项按显示分类去重。
     function optionList(teams, keyOf, labelOf) {
       var seen = Object.create(null);
       var out = [];
@@ -213,25 +211,41 @@
       return opts;
     }
 
-    function projectOptions(teams) {
-      var opts = optionList(teams, projectKeyOf, function (t, v) { return v; });
-      opts.sort(function (a, b) { return a.value.localeCompare(b.value); });
-      return opts;
+    function folderKey(workspace) {
+      if (workspace === null) return "__owo_no_folder__";
+      if (!workspace?.root) return null;
+      return H.workspaceKey?.(workspace.root) || workspace.root;
     }
 
-    // 过滤判定：status 归一化相等（空 = 全部）、template 精确（"" = 动态组队桶）、
-    // project 精确、q 大小写不敏感匹配 team_id。
+    function folderName(path) {
+      return H.workspaceName?.(path) || path.split(/[\\/]/).filter(Boolean).pop() || path;
+    }
+
+    function projectOptions(teams, workspaces) {
+      workspaces = workspaces || state.workspaces;
+      var opts = optionList(teams, function (team) {
+        return folderKey(workspaces[projectKeyOf(team)]);
+      }, function (team, key) {
+        if (key === "__owo_no_folder__") return "无项目目录";
+        var path = workspaces[projectKeyOf(team)].root;
+        var name = folderName(path);
+        return name === path ? name : name + " · " + path;
+      });
+      return opts.sort(function (a, b) { return a.label.localeCompare(b.label); });
+    }
+
     function matchesFilters(team, f) {
       if (!team || !team.team_id) return false;
       f = f || {};
       if (f.status && normStatus(team.status) !== f.status) return false;
       if (f.template === "__owo_dynamic__") { if (team.template_id) return false; }
       else if (f.template && String(team.template_id || "") !== f.template) return false;
-      if (f.project && projectKeyOf(team) !== f.project) return false;
+      var workspace = state.workspaces[projectKeyOf(team)];
+      if (f.project && folderKey(workspace) !== f.project) return false;
       if (f.q) {
         var q = String(f.q).trim().toLocaleLowerCase();
         var known = objectiveFromDetail(state.details[String(team.team_id)] || {}) || team.objective || "";
-        if ([team.team_id, projectKeyOf(team), team.template_id, known, (team.members || []).map(function (m) { return m.role || ""; }).join(" ")].join(" ").toLocaleLowerCase().indexOf(q) < 0) return false;
+        if ([workspace?.root, workspace?.root && folderName(workspace.root), team.template_id, known].join(" ").toLocaleLowerCase().indexOf(q) < 0) return false;
       }
       return true;
     }
@@ -277,6 +291,9 @@
     function rowHtml(team, extras) {
       extras = extras || {};
       var tid = String(team.team_id || "");
+      var objective = extras.objective || team.objective || "";
+      var root = extras.workspace?.root;
+      var directory = root ? folderName(root) : extras.workspace === null ? "无项目目录" : "";
       var st = state.rerunResults[tid];
       var busy = state.rerunBusy[tid];
       var calls = plannedCalls(team);
@@ -289,14 +306,11 @@
       return (
         '<div class="ph-row" data-ph-row="' + esc(tid) + '">' +
         '<div class="ph-row-head">' +
-        '<h3 class="ph-title">' + esc(extras.objective || team.objective || (team.members || []).map(function (m) { return m.role || ""; }).filter(Boolean).join("、") || tid) + "</h3>" +
+        '<h3 class="ph-title">' + esc(objective || "未命名团队任务") + "</h3>" +
         statusBadge(team.status) +
-        '<span class="ph-mode">' + esc(String(team.mode || "").toLowerCase() || "team") + "</span>" +
-        (team.template_id
-          ? '<span class="ph-tpl">' + esc(String(team.template_id)) + "</span>"
-          : '<span class="ph-tpl ph-tpl-none">动态组队</span>') +
         "</div>" +
-        '<div class="ph-source hint">' + esc(tid) + " · " + esc(projectKeyOf(team)) + "</div>" +
+        (directory ? '<div class="ph-source hint"' + (root ? ' title="' + esc(root) + '"' : "") +
+          '>' + esc(directory) + "</div>" : "") +
         '<div class="ph-row-meta hint">' +
         "<span>创建 " + esc(localWhen(team.created_at)) + "</span>" +
         (dur ? "<span>运行跨度 " + esc(dur) + "</span>" : "") +
@@ -354,14 +368,21 @@
       }
       return (
         '<div class="ph-filters">' +
-        '<input id="ph-f-q" type="search" aria-label="搜索任务、项目或模板" placeholder="搜索任务、项目或模板" value="' + esc(f.q) + '" />' +
+        '<input id="ph-f-q" type="search" aria-label="搜索目标、目录或模板" placeholder="搜索目标、目录或模板" value="' + esc(f.q) + '" />' +
         '<select id="ph-f-status" aria-label="按状态过滤">' + opt(STATUS_OPTIONS, f.status) + "</select>" +
         '<select id="ph-f-template" aria-label="按模板过滤">' +
         '<option value="">全部模板</option>' + opt(templateOptions(st.teams), f.template) + "</select>" +
-        '<select id="ph-f-project" aria-label="按项目过滤">' +
-        '<option value="">全部项目</option>' + opt(projectOptions(st.teams), f.project) + "</select>" +
+        '<select id="ph-f-project" aria-label="按项目目录过滤">' +
+        projectFilterOptions(st) + "</select>" +
         "</div>"
       );
+    }
+
+    function projectFilterOptions(st) {
+      return '<option value="">全部目录</option>' + projectOptions(st.teams, st.workspaces).map(function (option) {
+        return '<option value="' + esc(option.value) + '"' +
+          (option.value === st.filters.project ? " selected" : "") + ">" + esc(option.label) + "</option>";
+      }).join("");
     }
 
     function shellHtml() {
@@ -375,7 +396,7 @@
         '<div id="ph-errors" aria-live="polite"></div>' +
         '<div id="ph-filters-box"></div>' +
         '<div id="ph-list"><div class="ph-empty">正在加载历史运行…</div></div>' +
-        '<p class="ph-reuse-note hint">复用目标后，在新建任务中确认角色、模型与工作区。</p>' +
+        '<p class="ph-reuse-note hint">复用目标后，请为新任务选择项目目录。</p>' +
         "</div>"
       );
     }
@@ -391,14 +412,14 @@
       if (!box) return;
       var lines = state.errors.slice();
       Object.keys(state.detailErrors || {}).forEach(function (tid) {
-        lines.push("团队 " + tid + " 详情加载失败：" + state.detailErrors[tid]);
+        lines.push("团队详情加载失败：" + state.detailErrors[tid]);
       });
       Object.keys(state.deliverables || {}).forEach(function (pid) {
         var d = state.deliverables[pid];
-        if (d && d.error) lines.push("项目 " + pid + " 交付物加载失败：" + d.error);
+        if (d && d.error) lines.push("交付物加载失败：" + d.error);
       });
       Object.keys(state.workspaceErrors || {}).forEach(function (pid) {
-        lines.push("项目 " + pid + " 工作区读取失败：" + state.workspaceErrors[pid]);
+        lines.push("项目目录读取失败：" + state.workspaceErrors[pid]);
       });
       box.innerHTML = lines.map(function (x) { return '<div class="owo-ac-err">' + esc(x) + "</div>"; }).join("");
     }
@@ -410,6 +431,8 @@
 
     function render() {
       if (!rootEl) return;
+      var projectSelect = el("#ph-f-project");
+      if (projectSelect) projectSelect.innerHTML = projectFilterOptions(state);
       var box = el("#ph-list");
       if (box) box.innerHTML = listHtml(state.teams, state);
       paintErrors();
@@ -593,9 +616,12 @@
           state.lastLoadedAt = new Date().toLocaleTimeString();
           renderFilters();
           render();
-          var rows = visibleTeams(state.teams, state.filters, state.rowLimit || MAX_ROWS);
+          var rows = visibleTeams(state.teams, { status: state.filters.status, template: state.filters.template }, state.rowLimit || MAX_ROWS);
           return enrichVisible(rows).then(function () {
             if (requestGeneration !== loadGeneration) return;
+            if (state.filters.project && !projectOptions(state.teams).some(option => option.value === state.filters.project)) {
+              state.filters.project = "";
+            }
             state.lastLoadedAt = new Date().toLocaleTimeString();
             render();
           });
@@ -625,8 +651,12 @@
         })
         .then(function (detail) {
           if (generation !== lifecycleGeneration) return;
-          var objective = objectiveFromDetail(detail);
+          var objective = objectiveFromDetail(detail) || state.teams.find(team => team.team_id === tid)?.objective;
           if (!objective) throw new Error("无法自动提取原目标，请打开详情确认任务内容。");
+          if (H.openCollabTask) {
+            H.openCollabTask({ objective, back: { label: "旧版团队记录", run: () => H.openPanel("project-history") } });
+            return;
+          }
           var launcher = win.OwoPanels && win.OwoPanels["project-launcher"];
           if (!openPanel || !launcher || typeof launcher.setObjective !== "function") {
             throw new Error("新建任务页暂不可用，请刷新页面后重试。");
@@ -646,7 +676,10 @@
     function gotoWorkswarm(teamId) {
       var id = String(teamId || "");
       if (!id) return;
-      if (H.openTeam) { H.openTeam(id); return; }
+      if (H.openTeam) {
+        H.openTeam(id, { back: { label: "旧版团队记录", run: () => H.openPanel("project-history") } });
+        return;
+      }
       try {
         if (win.OwoPanels && win.OwoPanels.workswarm && win.OwoPanels.workswarm.open) {
           // 侧导航切到 workswarm 面板（app.js 挂载机制），再深链详情。
@@ -672,7 +705,13 @@
         return;
       }
       var more = t.closest("[data-ph-more]");
-      if (more) { state.rowLimit = (state.rowLimit || MAX_ROWS) + MAX_ROWS; render(); }
+      if (more) {
+        var previousLimit = state.rowLimit || MAX_ROWS;
+        state.rowLimit = previousLimit + MAX_ROWS;
+        render();
+        var added = visibleTeams(state.teams, state.filters, state.rowLimit).slice(previousLimit);
+        enrichVisible(added).then(render);
+      }
     }
 
     function onFilterChange(ev) {
@@ -777,7 +816,7 @@
 
     return {
       id: ID,
-      title: "团队任务记录",
+      title: "旧版团队记录",
       mount: mount,
       dispose: dispose,
       _test: TEST_API,

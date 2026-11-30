@@ -42,7 +42,6 @@
     var catalogGeneration = 0;
     var creationGeneration = 0;
     var hostScope = "";
-    var draftWorkspace = null;
 
     function isCurrent(generation) {
       return generation === lifecycleGeneration && !!rootEl;
@@ -713,6 +712,7 @@
 
     var nextBackend = null;
     var pendingOwobot = null;
+    var pendingPrefill = null;
 
     function preferredBackend() {
       return "owobot";
@@ -729,16 +729,64 @@
       render();
     }
 
+    function rootSummary(root) {
+      var path = String(root || "").trim();
+      if (!path) return "请选择本次任务可以使用的文件夹。";
+      return "本次任务使用「" + (H.workspaceName?.(path) || path.split(/[\\/]/).filter(Boolean).pop() || path) +
+        "」。成果经你批准后才会写入此目录。";
+    }
+
     function owobotHtml() {
-      return '<div class="owo-pl">' +
+      var canBrowse = typeof H.pickCollaborationFolder === "function";
+      var recent = H.recentCollaborationFolders?.() || [];
+      return '<form id="pl-collab-form" class="owo-pl owo-pl-collab">' +
         '<label class="owo-pl-label" for="pl-objective">任务目标</label>' +
-        '<textarea id="pl-objective" rows="4" placeholder="例如整理活动报名表，提交分组统计和脱敏明细">' +
+        '<textarea id="pl-objective" rows="4" placeholder="例如整理活动报名表并交付分组统计">' +
         esc(state.objective) + '</textarea>' +
-        '<label class="owo-pl-label" for="pl-root">项目目录</label><input id="pl-root" value="' + esc(state.root) + '">' +
-        '<p class="hint">组长、执行员和评审员协作处理。产物经你批准后写入项目。</p>' +
+        '<label class="owo-pl-label" for="pl-root">项目目录</label>' +
+        '<div class="pl-folder-field"><input id="pl-root" value="' + esc(state.root) +
+        '" spellcheck="false" autocomplete="off" aria-describedby="pl-root-summary" placeholder="' +
+        (canBrowse ? '尚未选择目录" readonly' : '输入现有目录的绝对路径"') + '>' +
+        (canBrowse ? '<button type="button" id="pl-choose-root">选择文件夹…</button>' : '') + '</div>' +
+        (recent.length ? '<select id="pl-recent-root" aria-label="选择最近使用的目录">' +
+          '<option value="">从最近使用的目录选择</option>' +
+          recent.map(path => '<option value="' + esc(path) + '">' + esc(H.workspacePathLabel?.(path) || path) + '</option>').join("") + '</select>' : '') +
+        '<p class="hint" id="pl-root-summary">' + esc(rootSummary(state.root)) + '</p>' +
         '<div id="pl-errors" role="alert"></div>' +
-        '<button id="pl-create" class="primary" data-core-action' + (state.creating ? ' disabled data-core-busy="true"' : '') +
-        '>开始协作</button></div>';
+        '<div class="owo-pl-submit"><button id="pl-create" class="primary" type="submit" data-core-action' +
+        (state.creating ? ' disabled data-core-busy="true"' : '') + '>开始协作</button></div></form>';
+    }
+
+    function bindCollaborationForm() {
+      var project = el("#pl-root");
+      var summary = el("#pl-root-summary");
+      var recent = el("#pl-recent-root");
+      var pick = el("#pl-choose-root");
+      var errors = el("#pl-errors");
+      function select(path) {
+        project.value = path;
+        if (recent) recent.value = "";
+        summary.textContent = rootSummary(path);
+        errors.textContent = "";
+      }
+      project.addEventListener("input", () => select(project.value));
+      recent?.addEventListener("change", () => select(recent.value));
+      pick?.addEventListener("click", async () => {
+        var generation = lifecycleGeneration;
+        pick.disabled = true;
+        try {
+          var path = await H.pickCollaborationFolder();
+          if (isCurrent(generation) && path) select(path);
+        } catch (error) {
+          if (isCurrent(generation)) errors.textContent = friendly(error);
+        } finally {
+          pick.disabled = false;
+        }
+      });
+      el("#pl-collab-form").addEventListener("submit", event => {
+        event.preventDefault();
+        if (!el("#pl-create").disabled) void createOwobot();
+      });
     }
 
     async function createOwobot() {
@@ -748,7 +796,8 @@
       var objective = state.objective.trim();
       var errors = el("#pl-errors");
       if (!objective || !workspace) {
-        if (errors) errors.textContent = "请填写任务目标和项目目录。";
+        if (errors) errors.textContent = !objective ? "请填写任务目标。" : "请先选择项目目录。";
+        (objective ? el("#pl-choose-root") || el("#pl-root") : el("#pl-objective"))?.focus();
         return;
       }
       var lifecycle = lifecycleGeneration;
@@ -983,10 +1032,7 @@
       }
       rootEl.innerHTML = owobot ? owobotHtml() : viewHtml();
       if (owobot) {
-        var button = el("#pl-create");
-        if (button) button.onclick = createOwobot;
-        var project = el("#pl-root");
-
+        bindCollaborationForm();
         return;
       }
       if (win.OwoInputAssets) inputAssets = win.OwoInputAssets.mountPanel(inputAssets, rootEl.querySelector("[data-task-inputs]"), H);
@@ -1117,27 +1163,17 @@
         state.catalog = [];
         state.selectedTemplate = "";
         state.installBusy = {};
-        draftWorkspace = null;
       }
       hostScope = scope;
-      var snapshot = H.snapshot ? H.snapshot() : {};
-      if (snapshot && typeof snapshot.workspace === "string" && snapshot.workspace !== draftWorkspace) {
-        draftWorkspace = snapshot.workspace;
-        state.root = snapshot.workspace;
-        state.readOnly = true;
-        state.writePathsRaw = "";
-        state.treeEntries = null;
-        state.treePickerOpen = false;
-        state.pickedRows = [];
-      } else if (!state.root && draftWorkspace === null && typeof localStorage !== "undefined") {
-        state.root = localStorage.getItem("owo.workspace") || "";
-      }
+      state.root = pendingPrefill?.workspace || "";
       if (!H.get) H.get = defaultGet;
       if (!H.post) H.post = defaultPost;
       if (!H.esc) H.esc = defaultEsc;
       esc = H.esc;
       state.backend = "owobot";
       nextBackend = null;
+      state.objective = pendingPrefill?.objective || "";
+      pendingPrefill = null;
       render();
     }
 
@@ -1213,7 +1249,13 @@
         state.error = "";
         render();
       },
-      title: "新建项目任务",
+      title: "协作任务",
+      /// 下一次挂载时预填目标目录或任务目标（来自 OwOBot 或首页新建菜单）。
+      open: function (prefill) {
+        pendingPrefill = prefill && typeof prefill === "object"
+          ? { workspace: String(prefill.workspace || "").trim(), objective: String(prefill.objective || "") }
+          : null;
+      },
       mount: mount,
       dispose: dispose,
       _test: TEST_API,

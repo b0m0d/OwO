@@ -948,6 +948,59 @@ impl TaskRuntime {
         Ok(checkpoint)
     }
 
+    /// Keep the exact successful write. Preview requests never reopen a workspace path.
+    pub fn record_file_write(
+        &self,
+        task_id: &str,
+        path: &str,
+        content: &str,
+        source_ref: Option<&str>,
+    ) -> TaskResult<TaskArtifact> {
+        let hash = crate::CasStore::hash_of(content.as_bytes());
+        let preview = (content.len() <= 256 * 1024).then_some(content);
+        let mut artifact = self.new_artifact(
+            task_id,
+            if preview.is_some() {
+                "file_snapshot"
+            } else {
+                "file"
+            },
+            path,
+            Some(hash),
+            Some(content.len() as u64),
+        )?;
+        artifact.source_ref = source_ref.map(str::to_owned);
+        self.store
+            .add_artifact_with_preview(&artifact, preview, None)?;
+        Ok(artifact)
+    }
+
+    pub fn record_binary_delivery(
+        &self,
+        task_id: &str,
+        path: &str,
+        bytes: &[u8],
+        expected_hash: &str,
+        source_ref: &str,
+    ) -> TaskResult<()> {
+        if bytes.len() > 8 * 1024 * 1024 || crate::CasStore::hash_of(bytes) != expected_hash {
+            return Err(TaskError::new(
+                codes::INVALID_REQUEST,
+                "文件大小或哈希与交付证据不符",
+            ));
+        }
+        let mut artifact = self.new_artifact(
+            task_id,
+            "binary_snapshot",
+            path,
+            Some(expected_hash.to_owned()),
+            Some(bytes.len() as u64),
+        )?;
+        artifact.source_ref = Some(source_ref.to_owned());
+        self.store
+            .add_artifact_with_preview(&artifact, None, Some(bytes))
+    }
+
     pub fn record_artifact(
         &self,
         task_id: &str,
@@ -956,8 +1009,22 @@ impl TaskRuntime {
         sha256: Option<String>,
         size_bytes: Option<u64>,
     ) -> TaskResult<TaskArtifact> {
+        let artifact = self.new_artifact(task_id, kind, uri_or_path, sha256, size_bytes)?;
+        self.store.add_artifact(&artifact)?;
+        Ok(artifact)
+    }
+
+    fn new_artifact(
+        &self,
+        task_id: &str,
+        kind: &str,
+        uri_or_path: &str,
+        sha256: Option<String>,
+        size_bytes: Option<u64>,
+    ) -> TaskResult<TaskArtifact> {
         let task = self.get_task(task_id)?;
-        let artifact = TaskArtifact {
+        Ok(TaskArtifact {
+            source_ref: None,
             artifact_id: uuid::Uuid::new_v4().to_string(),
             task_id: task.task_id.clone(),
             attempt: task.current_attempt,
@@ -967,9 +1034,7 @@ impl TaskRuntime {
             size_bytes,
             created_at: Utc::now().to_rfc3339(),
             verification_status: ArtifactVerification::Pending,
-        };
-        self.store.add_artifact(&artifact)?;
-        Ok(artifact)
+        })
     }
 
     /// 进程重启后的恢复扫描（§7 任务 3.3）。
@@ -1091,6 +1156,65 @@ mod tests {
         runtime
             .create_task(CreateTaskRequest::new(goal))
             .expect("创建任务")
+    }
+
+    #[test]
+    fn binary_delivery_is_versioned_idempotent_and_task_scoped() {
+        let runtime = runtime();
+        let task = create(&runtime, "交付图像");
+        let other = create(&runtime, "其他任务");
+        let id = task.task_id.as_str();
+        let name = "chart.png";
+        let original = b"version one";
+        let changed = b"version two";
+        let hash = crate::CasStore::hash_of(original);
+        for _ in 0..2 {
+            runtime
+                .record_binary_delivery(id, name, original, &hash, "receipt-1")
+                .unwrap();
+        }
+        assert!(runtime
+            .record_binary_delivery(id, name, changed, &hash, "receipt-1")
+            .is_err());
+        runtime
+            .record_binary_delivery(
+                id,
+                name,
+                changed,
+                &crate::CasStore::hash_of(changed),
+                "receipt-2",
+            )
+            .unwrap();
+        let artifacts = runtime.artifacts(id).unwrap();
+        assert_eq!(artifacts.len(), 2);
+        let original_id = &artifacts
+            .iter()
+            .find(|a| a.sha256.as_ref() == Some(&hash))
+            .unwrap()
+            .artifact_id;
+        assert_eq!(
+            runtime
+                .store()
+                .artifact_binary(id, original_id)
+                .unwrap()
+                .unwrap()
+                .1,
+            original
+        );
+        assert!(runtime
+            .store()
+            .artifact_binary(other.task_id.as_str(), original_id)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            runtime
+                .events(id, 0, 100)
+                .unwrap()
+                .iter()
+                .filter(|e| e.event_type == event_type::TASK_ARTIFACT_CREATED)
+                .count(),
+            2
+        );
     }
 
     #[test]

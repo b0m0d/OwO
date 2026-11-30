@@ -5,19 +5,37 @@ const { app, BrowserWindow, nativeTheme } = require("electron");
 
 const [, , directory, origin] = process.argv;
 const deliveryThread = process.env.OWOBOT_SMOKE_DELIVERY_THREAD;
+const deliveryWorkspace = process.env.OWOBOT_SMOKE_DELIVERY_WORKSPACE;
 const launcherWorkspace = process.env.OWOBOT_SMOKE_LAUNCHER_WORKSPACE;
 app.setPath("userData", path.join(directory, "chromium"));
 
 async function exercise(window) {
   const forOrigin = new URL(origin).origin;
   const contents = window.webContents;
+  contents.on("console-message", (_event, _level, text) => {
+    if (text.startsWith("[panel] mount failed") || text.startsWith("Uncaught")) console.error(text);
+  });
   // This smoke case uses an isolated Daemon and no network model or external service.
   contents.session.webRequest.onBeforeRequest(({ url }, respond) => {
     const remote = url.startsWith("http:") || url.startsWith("https:");
     respond({ cancel: remote && new URL(url).origin !== forOrigin });
   });
+  const waitForShell = () => contents.executeJavaScript(
+    "new Promise(resolve => { const timer = setInterval(() => { if (shellHydrated) { clearInterval(timer); resolve(); } }, 50); })",
+  );
   await window.loadURL(origin + "/");
-  await contents.executeJavaScript("new Promise(resolve => { const timer = setInterval(() => { if (shellHydrated) { clearInterval(timer); resolve(); } }, 50); })");
+  await waitForShell();
+  if (!launcherWorkspace && !deliveryThread) {
+    await contents.executeJavaScript('localStorage.setItem("owo.home-model", "removed-smoke-model")');
+    await window.loadURL(origin + "/");
+    await waitForShell();
+    assert.equal(await contents.executeJavaScript(`
+      getHomeModel() === state.settings.runtime.model &&
+      document.getElementById("modelChipText").textContent === window.OwoModelDisplay.describe(getHomeModel()).name &&
+      !document.querySelector("#modelChip .model-warning-badge")
+    `), true, "A stale home model must recover on reload");
+    console.log("PASS refreshing the homepage recovered from a removed model");
+  }
   if (launcherWorkspace) {
     const thread = await contents.executeJavaScript(
       "(" + checkLauncher.toString() + ")(" + JSON.stringify(launcherWorkspace) + ")",
@@ -25,18 +43,8 @@ async function exercise(window) {
     fs.writeFileSync(path.join(directory, "launcher-thread.txt"), thread, "utf8");
     return;
   }
-  const railPosition = () => contents.executeJavaScript(`[...document.querySelectorAll(
-    "#sidebar .workbench-shortcuts > button, #codexSettingsEntry, #themeToggleSide, #codexUserCard"
-  )].map(element => {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    return [x, y, width, height];
-  })`);
-  const beforeOwobot = await railPosition();
-  await contents.executeJavaScript('document.querySelector(\'[data-workbench-panel="owobot"]\').click()');
-  if (!deliveryThread) {
-    assert.deepEqual(await railPosition(), beforeOwobot, "Opening OwOBot moved the shared navigation");
-  }
   if (deliveryThread) {
+    await contents.executeJavaScript("enterOwobotMode(" + JSON.stringify({ thread: deliveryThread, workspace: deliveryWorkspace }) + ")");
     const deliveryAction = (approve) => contents.executeJavaScript(
       "(" + applyDelivery.toString() + ")(" + JSON.stringify(deliveryThread) + "," + approve + ")",
     );
@@ -48,8 +56,29 @@ async function exercise(window) {
     fs.writeFileSync(path.join(directory, "owobot-delivery.png"), (await contents.capturePage()).toPNG());
     return;
   }
+  const railPosition = () => contents.executeJavaScript(`[...document.querySelectorAll(
+    "#sidebar .workbench-shortcuts > button, #codexSettingsEntry, #themeToggleSide, #codexUserCard"
+  )].map(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return [x, y, width, height];
+  })`);
+  const beforeOwobot = await railPosition();
+  await contents.executeJavaScript('document.querySelector(\'[data-workbench-panel="owobot"]\').click()');
+  assert.deepEqual(await railPosition(), beforeOwobot, "Opening OwOBot moved the shared navigation");
+  assert.equal(await contents.executeJavaScript(`
+    const select = document.querySelector(".owobot-launch input[name=owobot-model]:checked");
+    Boolean(select && select.value === getHomeModel() && !document.querySelector(".owobot-panel-frame"))
+  `), true, "OwOBot should show the chooser with the home model selected");
+  fs.writeFileSync(path.join(directory, "owobot-model-entry.png"), (await contents.capturePage()).toPNG());
+  await contents.executeJavaScript('document.querySelector(".owobot-launch button[type=submit]").click()');
   const themed = (mode) => contents.executeJavaScript("(" + setAppearance.toString() + ")(" + JSON.stringify(mode) + ")");
   await contents.executeJavaScript("(" + typeDraft.toString() + ")()");
+  assert.equal(await contents.executeJavaScript(`
+    const frame = document.querySelector(".owobot-panel-frame");
+    new URL(frame.src).searchParams.get("mode") === "chat" &&
+      !frame.contentDocument.querySelector(".owobot-delivery") &&
+      Boolean(frame.contentDocument.querySelector('button[aria-label="新建会话"]'))
+  `), true, "Ordinary OwOBot chat should have no delivery pane");
   assert.deepEqual(await themed("light"), ["light", "rgb(255, 255, 255)", "flex", true]);
   const profileAction = (step) => contents.executeJavaScript(
     "(" + exerciseProfile.toString() + ")(" + JSON.stringify(step) + ")",
@@ -68,16 +97,18 @@ async function exercise(window) {
       const frame = document.querySelector(".owobot-panel-frame");
       const menu = document.querySelector("#menubar").getBoundingClientRect();
       const chat = frame.getBoundingClientRect();
+      const scope = document.querySelector(".owobot-scope").getBoundingClientRect();
       const doc = frame.contentDocument;
       return {
         narrow: innerWidth <= 860,
         back: !!back?.checkVisibility() && back.getBoundingClientRect().width > 0,
         hasTitleBar: !!document.querySelector("#owobotModeBar"),
-        gap: Math.round(chat.top - menu.bottom),
+        scopeGap: Math.round(scope.top - menu.bottom),
+        frameGap: Math.round(chat.top - scope.bottom),
         fits: doc.documentElement.scrollWidth <= frame.clientWidth + 1,
       };
     })()`);
-    assert.deepEqual(layout, { narrow, back: true, hasTitleBar: false, gap: 0, fits: true });
+    assert.deepEqual(layout, { narrow, back: true, hasTitleBar: false, scopeGap: 0, frameGap: 0, fits: true });
   }
   await checkShell(false);
   const fullSize = window.getContentSize();
@@ -100,7 +131,7 @@ async function exercise(window) {
   })()`), "The menu bar back button must restore the workbench");
   assert.deepEqual(await railPosition(), beforeOwobot, "Returning from OwOBot moved the shared navigation");
 
-  for (const selector of ['[data-workbench-panel="home"]', "#codexSettingsEntry", "#sidebarHome"]) {
+  for (const selector of ['.workbench-shortcuts [data-workbench-panel="task-center"]', "#codexSettingsEntry", "#sidebarHome"]) {
     await contents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)}).click()`);
     assert.deepEqual(await railPosition(), beforeOwobot, `Navigation moved after opening ${selector}`);
     await contents.executeJavaScript('document.querySelector(\'[data-workbench-panel="owobot"]\').click()');
@@ -109,37 +140,34 @@ async function exercise(window) {
   console.log("PASS shared navigation stayed in place across OwOBot, home, workbench, and settings");
   await contents.executeJavaScript("(" + exerciseWorkbench.toString() + ")()");
   await new Promise((resolve) => setTimeout(resolve, 200));
-  fs.writeFileSync(path.join(directory, "workbench-overview.png"), (await contents.capturePage()).toPNG());
-  console.log("PASS the workbench uses a project overview and OwOBot opens from the outer navigation");
+  fs.writeFileSync(path.join(directory, "workbench-task-center.png"), (await contents.capturePage()).toPNG());
+  console.log("PASS the task center and team history open from the current navigation");
 }
 
 async function exerciseWorkbench() {
-  const open = (id) => document.querySelector('#panelNav [data-panel="' + id + '"]').click();
-  document.querySelector('.workbench-shortcuts [data-workbench-panel="home"]').click();
-  const nav = document.querySelector("#panelNav");
+  const taskCenter = document.querySelector('.workbench-shortcuts [data-workbench-panel="task-center"]');
+  taskCenter.click();
+  if (document.querySelector("#panelNav")) throw new Error("Old workbench navigation was shown");
   for (const id of ["owobot", "automations", "custom-workflows"]) {
-    if (nav.querySelector('[data-panel="' + id + '"]')) throw new Error("Duplicate workbench navigation: " + id);
     if (!document.querySelector('.workbench-shortcuts [data-workbench-panel="' + id + '"]')?.checkVisibility()) {
       throw new Error("Missing standalone navigation: " + id);
     }
   }
-  const search = document.querySelector("#panelSearch");
-  search.value = "OwOBot";
-  search.dispatchEvent(new Event("input", { bubbles: true }));
-  if ([...nav.querySelectorAll("button[data-panel]")].some(button => !button.hidden)) {
-    throw new Error("OwOBot appeared in the workbench search");
-  }
-  search.value = "";
-  search.dispatchEvent(new Event("input", { bubbles: true }));
-  open("project-history");
-  if (!document.querySelector("#ph-list") || document.querySelector("#ph-owobot")) {
-    throw new Error("Team history must open without a duplicate OwOBot task list");
-  }
-  open("home");
-  const overview = document.querySelector(".project-home");
-  if (!overview?.querySelector(".home-inbox") || !overview.querySelector(".home-columns")) {
-    throw new Error("Project overview did not show recent activity and pending items");
-  }
+  const deadline = Date.now() + 10_000;
+  const waitFor = async (selector) => {
+    while (Date.now() < deadline) {
+      const target = document.querySelector(selector);
+      if (target) return target;
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    throw new Error("Missing current workbench control: " + selector);
+  };
+  (await waitFor('.tc-page [data-tc-view="records"]')).click();
+  (await waitFor('.tc-page [data-tc-open="owobot-history"]')).click();
+  (await waitFor("[data-collab-legacy]")).click();
+  await waitFor("#ph-list");
+  taskCenter.click();
+  await waitFor(".tc-page");
 }
 
 async function exerciseProfile(step) {
@@ -163,6 +191,12 @@ async function exerciseProfile(step) {
     const input = modal.querySelector("input:not([type=radio])");
     Object.getOwnPropertyDescriptor(frame.contentWindow.HTMLInputElement.prototype, "value").set.call(input, name);
     input.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
+    const model = modal.querySelector("select");
+    if (model.value !== "" || !model.options[0].textContent.includes("跟随主页") || !model.options[1]) {
+      throw new Error("Bot editor did not default to following the home model");
+    }
+    model.value = model.options[1].value;
+    model.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
     modal.querySelector('input[value="grove"]').click();
     await until(() => modal.querySelector(".owobot-profile-preview [data-style='grove']"), "Appearance preview did not follow the choice");
     return;
@@ -170,11 +204,19 @@ async function exerciseProfile(step) {
   dialog().querySelector('button[type="submit"]').click();
   const member = await until(() => byLabel("提及 " + name), "The created Bot did not appear in the project");
   if (!member.querySelector('[data-style="grove"]')) throw new Error("The saved Bot did not have its chosen appearance");
-  byLabel("更换 " + name + " 的外观").click();
-  const editor = await until(dialog, "Appearance editor did not open");
+  byLabel("配置 " + name).click();
+  const editor = await until(dialog, "Bot settings did not open");
+  const model = editor.querySelector("select");
+  if (!model.value || model.value !== model.options[1]?.value) throw new Error("Bot model was not saved");
+  model.value = "";
+  model.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
   editor.querySelector('input[value="tide"]').click();
   editor.querySelector('button[type="submit"]').click();
   await until(() => byLabel("提及 " + name)?.querySelector('[data-style="tide"]'), "Appearance change did not reach the roster");
+  byLabel("配置 " + name).click();
+  const resetEditor = await until(dialog, "Bot settings did not reopen");
+  if (resetEditor.querySelector("select").value !== "") throw new Error("Bot model did not return to following the home model");
+  resetEditor.querySelector('button[aria-label="关闭"]').click();
   byLabel("提及 " + name).click();
   await until(() => area.value.includes("@" + name) && area.value.includes(draft), "Mention did not preserve the conversation draft");
 }
@@ -189,19 +231,32 @@ async function checkLauncher(workspace) {
     }
     throw new Error(description + ": " + document.querySelector("#panelRoot")?.innerText.slice(0, 500));
   };
-  const openPanel = (name) => {
-    const button = document.querySelector('#panelNav [data-panel="' + name + '"]')
-      || document.querySelector('[data-workbench-panel="' + name + '"]');
-    if (!button) throw new Error("Missing desktop navigation for " + name);
-    button.click();
+  const clickOwobotMenu = label => {
+    document.querySelector('[data-menu="owobot"]').click();
+    const item = [...document.querySelectorAll('#menuPopover [role="menuitem"]')]
+      .find(button => button.textContent.trim() === label);
+    if (!item) throw new Error("Missing collaboration menu command: " + label);
+    item.click();
   };
-  // Folder switching clears the session when leaving its workspace.
+  const openOwobotChat = () => {
+    document.querySelector('.workbench-shortcuts [data-workbench-panel="owobot"]').click();
+    document.querySelector(".owobot-launch button[type=submit]")?.click();
+  };
   showHomeView();
   const input = document.querySelector("#workspace");
-  input.value = workspace;
+  const previousProject = workspace.replace(/Second project$/, "Project with spaces");
+  input.value = previousProject;
   input.dispatchEvent(new Event("change"));
-  openPanel("project-launcher");
-  if (document.querySelector("#pl-root")?.value !== workspace) throw new Error("Launcher used a different project");
+  openOwobotChat();
+  await until(() => document.querySelector(".owobot-panel-frame"), "Could not open OwOBot chat");
+  if (document.querySelector(".owobot-scope").dataset.owobotScope !== "chat") throw new Error("Normal entry must show chat scope");
+  window.owo = { ...window.owo, pickCollaborationFolder: async () => workspace };
+  document.querySelector(".owobot-scope-action").click();
+  const directory = await until(() => document.querySelector("#pl-root"), "The launch form did not open");
+  if (directory.value !== "") throw new Error("The launcher inherited the previous workspace");
+  document.querySelector("#pl-choose-root").click();
+  await until(() => directory.value === workspace, "The selected directory was not shown in the launcher");
+  if (input.value !== previousProject) throw new Error("Selecting a collaboration folder modified the workspace chooser");
   const objective = "查看第二个项目的报名资料。";
   document.querySelector("#pl-objective").value = objective;
   const create = await until(() => {
@@ -215,6 +270,9 @@ async function checkLauncher(workspace) {
   await until(() => frame.contentDocument?.querySelector(".glass-scroller")?.textContent.includes(objective),
     "The original objective was not sent to the project");
   const group = new URL(frame.src).searchParams.get("group");
+  if (!document.querySelector('[data-owobot-scope="project"] .owobot-scope-path').textContent.includes("Second project")) {
+    throw new Error("The task workbench must show the selected project folder");
+  }
   const createdConversation = await until(() => frame.contentDocument?.querySelector('.owobot-conversation[aria-current="page"]'),
     "The created task was not selected in OwOBot");
   frame.contentDocument.querySelector(".owobot-new-task").click();
@@ -222,18 +280,28 @@ async function checkLauncher(workspace) {
     const selected = frame.contentDocument?.querySelector('.owobot-conversation[aria-current="page"]');
     return selected && selected !== createdConversation && !selected.textContent.includes(objective);
   }, "OwOBot did not switch to a different task");
-  openPanel("project-history");
-  if (document.querySelector("#ph-owobot")) throw new Error("Team history included a duplicate OwOBot list");
-  openPanel("owobot");
+  clickOwobotMenu("协作任务记录");
+  const row = await until(() => [...document.querySelectorAll(".owo-collab-record")]
+    .find(record => record.querySelector("h3")?.textContent === objective),
+    "The saved task goal did not appear in the collaboration history");
+  if (!row.textContent.includes("Second project")) throw new Error("The history did not label the task's directory");
+  row.querySelector("[data-collab-open]").click();
   const reopened = await until(() => {
     const candidate = document.querySelector(".owobot-panel-frame");
-    return candidate && new URL(candidate.src).searchParams.get("group") === group ? candidate : null;
-  }, "The standalone OwOBot entry did not open the same project");
+    const link = candidate ? new URL(candidate.src) : null;
+    return link?.searchParams.get("group") === group && link.searchParams.get("thread") === thread ? candidate : null;
+  }, "The history did not reopen the same project and task");
   const conversation = await until(() => [...(reopened.contentDocument?.querySelectorAll(".owobot-conversation") || [])]
     .find(button => button.textContent.includes(objective)), "OwOBot did not list the created task");
   conversation.click();
   await until(() => reopened.contentDocument?.querySelector(".glass-scroller")?.textContent.includes(objective),
     "OwOBot did not reopen the correct conversation from its list");
+  document.querySelector(".owobot-scope-action").click();
+  await until(() => {
+    const frame = document.querySelector(".owobot-panel-frame");
+    return frame && new URL(frame.src).searchParams.get("mode") === "chat"
+      && new URL(frame.src).searchParams.get("group") !== group;
+  }, "Returning to chat inherited the project");
   return thread;
 }
 
@@ -306,7 +374,7 @@ async function typeDraft() {
     const doc = frame?.contentDocument;
     const area = doc?.querySelector("textarea");
     if (area && !area.disabled && !doc.querySelector(".owobot-connection")) {
-      const draft = "请查看项目目录，并列出可用的报名资料。";
+      const draft = "你好，请用一句话介绍你自己。";
       Object.getOwnPropertyDescriptor(frame.contentWindow.HTMLTextAreaElement.prototype, "value").set.call(area, draft);
       area.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
       window.owobotSmoke = { document: doc, frame, area, draft };
@@ -371,7 +439,7 @@ app.whenReady().then(async () => {
   try {
     await exercise(window);
     console.log(launcherWorkspace
-      ? "PASS project launcher first send and reopening from the standalone OwOBot conversation list in a second project"
+      ? "PASS the collaboration menu launches a second project and its explicit task link restores the conversation"
       : deliveryThread ? "PASS desktop displayed both previews and the review, then applied with explicit user approval"
       : "PASS desktop light, dark and system appearance; composer draft and new task through the real OwOBot page");
     app.exit(0);

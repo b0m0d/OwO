@@ -61,7 +61,6 @@
   --icon-alert: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 2.2 14.2 13H1.8z' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'/><path d='M8 6.4v3.2' stroke='black' stroke-width='1.6' stroke-linecap='round'/><circle cx='8' cy='11.4' r='.9' fill='black'/></svg>");
   --icon-shield: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 1.8 13.2 3.8v4c0 3.1-2.2 5.3-5.2 6.4-3-1.1-5.2-3.3-5.2-6.4v-4z' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'/><path d='M8 5.4v3.2' stroke='black' stroke-width='1.6' stroke-linecap='round'/><circle cx='8' cy='10.7' r='.85' fill='black'/></svg>");
   --icon-question: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6.2' fill='none' stroke='black' stroke-width='1.5'/><path d='M6.2 6.3a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/><circle cx='8' cy='11.4' r='.85' fill='black'/></svg>");
-  --agent-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%2334a37f'/><stop offset='1' stop-color='%231d6a73'/></linearGradient></defs><rect width='24' height='24' rx='7' fill='url(%23g)'/><path d='M12 3.9c.72 4.24 2.57 6.09 6.81 6.81-4.24.72-6.09 2.57-6.81 6.81-.72-4.24-2.57-6.09-6.81-6.81 4.24-.72 6.09-2.57 6.81-6.81Z' fill='white' fill-opacity='.95'/></svg>");
 }
 body.dark-theme {
   --chrome: #0b0e0d;
@@ -343,39 +342,26 @@ body.dark-theme > main:not(#setupRoot) { border-color: #1f2724; }
   position: relative; margin-left: var(--spine-x); max-width: calc(100% - var(--spine-x));
   animation: owo-x-rise .32s var(--ease-out) both;
 }
-/* spine segment */
-.session-view > :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::before {
+/* Steps and status use a quiet spine in the workspace. */
+body:not(.chat-mode) .session-view > :is(.thinking-block, .tool-steps, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::before {
   content: ""; position: absolute; left: calc(var(--spine-x) * -1 + 11px); top: 0; bottom: 0; width: 1.5px;
   border-radius: 2px; background: var(--border); pointer-events: none;
 }
-.session-view > :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)
-  + :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::before {
+body:not(.chat-mode) .session-view > :is(.thinking-block, .tool-steps, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)
+  + :is(.thinking-block, .tool-steps, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::before {
   top: calc(var(--turn-gap) * -1);
 }
-.session-view > :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system):is(:last-child, :has(+ :not(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)))::before {
+body:not(.chat-mode) .session-view > :is(.thinking-block, .tool-steps, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system):is(:last-child, :has(+ :is(.msg.user, .msg.assistant)))::before {
   bottom: auto; height: 12px;
 }
-/* step node */
-.session-view > :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::after {
+body:not(.chat-mode) .session-view > :is(.thinking-block, .tool-steps, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::after {
   content: ""; position: absolute; left: calc(var(--spine-x) * -1 + 7.75px); top: 12px; width: 8px; height: 8px;
   border-radius: 50%; background: var(--canvas); box-shadow: inset 0 0 0 1.5px var(--border-strong); pointer-events: none;
 }
-.session-view > .msg.assistant::after { background: var(--accent); box-shadow: 0 0 0 3px var(--canvas); top: 11px; }
-.session-view > :is(.turn-summary, .historical-completion)::after { background: var(--green); box-shadow: 0 0 0 3px var(--canvas); top: 16px; }
-.session-view > :is(.msg.error, .event-chip.kind-fail, .event-chip.kind-deny)::after { background: var(--red); box-shadow: 0 0 0 3px var(--canvas); }
-.session-view > :is(.msg.question, .msg.turn-limit, .event-chip.kind-stop)::after { background: var(--yellow-line); box-shadow: 0 0 0 3px var(--canvas); top: 16px; }
-/* the turn's first agent block carries the agent avatar */
-.session-view > .msg.user + :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::after {
-  left: calc(var(--spine-x) * -1); top: 2px; width: 24px; height: 24px; border-radius: 8px;
-  background: var(--agent-avatar) center / cover no-repeat; box-shadow: 0 1px 3px rgba(16, 70, 60, .28);
-}
-.session-view > .msg.user + :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system)::before { top: 30px; }
-.session-view > .msg.user + :is(.thinking-block, .tool-steps, .msg.assistant, .turn-summary, .historical-completion, .event-chip, .msg.error, .msg.question, .msg.turn-limit, .msg.system):is(:last-child, :has(+ .msg.user))::before { display: none; }
-/* live: the latest turn's avatar breathes while the host reports the agent as running */
-body[data-agent=running] .session-view > .msg.user:not(:has(~ .msg.user)) + *::after { animation: owo-x-avatar 2s ease-in-out infinite; }
-body[data-agent=running] .session-view > .msg.user:not(:has(~ .msg.user)) ~ :last-child:not(.msg.user, .msg.user + *)::after {
-  background: var(--accent); box-shadow: 0 0 0 3px var(--canvas), 0 0 0 0 var(--agent-glow); animation: owo-x-ping 1.6s var(--ease-ui) infinite;
-}
+body:not(.chat-mode) .session-view > :is(.turn-summary, .historical-completion)::after { background: var(--green); box-shadow: 0 0 0 3px var(--canvas); top: 16px; }
+body:not(.chat-mode) .session-view > :is(.msg.error, .event-chip.kind-fail, .event-chip.kind-deny)::after { background: var(--red); box-shadow: 0 0 0 3px var(--canvas); }
+body:not(.chat-mode) .session-view > :is(.msg.question, .msg.turn-limit, .event-chip.kind-stop)::after { background: var(--yellow-line); box-shadow: 0 0 0 3px var(--canvas); top: 16px; }
+.session-view > .msg.assistant::before, .session-view > .msg.assistant::after { content: none; }
 
 /* Thinking: a quiet disclosure, live label shimmers while the model reasons. */
 .session-view > .thinking-block { margin-top: 0; margin-bottom: 0; color: var(--text-2); border: 0; background: transparent; padding: 0; }
@@ -661,13 +647,13 @@ body[data-agent=waiting] #chatForm::before { opacity: 1; background: linear-grad
 }
 .run-status.is-waiting #runStatusText { color: var(--yellow); }
 .run-status-timer { margin-left: auto; font: 500 11.5px var(--font-mono); color: var(--text-3); font-variant-numeric: tabular-nums; }
-.run-spinner, .run-status.is-waiting .run-spinner, .run-status .run-spinner {
-  position: relative; flex: 0 0 18px; width: 18px; height: 18px; border: 0; border-radius: 6px; animation: none;
-  background: var(--agent-avatar) center / cover no-repeat;
+.run-status .run-spinner {
+  flex: 0 0 13px; width: 13px; height: 13px; border: 1.5px solid var(--border-strong);
+  border-top-color: var(--text-2); border-radius: 50%; background: transparent;
+  animation: run-spin .85s linear infinite;
 }
 .run-spinner::before, .run-spinner::after { content: none !important; }
-.run-status.is-live:not(.is-waiting) .run-spinner { animation: owo-x-avatar 2s ease-in-out infinite; }
-.run-status.is-waiting .run-spinner { filter: saturate(.2); }
+.run-status.is-waiting .run-spinner { border-color: var(--yellow); animation: none; }
 
 /* Scroll-to-bottom affordance */
 .scroll-bottom, #scrollBottomBtn {
@@ -913,7 +899,6 @@ body.dark-theme .toast { background: #e8edea; color: #111615; }
 @keyframes owo-x-ping { 0% { box-shadow: 0 0 0 3px var(--canvas), 0 0 0 3px var(--agent-glow); } 70% { box-shadow: 0 0 0 3px var(--canvas), 0 0 0 9px transparent; } 100% { box-shadow: 0 0 0 3px var(--canvas), 0 0 0 9px transparent; } }
 @keyframes owo-x-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 @keyframes owo-x-twinkle { 0%, 100% { transform: scale(.85) rotate(0); opacity: .7; } 50% { transform: scale(1.1) rotate(45deg); opacity: 1; } }
-@keyframes owo-x-avatar { 0%, 100% { box-shadow: 0 1px 3px rgba(16, 70, 60, .28), 0 0 0 0 var(--agent-glow); } 50% { box-shadow: 0 1px 3px rgba(16, 70, 60, .28), 0 0 0 6px transparent; } }
 @keyframes owo-x-halo { 0%, 100% { opacity: .55; transform: scale(.94); } 50% { opacity: 1; transform: scale(1.06); } }
 
 /* ---------- responsive ---------- */

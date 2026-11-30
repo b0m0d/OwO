@@ -302,6 +302,13 @@ pub trait ActionBackend: Send {
     async fn sense(&mut self, spec: &SenseSpec) -> Result<serde_json::Value, String>;
     async fn locate(&mut self, spec: &LocateSpec) -> Result<serde_json::Value, String>;
     async fn act(&mut self, spec: &ActSpec) -> Result<serde_json::Value, String>;
+    async fn act_at(
+        &mut self,
+        _step_id: Option<&str>,
+        spec: &ActSpec,
+    ) -> Result<serde_json::Value, String> {
+        self.act(spec).await
+    }
     async fn invoke_skill(
         &mut self,
         skill: &str,
@@ -726,7 +733,7 @@ impl WorkflowEngine {
                 self.gate(scope).await?;
                 self.begin_effect()?;
                 self.begin_tool_call()?;
-                let value = self.backend.act(spec).await?;
+                let value = self.backend.act_at(Some(id), spec).await?;
                 self.set_context_value(id.clone(), value.clone());
                 self.count_step(
                     id,

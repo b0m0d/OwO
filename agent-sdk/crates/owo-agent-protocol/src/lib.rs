@@ -1119,6 +1119,14 @@ pub struct TaskCompletionRecordV1 {
     pub decided_at: String,
 }
 
+/// 预算收尾事件类型（`SseEvent::BudgetWrapup`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetWrapupKind {
+    Nudge,
+    Exhausted,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SseEvent {
@@ -1143,6 +1151,10 @@ pub enum SseEvent {
         preview: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outputs: Vec<ToolOutputArtifact>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     PermissionRequest {
         request_id: String,
@@ -1179,6 +1191,13 @@ pub enum SseEvent {
     },
     Compaction {
         summary: String,
+    },
+    /// 预算收尾提示或预算耗尽兜底事件（独立于上下文压缩 `Compaction`）。
+    BudgetWrapup {
+        kind: BudgetWrapupKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stage: Option<u8>,
+        message: String,
     },
     /// 审批已解决（与提问的 `UserAnswered` 对称）：前端关闭审批卡行动区并显示结果。
     /// 此前只有 `PermissionRequest`，300s 超时/回合中止后卡片仍留在界面上可点。
@@ -1353,7 +1372,72 @@ mod health_build_tests {
 
 #[cfg(test)]
 mod turn_failed_completion_status_tests {
-    use super::{CompletionStatusV1, SseEvent, TaskCompletionRecordV1};
+    use super::{BudgetWrapupKind, CompletionStatusV1, SseEvent, TaskCompletionRecordV1};
+
+    #[test]
+    fn budget_wrapup_sse_event_serializes_with_dedicated_type_and_round_trips() {
+        let nudge = SseEvent::BudgetWrapup {
+            kind: BudgetWrapupKind::Nudge,
+            stage: Some(1),
+            message:
+                "budget_wrapup_nudge stage=1 ratio=0.60 used_tokens=360000 cap_tokens=600000 pct=60"
+                    .to_string(),
+        };
+        let nudge_json = serde_json::to_value(&nudge).unwrap();
+        assert_eq!(nudge_json["type"], "budget_wrapup");
+        assert_eq!(nudge_json["kind"], "nudge");
+        assert_eq!(nudge_json["stage"], 1);
+        assert_eq!(
+            nudge_json["message"],
+            "budget_wrapup_nudge stage=1 ratio=0.60 used_tokens=360000 cap_tokens=600000 pct=60"
+        );
+        let restored_nudge: SseEvent = serde_json::from_value(nudge_json).unwrap();
+        match restored_nudge {
+            SseEvent::BudgetWrapup {
+                kind,
+                stage,
+                message,
+            } => {
+                assert_eq!(kind, BudgetWrapupKind::Nudge);
+                assert_eq!(stage, Some(1));
+                assert!(message.starts_with("budget_wrapup_nudge "));
+            }
+            other => panic!("expected BudgetWrapup, got {other:?}"),
+        }
+
+        let exhausted = SseEvent::BudgetWrapup {
+            kind: BudgetWrapupKind::Exhausted,
+            stage: None,
+            message: "budget_wrapup_exhausted used_tokens=605000 cap_tokens=600000".to_string(),
+        };
+        let exhausted_json = serde_json::to_value(&exhausted).unwrap();
+        assert_eq!(exhausted_json["type"], "budget_wrapup");
+        assert_eq!(exhausted_json["kind"], "exhausted");
+        assert!(
+            exhausted_json.get("stage").is_none(),
+            "stage=None must be omitted on exhausted events"
+        );
+        assert_eq!(
+            exhausted_json["message"],
+            "budget_wrapup_exhausted used_tokens=605000 cap_tokens=600000"
+        );
+        let restored_exhausted: SseEvent = serde_json::from_value(exhausted_json).unwrap();
+        match restored_exhausted {
+            SseEvent::BudgetWrapup {
+                kind,
+                stage,
+                message,
+            } => {
+                assert_eq!(kind, BudgetWrapupKind::Exhausted);
+                assert_eq!(stage, None);
+                assert_eq!(
+                    message,
+                    "budget_wrapup_exhausted used_tokens=605000 cap_tokens=600000"
+                );
+            }
+            other => panic!("expected BudgetWrapup, got {other:?}"),
+        }
+    }
 
     #[test]
     fn turn_failed_status_is_backward_compatible_and_round_trips() {

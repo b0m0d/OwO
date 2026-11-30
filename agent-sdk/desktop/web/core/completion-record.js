@@ -50,5 +50,18 @@
     const tokens = known.reduce((sum, call) => sum + Number(call.usage.total_tokens), 0);
     return { text: "已知 " + tokens + " Tokens · 用量覆盖 " + known.length + "/" + calls.length, known: known.length, total: calls.length };
   }
-  root.OwoCompletionRecord = Object.freeze({ summarize, fromTurnStats, usageFromTurnStats });
+  function formatTurnDuration(durationMs) {
+    if (!Number.isFinite(durationMs) || durationMs < 0) return "";
+    const seconds = Math.floor(durationMs / 1000);
+    if (!seconds) return "不到 1 秒";
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const remainder = seconds % 60;
+    return [
+      hours && `${hours} 小时`,
+      minutes && `${minutes} 分钟`,
+      remainder && `${remainder} 秒`,
+    ].filter(Boolean).join(" ");
+  }
+  root.OwoCompletionRecord = Object.freeze({ summarize, fromTurnStats, usageFromTurnStats, formatTurnDuration });
 })(globalThis);

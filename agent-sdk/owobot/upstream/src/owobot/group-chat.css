@@ -1,0 +1,203 @@
+@media (min-width: 641px) {
+  .owobot-task-list .owo-group-nav { margin-block: 0 1.5rem; }
+}
+
+.owobot-conversation.owo-group-nav-row {
+  min-height: 2.75rem;
+  padding-inline-start: .5rem;
+  font-weight: 500;
+}
+
+.owo-group-mark {
+  position: relative;
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  justify-items: center;
+  padding: 2px;
+  border-radius: .625rem;
+  color: var(--color-ink);
+  background: var(--color-control);
+  box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+
+.owo-group-mark[data-members="0"],
+.owo-group-mark[data-members="1"] {
+  display: inline-grid;
+  place-items: center;
+  grid-template: 1fr / 1fr;
+}
+
+.owo-group-mark[data-members="1"] > .owobot-role-avatar { scale: 1.24; margin-inline-end: 3px; }
+.owo-group-mark[data-members="2"] > .owobot-role-avatar { grid-row: 1 / -1; }
+.owo-group-mark[data-members="3"] > .owobot-role-avatar:last-child { grid-column: 1 / -1; }
+.owo-group-mark-corner {
+  position: absolute;
+  inset-inline-end: 1px;
+  inset-block-end: 1px;
+  background: var(--color-control);
+  border-radius: 3px;
+}
+
+.owo-group-header {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 4.25rem;
+  padding: .5rem 1.125rem;
+  background: var(--color-app);
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.owo-group-heading {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  min-width: 0;
+  padding: .375rem .5rem;
+  margin-inline-start: -.5rem;
+  border-radius: .625rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.owo-group-heading:hover, .owo-group-member-link:hover { background: var(--color-inset); }
+.owo-group-heading > svg { flex: none; color: var(--color-ink-tertiary); }
+.owo-group-heading-copy { display: grid; min-width: 0; gap: .125rem; }
+.owo-group-heading-copy strong, .owo-group-heading-copy small, .owo-group-person-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.owo-group-heading-copy strong { font-size: .9375rem; font-weight: 600; }
+.owo-group-heading-copy small { font-size: .75rem; color: var(--color-ink-secondary); }
+.owo-direct-header .owobot-role-avatar { margin-inline-end: .25rem; }
+
+.owo-group-member-link {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: .375rem;
+  padding: .5rem .625rem;
+  margin-inline-start: auto;
+  border: 1px solid var(--color-hairline);
+  border-radius: .5rem;
+  color: var(--color-ink-secondary);
+  font-size: .8125rem;
+  cursor: pointer;
+}
+
+.owo-group-working {
+  order: 1;
+  flex: none;
+  font-size: .75rem;
+  color: var(--color-ink-secondary);
+}
+.owo-direct-header .owo-group-working { margin-inline-start: auto; }
+
+.owo-group-details {
+  position: fixed;
+  inset: .625rem .625rem .625rem auto;
+  width: min(25rem, calc(100% - 1.25rem));
+  max-width: none;
+  height: fit-content;
+  max-height: calc(100dvh - 1.25rem);
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: .875rem;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-flyout, 0 8px 30px var(--color-edge));
+}
+.owo-group-details:dir(rtl) { inset: .625rem auto .625rem .625rem; }
+.owo-group-details::backdrop { background: color-mix(in srgb, var(--color-ink) 10%, transparent); }
+.owo-group-details > form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: inherit;
+}
+.owo-group-details header {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  padding: 1rem;
+  border-bottom: 1px solid var(--color-hairline);
+}
+.owo-group-details header > div { flex: 1; min-width: 0; }
+.owo-group-details header h2 { font-size: 1.0625rem; font-weight: 600; }
+.owo-group-details header p {
+  font-size: .8125rem;
+  color: var(--color-ink-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.owo-group-details-body {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  overflow: auto;
+}
+.owo-group-field { display: grid; min-width: 0; gap: .375rem; font-size: .8125rem; font-weight: 500; }
+.owo-group-details :is(input, select, textarea) {
+  width: 100%;
+  padding: .5rem .625rem;
+  border: 1px solid var(--color-hairline);
+  border-radius: .5rem;
+  background: var(--color-inset);
+  color: var(--color-ink);
+  font-size: .8125rem;
+}
+.owo-group-details textarea { resize: vertical; }
+.owo-group-details :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.owo-group-section-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-block-end: .5rem; }
+.owo-group-section-heading h3 { font-size: .875rem; font-weight: 600; }
+.owo-group-note { color: var(--color-ink-secondary); font-size: .8125rem; padding: .25rem .5rem; }
+.owo-group-roster { margin: 0; padding: 0; list-style: none; }
+.owo-group-roster li {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 2.375rem;
+  padding-inline: .375rem;
+}
+.owo-group-roster li + li { border-top: 1px solid var(--color-hairline); }
+.owo-group-person-name { flex: 1; min-width: 0; font-size: .875rem; }
+.owo-group-roster small { color: var(--color-ink-secondary); font-size: .75rem; }
+.owo-group-remove {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  padding: .375rem;
+  border-radius: .375rem;
+  color: var(--color-ink-secondary);
+  font-size: .75rem;
+  cursor: pointer;
+}
+.owo-group-remove:disabled { opacity: .45; cursor: default; }
+.owo-group-remove:hover:not(:disabled) { color: var(--color-danger); background: var(--color-inset); }
+.owo-group-picker { padding: .375rem; margin-block-start: .375rem; border-radius: .625rem; background: var(--color-raised); }
+.owo-group-picker ul { max-height: 10rem; overflow-y: auto; }
+.owo-group-roles { display: grid; gap: .75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.owo-group-details footer {
+  display: flex;
+  justify-content: end;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .625rem 1rem;
+  border-top: 1px solid var(--color-hairline);
+}
+.owo-group-error { color: var(--color-danger); font-size: .8125rem; }
+
+@media (max-width: 680px) {
+  .owo-group-header { padding-inline: .75rem; }
+}
+@media (max-width: 460px) {
+  .owo-group-member-link span, .owo-group-working { display: none; }
+}

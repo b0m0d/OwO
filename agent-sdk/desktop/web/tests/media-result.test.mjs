@@ -110,12 +110,15 @@ test("应用层为音频插入 audio 控件而不是 img", () => {
   assert.match(css, /\.owo-media-audio\s*\{/, "缺少音频样式");
 });
 
-test("模型菜单展示媒体能力，且未配置时给出明确提示", () => {
+test("媒体入口展示媒体能力，且未配置时给出明确提示", () => {
   const app = readFileSync(join(web, "app.js"), "utf8");
-  assert.match(app, /function mediaHintHtml\(\)/, "缺少能力提示函数");
+  assert.match(app, /function mediaHintText\(\)/, "缺少能力提示函数");
   assert.match(app, /mediaConnectionInfo\("image"\)/, "图片连接状态读取错误");
   assert.match(app, /mediaConnectionInfo\("audio"\)/, "语音连接状态读取错误");
-  assert.match(app, /composer-model-media[\s\S]{0,180}mediaHintHtml\(\)/, "模型详情未挂载媒体服务提示");
+  assert.match(app, /media\.title =[\s\S]{0,180}mediaHintText\(\)/);
+  const picker = readFileSync(join(web, "views", "model-picker.view.js"), "utf8");
+  assert.match(picker, /data-model-image-feature/);
+  assert.doesNotMatch(picker, /生成图片|生成语音/);
   assert.match(app, /OPENAI_API_KEY/, "提示应告诉用户配哪个变量");
 
   const domain = readFileSync(join(web, "app-domain.js"), "utf8");

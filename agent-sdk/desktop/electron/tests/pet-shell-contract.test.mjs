@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const electron = join(here, "..", "src", "main");
@@ -62,7 +63,7 @@ test("命中区判定必须在主进程：穿透后的窗口收不到 mousemove�
   assert.match(watch, /petDragging\.has\(win\)/, "拖动期间不得收回输入权");
   const apply = /function setPetPointerInside\(win, inside\) \{[\s\S]*?\n\}/.exec(main)?.[0];
   assert.ok(apply, "找不到 setPetPointerInside");
-  assert.match(apply, /setIgnoreMouseEvents\(!inside, \{ forward: true \}\)/);
+  assert.match(apply, /setIgnoreMouseEvents\(!inside, PET_MOUSE_OPTIONS\)/);
   // WS_EX_NOACTIVATE 下 Chromium 只收到 mouseup，命中时必须临时可聚焦，但不能抢焦点。
   assert.match(apply, /win\.setFocusable\(true\)/);
   assert.doesNotMatch(apply, /win\.focus\(\)/, "悬停不得主动抢焦点");
@@ -82,6 +83,37 @@ test("命中区判定必须在主进程：穿透后的窗口收不到 mousemove�
   assert.match(preload, /releaseFocus: \(\) => ipcRenderer\.invoke\("pet:actor:blur"\)/);
   assert.match(pet, /function releaseKeyboard\(\)/);
   assert.match(pet, /releaseKeyboard\(\)/);
+});
+
+test("Windows 桌宠穿透时不转发鼠标，进入命中区仍可交互", () => {
+  const options = /^const PET_MOUSE_OPTIONS = .*;$/m.exec(main)?.[0];
+  const apply = /function setPetPointerInside\(win, inside\) \{[\s\S]*?\n\}/.exec(main)?.[0];
+  assert.ok(options);
+  assert.ok(apply);
+
+  const calls = [];
+  const win = {
+    setIgnoreMouseEvents(ignore, options) { calls.push(["ignore", ignore, options.forward]); },
+    setFocusable(focusable) { calls.push(["focusable", focusable]); },
+    isFocused: () => false,
+  };
+  const setInside = runInNewContext(options + "\n" + apply + "\nsetPetPointerInside;", {
+    process: { platform: "win32" },
+    petPointerInside: new WeakMap(),
+  });
+
+  setInside(win, false);
+  setInside(win, true);
+  setInside(win, true);
+  setInside(win, false);
+  assert.deepEqual(calls, [
+    ["ignore", true, false],
+    ["focusable", false],
+    ["ignore", false, false],
+    ["focusable", true],
+    ["ignore", true, false],
+    ["focusable", false],
+  ]);
 });
 
 test("桌宠打开工作台时带上当前工作区，并订阅聚焦事件", () => {
@@ -116,14 +148,15 @@ test("拖动默认移动窗口，Shift 拖动才旋转 3D 形象", () => {
   assert.match(move, /if \(down\.shift[\s\S]{0,200}rotate[\s\S]{0,300}else if[\s\S]{0,100}moveBy/);
 });
 
-test("模型菜单默认收起详情，窄窗口仍能打开能力和思考强度", () => {
-  assert.match(visual, /body > \.menu-popover\.composer-menu\.composer-menu-model \{[^}]*width: min\(320px/);
-  assert.match(visual, /\.composer-menu-model\[data-detail-side="inline"\] \.composer-model-details \{[^}]*position: static/);
-  assert.match(app, /composer-model-browser/);
-  assert.match(app, /data-model-effort-panel[^>]* hidden>/);
-  assert.match(app, /data-model-info aria-expanded="false"/);
-  assert.match(app, /data-model-preview/);
-  assert.match(app, /data-effort-segment/);
+test("模型菜单窄窗口默认收起详情，并保留能力和思考强度入口", () => {
+  const pickerStyle = readFileSync(join(web, "model-picker.css"), "utf8");
+  const pickerView = readFileSync(join(web, "views", "model-picker.view.js"), "utf8");
+  assert.match(pickerStyle, /\[data-layout="compact"\] \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(pickerView, /model-picker-browser/);
+  assert.match(pickerView, /data-model-effort-panel[^>]* hidden>/);
+  assert.match(pickerView, /data-model-info aria-expanded="false"/);
+  assert.match(pickerView, /data-model-reasoning-feature/);
+  assert.match(pickerView, /data-effort-segment/);
 });
 
 test("桌宠聊天带当前自定义模型连接，但拿不到密钥", () => {
@@ -154,7 +187,8 @@ test("桌宠整窗留在工作区内，透明留白不再溢出屏幕边缘", ()
   assert.match(main, /Math\.max\(minX, area\.x \+ area\.width - PET_EDGE_MARGIN - inset\(insets\.right\) - contentWidth\)/, "小屏时上下限不能倒挂");
   assert.match(main, /petContentInsets/);
   // 初始必须是整窗穿透；接管与否交给指针轮询（startPetPointerWatch）。
-  assert.match(main, /setIgnoreMouseEvents\(true, \{ forward: true \}\)/);
+  assert.match(main, /petWindow\.setIgnoreMouseEvents\(true, PET_MOUSE_OPTIONS\)/);
+  assert.match(main, /w\.setIgnoreMouseEvents\(true, PET_MOUSE_OPTIONS\)/);
   assert.match(main, /startPetPointerWatch\(\)/);
   assert.match(main, /const PET_HITBOX = \{ x: 43, y: 78, width: 120, height: 120 \}/);
   assert.match(petHtml, /id="pet-hitbox"/);

@@ -40,26 +40,21 @@ test("编辑消息使用多行弹窗并转义原文", () => {
   );
 });
 
-test("编辑重发先 rewind、重载历史，再发送新内容", () => {
-  assert.match(domain, /function attachUserMessageActions\(node, \{ sessionId, messageIndex, content, message \}\)/);
-  assert.match(domain, /if \(state\.sessionId !== sessionId\) \{\s*showToast\("请先切回该会话再编辑消息"\);/);
-  assert.match(domain, /if \(currentTurn\(\)\) \{\s*showToast\("此会话仍有任务在运行，结束后再编辑"\);/);
-  // 回退/重载/发送收敛到共用入口，避免编辑与重新生成各写一套。
-  assert.match(domain, /await rewindAndResend\(sessionId, messageIndex, next, message\);/);
-  assert.match(domain, /api\(`\/session\/\$\{sessionId\}\/rewind`, \{/);
-  assert.match(domain, /const reload = selectSession\(sessionId, true\)/);
-  assert.match(domain, /\$\("prompt"\)\.value = content;/);
-  assert.match(domain, /await sendPrompt\(\)/);
-  // 失败不能只留在控制台，要显式进入时间线。
-  assert.match(domain, /addEventChip\("system", "编辑重发失败", detail\)/);
+test("editing calls the fork endpoint and stages an unsent draft", () => {
+  const branch = domain.slice(domain.indexOf("async function forkEditedInput"),domain.indexOf("function attachUserMessageActions"));
+  assert.match(branch, /edit_input:true,expected_prompt:content/);
+  assert.match(branch, /window\.OwoHistoryInput\.rowsFor\(record, rows\)/);
+  assert.match(branch, /selectSession\(child\.id\)/);
+  assert.match(branch, /prompt\.value = record\.prompt/);
+  assert.doesNotMatch(branch, /rewind|sendPrompt\(/);
+  assert.match(domain, /await forkEditedInput\(sessionId, messageIndex, String\(content \|\| ""\), turnId\)/);
 });
 
-test("编辑前说明会回退对话与文件变更，并保护输入区草稿", () => {
-  assert.match(domain, /title: "回退并重发"/);
-  assert.match(domain, /将回退到这条消息之前，撤销它之后回合产生的文件变更。/);
-  assert.match(domain, /输入区现有草稿会被替换。/);
-  assert.match(domain, /kind: "danger"/);
-  assert.match(domain, /const next = await askMultiline\(\{/);
+test("editing guards the existing composer and checks before entering a branch", () => {
+  assert.match(domain, /打开分支会替换当前输入区的未发送草稿和附件/);
+  assert.match(domain, /prompt\.value === oldDraft/);
+  assert.match(domain, /if \(!isCurrent\(\)\) \{/);
+  assert.match(domain, /if \(state\.sessionId !== child\.id \|\| state\.selectionVersion !== childSelection/);
 });
 
 test("用户消息提供复制操作，操作区在气泡内右对齐", () => {
@@ -101,7 +96,7 @@ test("最近一条正常回答提供重新生成，并复用 rewind 重发", () 
   assert.match(domain, /addHistoricalTurnFailure\(storedContent\);\s*\/\/[^\n]*\n\s*lastAssistantBubble = null;/);
 });
 
-test("编辑与重新生成共用一个回退入口，并在会话被切走后停止发送", () => {
+test("重新生成的回退入口在会话被切走后停止发送", () => {
   assert.match(domain, /async function rewindAndResend\(sessionId, keep, content, message\)/);
   assert.match(domain, /if \(!isCurrent\(\)\) \{ showToast\("会话已切换，未执行回退", "error"\);/);
   assert.match(domain, /showToast\("会话已切换；回退已生效，请回到该会话重发", "error"\)/);

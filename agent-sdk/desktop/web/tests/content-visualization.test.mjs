@@ -136,7 +136,7 @@ test("refreshDiff 保持会话代际守卫与 hunk 审阅接线（源级契约�
   assert.match(fn, /sessionDiffRefreshGeneration/);
   assert.match(fn, /sessionId !== state\.sessionId/);
   assert.match(fn, /renderHunkActions\(sessionId, generation, list\)/);
-  assert.match(fn, /没有文件改动/);
+  assert.match(fn, /当前没有记录到文件变更/);
   assert.match(fn, /buildDiffView\(diff\)/);
   // 头部组装不再走 innerHTML 拼接（路径由 textContent 落 DOM）。
   assert.doesNotMatch(fn, /innerHTML = .*(changed|diff\.path)/);
@@ -239,19 +239,16 @@ test("流式更新只重写 .message-body（与历史回放同构，保住字号
   assert.match(flush, /target\.innerHTML = renderMarkdown\(assistantText\)/);
 });
 
-test("formatRelativeTime：相对时间分级 + 无效/未来时间回落短日期", () => {
-  const fn = /function formatRelativeTime\(raw\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
-  assert.ok(fn, "formatRelativeTime 必须存在");
-  const frozenNow = Date.parse("2026-11-18T21:00:00+08:00");
-  const context = { Date: { parse: Date.parse, now: () => frozenNow } };
-  vm.createContext(context);
-  const format = vm.runInContext(fn + "\nformatRelativeTime;", context);
+test("relative time uses shared durations and falls back to the local date", () => {
+  const { OwoLocalTime } = vm.runInNewContext(read("core/local-time.js") + "\nglobalThis;", { Date });
+  const now = new Date("2026-11-18T21:00:00+08:00");
+  const format = (value) => OwoLocalTime.relative(value, now);
   assert.equal(format(""), "");
-  assert.equal(format("not-a-timestamp!"), "-timestamp!"); // 解析失败回落原始截串
-  assert.equal(format("2026-11-19T09:00:00+08:00"), "11-19 09:00"); // 未来时间回落
+  assert.equal(format("not-a-timestamp!"), "");
   assert.equal(format("2026-11-18T20:59:40+08:00"), "刚刚");
   assert.equal(format("2026-11-18T20:55:00+08:00"), "5 分钟前");
   assert.equal(format("2026-11-18T18:00:00+08:00"), "3 小时前");
-  assert.equal(format("2026-11-16T21:00:00+08:00"), "2 天前");
-  assert.equal(format("2026-11-08T21:00:00+08:00"), "11-08 21:00"); // 一周外回落
+  for (const day of ["2026-11-08T21:00:00+08:00", "2026-11-19T09:00:00+08:00"]) {
+    assert.equal(format(day), OwoLocalTime.short(day, now));
+  }
 });

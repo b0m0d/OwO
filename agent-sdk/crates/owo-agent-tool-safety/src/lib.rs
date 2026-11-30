@@ -48,13 +48,16 @@ pub use audit_chain::{
     Anchor, AuditChain, AuditChainError, AuditCliCommand, AuditCliOutcome, AuditExport,
     AuditRecord, ChainedRecord,
 };
+#[cfg(not(target_os = "windows"))]
+pub use sandbox::PlainProcessExecutor;
 pub use sandbox::{
     app_container_network_capabilities, available_isolation, default_manager, evaluate_capability,
-    inside_workspace, internet_client_sid, network_requires_app_container, os_struct_layouts_match,
-    private_network_client_server_sid, probe_platform_support, validate_app_container_network,
+    inside_workspace, internet_client_sid, is_unsandboxed_opt_in_value,
+    network_requires_app_container, os_struct_layouts_match, private_network_client_server_sid,
+    probe_platform_support, unsandboxed_opt_in_from_env, validate_app_container_network,
     CapabilityEvaluation, ExecGuard, FileScope, IsolationLevel, JobGuard, MockSandboxExecutor,
     NetworkPolicy, PlatformSupport, SandboxAuditEvent, SandboxAuditLog, SandboxCommand,
     SandboxError, SandboxEventKind, SandboxExecutor, SandboxHandle, SandboxHealth, SandboxManager,
     SandboxPolicy, SandboxProcess, SandboxProcessInner, SandboxProcessStatus, SandboxWaitInfo,
-    UnavailableExecutor,
+    UnavailableExecutor, SANDBOX_OPT_OUT_ENV, UNSANDBOXED_OPT_IN_REASON,
 };

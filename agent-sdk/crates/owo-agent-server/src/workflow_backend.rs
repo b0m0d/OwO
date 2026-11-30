@@ -323,12 +323,20 @@ impl<B: ActionBackend + Send> ActionBackend for EventBackend<B> {
     }
 
     async fn act(&mut self, spec: &ActSpec) -> Result<serde_json::Value, String> {
+        self.act_at(None, spec).await
+    }
+
+    async fn act_at(
+        &mut self,
+        step_id: Option<&str>,
+        spec: &ActSpec,
+    ) -> Result<serde_json::Value, String> {
         self.events.action(
             "step_started",
             &self.run_id,
             &format!("act:{}", spec.action),
         );
-        let result = self.inner.act(spec).await;
+        let result = self.inner.act_at(step_id, spec).await;
         self.events.action(
             "step_finished",
             &self.run_id,
@@ -391,6 +399,7 @@ pub type ActStub = dyn Fn(&ActSpec) -> Result<serde_json::Value, String> + Send 
 /// 真实后端：sense/locate/act/skill/mcp/notify 映射到既有 core 能力。
 /// 安全基线：桌面动作默认门禁拒绝（无 ComputerTask 批准不执行）；文件写仅限 workspace 内。
 pub struct ServerActionBackend {
+    pub task_id: Option<String>,
     pub state: Arc<owo_agent_server::AppState>,
     /// 可注入 act 桩（测试用；Some 时 act 走桩，不触真实执行）。
     #[allow(dead_code)] // 测试桩 API（测试 crate 经 #[path] 使用，lib 目标未直接调用）
@@ -402,6 +411,7 @@ impl ServerActionBackend {
         Self {
             state,
             act_stub: None,
+            task_id: None,
         }
     }
 
@@ -505,6 +515,14 @@ impl ActionBackend for ServerActionBackend {
     }
 
     async fn act(&mut self, spec: &ActSpec) -> Result<serde_json::Value, String> {
+        self.act_at(None, spec).await
+    }
+
+    async fn act_at(
+        &mut self,
+        step_id: Option<&str>,
+        spec: &ActSpec,
+    ) -> Result<serde_json::Value, String> {
         // 可注入桩优先（测试）。
         if let Some(stub) = &self.act_stub {
             return stub(spec);
@@ -518,6 +536,21 @@ impl ActionBackend for ServerActionBackend {
                 let content = spec.value.clone().unwrap_or_default();
                 write_workspace_file(&path, content.as_bytes(), spec.action == "append_file")
                     .map_err(|error| format!("{} {}: {error}", spec.action, path.display()))?;
+                if let Some(task_id) = self
+                    .task_id
+                    .as_deref()
+                    .filter(|_| spec.action == "write_file")
+                {
+                    if let Err(error) =
+                        self.state
+                            .tasks
+                            .record_file_write(task_id, &spec.target, &content, step_id)
+                    {
+                        tracing::warn!(
+                            "Workflow file was written but delivery registration failed: {error}"
+                        );
+                    }
+                }
                 self.audit(
                     "backend.act",
                     format!(

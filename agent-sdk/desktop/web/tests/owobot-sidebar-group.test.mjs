@@ -7,7 +7,10 @@ const domain = readFileSync(new URL("../app-domain.js", import.meta.url), "utf8"
 const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const idsBody = /function owoWorkerSessionIds\(links\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
 const groupBody = /function renderOwobotGroup\(list, links, options\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
-assert.ok(idsBody && groupBody, "协作分组渲染与归属索引 helper 必须存在");
+// 任务行时间走共享的本地时间格式（不截取原始 UTC 字符串）。
+const timeBody = /function localTimeText\(value, style\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
+const localTime = readFileSync(new URL("../core/local-time.js", import.meta.url), "utf8");
+assert.ok(idsBody && groupBody && timeBody, "协作分组渲染与归属索引 helper 必须存在");
 
 function el(tag) {
   const classes = new Set();
@@ -44,10 +47,13 @@ function harness(storage = {}) {
       setItem: (key, value) => store.set(key, String(value)),
     },
   };
+  sandbox.window = {};
   vm.createContext(sandbox);
+  vm.runInContext("(function (window) {" + localTime + "\n})(this.window);", sandbox);
+  vm.runInContext(timeBody, sandbox);
   const ids = vm.runInContext(idsBody + "\nowoWorkerSessionIds", sandbox);
   const render = vm.runInContext(groupBody + "\nrenderOwobotGroup", sandbox);
-  return { ids, render, store };
+  return { ids, render, store, clock: sandbox.window.OwoLocalTime };
 }
 
 const links = {
@@ -115,7 +121,10 @@ test("任务行=目标标题+运行状态+时间，角色会话收进审计层�
   const [open, disclosure] = row.children;
   assert.equal(open.children[0].textContent, "整理本周交付清单");
   assert.equal(open.children[1].textContent, "运行中");
-  assert.equal(open.children[2].textContent, "11-17 10:01");
+  assert.equal(open.children[2].textContent, h.clock.short("2026-11-17T10:01:00Z"));
+  assert.equal(open.children[2].title, h.clock.full("2026-11-17T10:01:00Z"));
+  const local = new Date("2026-11-17T10:01:00Z");
+  assert.match(open.children[2].textContent, new RegExp(String(local.getHours()).padStart(2, "0") + ":01$"), "显示本地时区的时刻");
   assert.match(open.title, /打开 OwOBot 任务：整理本周交付清单/);
   assert.equal(disclosure.attributes["aria-expanded"], "false");
   assert.equal(memberList.hidden, true);
@@ -181,9 +190,10 @@ test("主列表与最近任务按服务端归属排除角色会话，搜索过�
   assert.ok(refresh, "refreshSessionsImpl 必须存在");
   assert.match(refresh, /api\("\/owobot\/worker-sessions"\)\.catch\(\(\) => null\)/, "旧核心无端点时静默降级");
   assert.match(refresh, /state\.owobotWorkerIds = owoWorkerSessionIds\(owobotLinks\)/);
-  assert.match(refresh, /!state\.owobotWorkerIds\.has\(session\.id\)/);
-  assert.match(refresh, /renderOwobotGroup\(list, owobotLinks, \{/);
-  assert.match(refresh, /openTask: \(task\) => enterOwobotMode\(task\)/);
+  const list = /function renderSessionList\(selectedSessionId\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
+  assert.match(list, /!state\.owobotWorkerIds\.has\(session\.id\)/);
+  assert.match(list, /renderOwobotGroup\(list, state\.owobotLinks, \{/);
+  assert.match(list, /openTask: \(task\) => enterOwobotMode\(task\)/);
   const recent = /function renderHomeRecent\(emptyOverride = false\) \{[\s\S]*?\n\}/.exec(app)?.[0];
   assert.ok(recent && recent.includes("state.owobotWorkerIds"), "首页最近任务同样排除角色会话");
   const filter = /function filterSessionList\(\) \{[\s\S]*?\n\}/.exec(domain)?.[0];

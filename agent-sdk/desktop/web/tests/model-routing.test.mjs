@@ -3,6 +3,19 @@ import assert from "node:assert/strict";
 import routing from "../core/model-routing.js";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+
+function mountModelPickerInTest(context, entry) {
+  for (const source of ["../core/model-display.js", "../core/markdown.js", "../views/model-picker.view.js"]) {
+    runInNewContext(readFileSync(new URL(source, import.meta.url), "utf8"), context);
+  }
+  context.window.OwoModelPickerView.bind = () => {};
+  let menuHtml = "";
+  context.document = { createElement: () => ({ dataset: {}, setAttribute() {} }) };
+  context.mountComposerMenu = menu => { menuHtml = menu.innerHTML; };
+  context.selectEffort = () => {};
+  runInNewContext(entry + "\nopenModelMenu();", context);
+  return menuHtml;
+}
 test("runtime model wins over stale saved-model value", () => {
   assert.equal(routing.effectiveDefaultModel({model:"qwen3.8-max",runtime:{model:"glm-5.3-flash"}}),"glm-5.3-flash");
   assert.equal(routing.effectiveDefaultModel({model:"deepseek-chat"}),"deepseek-chat");
@@ -188,7 +201,6 @@ test("composer menu flags the unsupported current model and keeps details collap
   const match = /function openModelMenu\(\) \{[\s\S]*?\n\}/.exec(app);
   const catalogSource = /function composerModelCatalog\(\) \{[\s\S]*?\n\}/.exec(app)?.[0];
   assert.ok(match && catalogSource);
-  let menuHtml = "";
   const context = {
     state: { sessionId: "s1", selectedModel: "qwen3.8-max", settings: { runtime: { provider: "bigmodel" }, provider: {} } },
     window: { OwoProviderPresets: { presets: () => [{ id: "bigmodel", label: "BigModel", models: ["glm-5.3-flash"] }] } },
@@ -205,33 +217,34 @@ test("composer menu flags the unsupported current model and keeps details collap
     getDefaultModel: () => "glm-5.3-flash",
     esc: (value) => String(value),
     escapeAttribute: (value) => String(value),
-    openComposerMenu: (_trigger, html) => { menuHtml = html; },
     closeComposerMenu() {},
     selectModel() {},
     setSettingsPageVisible() {},
     setSettingsTab() {},
     composerMenuEl: null,
   };
-  runInNewContext(catalogSource + "\n" + match[0] + "\nopenModelMenu();", context);
+  const menuHtml = mountModelPickerInTest(context, catalogSource + "\n" + match[0]);
   // 当前模型不在可用目录里：给出可读提示，但不把它当成一个可选项再列一遍。
   assert.match(menuHtml, /当前模型不可用/);
   assert.match(menuHtml, /没有可用连接/);
-  assert.match(menuHtml, /qwen3\.8-max/);
+  assert.match(menuHtml, /Qwen3\.8 Max/i);
   assert.doesNotMatch(menuHtml, /data-model="qwen3\.8-max"/);
   assert.match(menuHtml, /glm-5\.3-flash/);
   assert.match(menuHtml, /my-local-model/);
-  assert.match(menuHtml, /BigModel/);
-  assert.match(menuHtml, /独立连接/);
+  assert.doesNotMatch(menuHtml, /智谱|自定义/);
   assert.match(menuHtml, /思考强度/);
   assert.match(menuHtml, /data-effort/);
   assert.match(menuHtml, /data-effort-segment/);
-  assert.match(menuHtml, /data-model-default/);
-  assert.match(menuHtml, /composer-model-browser/);
+  const modes = /const EFFORT_MODES = \[[\s\S]*?\];/.exec(app);
+  const ids = runInNewContext(modes[0] + "\nEFFORT_MODES.map(mode => mode.id).join(',');");
+  assert.equal(ids, "low,medium,high");
+  assert.doesNotMatch(menuHtml, /data-model-default|跟随默认|data-model-detail-provider/);
+  assert.match(menuHtml, /model-picker-browser/);
   assert.match(menuHtml, /data-model-info aria-expanded="false"/);
   assert.match(menuHtml, /data-model-effort-panel[^>]* hidden>/);
   assert.match(menuHtml, /data-model-back/);
-  assert.match(menuHtml, /data-model-use hidden/);
-  assert.match(menuHtml, /data-model-preview/);
+  assert.match(menuHtml, /data-model-use>/);
+  assert.match(menuHtml, /data-model-choice data-model=/);
   assert.match(menuHtml, /data-model-reasoning-feature/);
   assert.match(menuHtml, /data-model-image-feature/);
   assert.match(menuHtml, /可用功能/);
@@ -273,7 +286,6 @@ test("composer menu keeps the catalog clean when a custom connection drives the 
   const match = /function openModelMenu\(\) \{[\s\S]*?\n\}/.exec(app);
   const catalogSource = /function composerModelCatalog\(\) \{[\s\S]*?\n\}/.exec(app)?.[0];
   assert.ok(match && catalogSource);
-  let menuHtml = "";
   const context = {
     state: { sessionId: null, pendingModelOverride: null, settings: { runtime: { provider: "openai-compatible" }, provider: { base_url: "https://api.openai.com/v1" } } },
     window: { OwoProviderPresets: { presets: () => [
@@ -283,7 +295,8 @@ test("composer menu keeps the catalog clean when a custom connection drives the 
     ModelRouting: routing,
     EFFORT_MODES: [{ id: "", label: "默认", desc: "跟随模型自身默认" }],
     getEffort: () => "",
-    loadCustomModels: () => [{ id: "deepseek-flash", label: "deepseek", baseUrl: "https://api.deepseek.com/", apiFormat: "openai" }],
+    loadCustomModels: () => [{ id: "deepseek-flash", label: "deepseek", baseUrl: "https://api.deepseek.com/", apiFormat: "openai",
+      apiKeyEnv: "OWO_CUSTOM_MODEL_SECRET_0123456789abcdef0123456789abcdef" }],
     // 只配了 deepseek-flash 一条独立连接，服务商本身未就绪。
     providerGateMissing: () => true,
     $: (id) => id === "modelChip" ? {} : null,
@@ -291,14 +304,13 @@ test("composer menu keeps the catalog clean when a custom connection drives the 
     getDefaultModel: () => "deepseek-flash",
     esc: (value) => String(value),
     escapeAttribute: (value) => String(value),
-    openComposerMenu: (_trigger, html) => { menuHtml = html; },
     closeComposerMenu() {},
     selectModel() {},
     setSettingsPageVisible() {},
     setSettingsTab() {},
     composerMenuEl: null,
   };
-  runInNewContext(catalogSource + "\n" + match[0] + "\nopenModelMenu();", context);
+  const menuHtml = mountModelPickerInTest(context, catalogSource + "\n" + match[0]);
   assert.doesNotMatch(menuHtml, /不匹配/);
   // 目录里没有连接过的模型（DeepSeek 预设的其它型号、OpenAI 的型号）都不该出现。
   assert.doesNotMatch(menuHtml, /gpt-4o/);
@@ -313,7 +325,6 @@ test("model menu keeps a way back when the current model has no connection", () 
   const match = /function openModelMenu\(\) \{[\s\S]*?\n\}/.exec(app);
   const catalogSource = /function composerModelCatalog\(\) \{[\s\S]*?\n\}/.exec(app)?.[0];
   assert.ok(match && catalogSource);
-  let menuHtml = "";
   const context = {
     state: {
       sessionId: "s1",
@@ -330,24 +341,24 @@ test("model menu keeps a way back when the current model has no connection", () 
     ModelRouting: routing,
     EFFORT_MODES: [{ id: "", label: "默认", desc: "跟随模型自身默认" }],
     getEffort: () => "",
-    loadCustomModels: () => [{ id: "deepseek-flash", label: "deepseek", baseUrl: "https://api.deepseek.com/", apiFormat: "openai" }],
+    loadCustomModels: () => [{ id: "deepseek-flash", label: "deepseek", baseUrl: "https://api.deepseek.com/", apiFormat: "openai",
+      apiKeyEnv: "OWO_CUSTOM_MODEL_SECRET_0123456789abcdef0123456789abcdef" }],
     providerGateMissing: () => true,
     $: (id) => id === "modelChip" ? {} : null,
     getComposerModel: () => "deepseek-chat",
     getDefaultModel: () => "deepseek-flash",
     esc: (value) => String(value),
     escapeAttribute: (value) => String(value),
-    openComposerMenu: (_trigger, html) => { menuHtml = html; },
     closeComposerMenu() {},
     selectModel() {},
     setSettingsPageVisible() {},
     setSettingsTab() {},
     composerMenuEl: null,
   };
-  runInNewContext(catalogSource + "\n" + match[0] + "\nopenModelMenu();", context);
+  const menuHtml = mountModelPickerInTest(context, catalogSource + "\n" + match[0]);
   // 当前模型没有连接时，菜单仍打开并给出切回可用模型的入口。
   assert.match(menuHtml, /当前模型不可用/);
-  assert.match(menuHtml, /deepseek-chat 没有可用连接/);
+  assert.match(menuHtml, /DeepSeek Chat 没有可用连接/);
   assert.doesNotMatch(menuHtml, /data-model="deepseek-chat"/);
   assert.match(menuHtml, /data-model="deepseek-flash"/);
 });
@@ -360,6 +371,7 @@ test("custom selection carries its own connection instead of only the model id",
     use_full_url: true, api_key: "fixture-key", temperature: 0, timeout_secs: 9,
   });
   assert.equal(routing.buildCustomModelConnection("ordinary", models, {}), null);
+  assert.throws(() => routing.buildCustomModelConnection("custom-x", [{...models[0], unlockFailed: true}], {}), /重新填写 API Key/);
   assert.equal(routing.buildCustomModelConnection("alt", [{id:"alt",baseUrl:"http://localhost:7777/v1",apiFormat:"anthropic"}], {}).api_format, "anthropic");
   assert.equal(models[0].api_key, undefined);
 });
@@ -385,4 +397,58 @@ test("custom connections carry exact declarations and reject stale declarations"
   assert.deepEqual(routing.buildCustomModelConnection("vision",[model],{}).input_capabilities,model.inputCapabilities);
   assert.throws(()=>routing.buildCustomModelConnection("changed",[{...model,id:"changed"}],{}),/声明.*不匹配/);
   assert.equal(routing.buildCustomModelConnection("unknown",[{id:"unknown",baseUrl:model.baseUrl}],{}).input_capabilities,undefined);
+});
+
+
+test("home model falls back to the first configured connection when a saved model was removed", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const functions = ["getDefaultModel", "getHomeModel", "getComposerModel", "modelGateMissing", "composerModelCatalog"]
+    .map(name => new RegExp("function " + name + "\\([^\\n]*\\) \\{[\\s\\S]*?\\n\\}").exec(app)[0]).join("\n");
+  const state = { homeModelPreference: "removed", settings: { model: "removed", runtime: { model: "removed" } } };
+  const records = [
+    { id: "removed", disabled: true, baseUrl: "http://127.0.0.1:9999/v1" },
+    { id: "unreachable-credential", unlockFailed: true, baseUrl: "https://example.invalid/v1" },
+    { id: "keyless-cloud", baseUrl: "https://example.invalid/v1" },
+    { id: "local-first", baseUrl: "http://127.0.0.1:9999/v1" },
+    { id: "local-second", baseUrl: "http://127.0.0.1:9999/v1" },
+  ];
+  const context = { state, window: {}, ModelRouting: routing, loadCustomModels: () => records, providerGateMissing: () => true };
+  const get = runInNewContext(functions + "\n(() => [getComposerModel(), getHomeModel(), modelGateMissing()]);", context);
+  assert.deepEqual([...get()], ["local-first", "local-first", false]);
+  state.homeModelPreference = "local-second";
+  assert.deepEqual([...get()], ["local-second", "local-second", false]);
+  state.sessionId = "existing";
+  state.selectedModel = "removed";
+  assert.deepEqual([...get()], ["removed", "local-second", true]);
+});
+
+test("configured provider model is selectable even when the provider has no preset", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const catalog = /function composerModelCatalog\(\) \{[\s\S]*?\n\}/.exec(app)[0];
+  const entries = runInNewContext(catalog + "\ncomposerModelCatalog().entries;", {
+    state: { settings: { runtime: { model: "gateway-model", provider: "openai-compatible" } } },
+    window: {},
+    ModelRouting: routing,
+    loadCustomModels: () => [],
+    providerGateMissing: () => false,
+  });
+  assert.deepEqual(entries.map(entry => entry.id).join(","), "gateway-model");
+});
+
+test("model display formats raw IDs without changing their routing or capability declarations", () => {
+  const context = { window: {} };
+  runInNewContext(readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8"), context);
+  const { describe } = context.window.OwoModelDisplay;
+  for (const [raw, name, tags] of [
+    ["deepseek-v4.1-flash-economy", "DeepSeek V4.1flash（经济）", []],
+    ["kimi-k3.1-pro", "Kimik3.1pro", []],
+    ["deepseek-v4.1-flash", "DeepSeek V4.1flash", []],
+    ["vendor/custom_model-vision-preview", "Custom Model", ["视觉", "预览"]],
+    ["deepseek-chat", "DeepSeek Chat", []],
+    ["preview", "preview", ["预览"]],
+  ]) {
+    const result = describe(raw);
+    assert.equal(result.name, name);
+    assert.deepEqual([...result.tags], tags);
+  }
 });

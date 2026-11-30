@@ -118,7 +118,7 @@ test("actual bootstrap health-checks first and runs only the four essential hydr
   assert.equal(order[0], "health", "health probe must precede business hydration");
   const planBlock = app.match(/const WORKBENCH_REFRESH_PLANS = \[([\s\S]*?)\n\];/);
   assert.ok(planBlock);
-  assert.equal([...planBlock[1].matchAll(/\{ refresh:/g)].length, 3, "steady-state polling is limited to health, perception, and pet state");
+  assert.equal([...planBlock[1].matchAll(/\{ refresh:/g)].length, 4, "steady-state polling is limited to health, perception, pet state and the task center sources");
   const bootBody = app.slice(bootStart, app.indexOf("\nboot();", bootStart));
   assert.match(bootBody, /await hydrateShell\(\);[\s\S]*?await restoreLastSession\(\);[\s\S]*?shellHydrated = true;[\s\S]*?startInvalidation\(\);[\s\S]*?workbenchRefresh\.start\(\);/);
 });

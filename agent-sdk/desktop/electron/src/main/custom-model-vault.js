@@ -4,6 +4,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const PREFIX = "OWO_CUSTOM_MODEL_SECRET_";
 const META = "OWO_CUSTOM_MODEL_BINDING_";
+const UNAVAILABLE = new Set(["credentials/unlock_failed", "credentials/binding_mismatch", "credentials/encryption_unavailable"]);
 function normalize(input) {
   const id = String(input.id || "").trim();
   if (!id || id === "default" || Buffer.byteLength(id) > 200) throw Error("credentials/invalid_model");
@@ -42,28 +43,44 @@ class CustomModelVault {
     if (!record.sealed) return "";
     this.requireEncryption();
     let payload; try { payload = JSON.parse(this.codec.decryptString(Buffer.from(record.sealed, "base64"))); } catch { throw Error("credentials/unlock_failed"); }
-    if (payload.ref !== record.ref || JSON.stringify(payload.binding) !== JSON.stringify(binding(record))) throw Error("credentials/binding_mismatch");
-    return String(payload.key || "");
+    if (payload?.ref !== record.ref || JSON.stringify(payload?.binding) !== JSON.stringify(binding(record))) throw Error("credentials/binding_mismatch");
+    if (typeof payload.key !== "string" || !payload.key) throw Error("credentials/unlock_failed");
+    return payload.key;
+  }
+  trySecret(record) {
+    try { return this.secret(record); }
+    catch (error) {
+      if (!UNAVAILABLE.has(error.message)) throw error;
+      return null;
+    }
   }
   seal(model, key) {
     this.requireEncryption();
     if (Buffer.byteLength(key) > 8192 || /[\x00-\x1f\x7f]/.test(key)) throw Error("credentials/invalid_key");
     const ref = crypto.randomUUID().replaceAll("-", "");
-    return { ...model, ref, sealed: this.codec.encryptString(JSON.stringify({ key, ref, binding: binding(model) })).toString("base64") };
+    let sealed;
+    try {
+      sealed = this.codec.encryptString(JSON.stringify({ key, ref, binding: binding(model) })).toString("base64");
+    } catch {
+      throw Error("credentials/encryption_failed");
+    }
+    if (!sealed) throw Error("credentials/encryption_failed");
+    return { ...model, ref, sealed };
   }
   publicRecord(record) {
     const model = normalize(record);
     return { ...model, disabled: record.disabled === true, hasKey: Boolean(record.sealed) && !record.disabled, apiKeyEnv: record.sealed && !record.disabled ? PREFIX + record.ref : null, storage: "encrypted_desktop" };
   }
   snapshot() {
-    // 记录里有密文不等于能用：旧机器/旧凭据留下的密文在当前用户下解不开，
-    // 核心拿不到密钥，界面上却仍显示"已保存密钥"。这里逐条试解一次，
-    // 解不开就标记出来，并把问题随快照一起上报，避免静默失败。
     let problem = null;
     const models = this.read().models.map(record => {
       const model = this.publicRecord(record);
-      if (!model.apiKeyEnv) return model;
-      try { this.secret(record); } catch { model.unlockFailed = true; problem = "credentials/unlock_failed"; }
+      if (model.apiKeyEnv && this.trySecret(record) === null) {
+        model.unlockFailed = true;
+        model.hasKey = false;
+        model.apiKeyEnv = null;
+        problem = "credentials/unlock_failed";
+      }
       return model;
     });
     return {
@@ -73,12 +90,15 @@ class CustomModelVault {
       error: problem,
     };
   }
-  environment(records = this.read().models) {
+  environment(records = this.read().models, previousRecords) {
     const out = {};
     for (const record of records) {
       if (record.disabled || !record.sealed) continue;
       if (!/^[a-f0-9]{32}$/.test(record.ref)) throw Error("credentials/store_corrupt");
-      out[PREFIX + record.ref] = this.secret(record);
+      // Existing ciphertext can stay in the vault for recovery. New credentials must unlock before commit.
+      const key = previousRecords && !previousRecords.has(record) ? this.secret(record) : this.trySecret(record);
+      if (key === null) continue;
+      out[PREFIX + record.ref] = key;
       out[META + record.ref] = JSON.stringify(binding(record));
     }
     if (Object.entries(out).reduce((n, [k,v]) => n + k.length + v.length + 2, 0) > 24000) throw Error("credentials/environment_limit");
@@ -104,19 +124,23 @@ class CustomModelVault {
     const run = this.tail.catch(() => {}).then(async () => {
       const release = await this.acquireLock();
       try {
-      const data = this.read(), before = data.models.map(record => ({ ...record }));
+      const data = this.read(), before = data.models.slice();
       const result = action(data);
       if (data.models.length > 100) throw Error("credentials/model_limit");
-      this.environment(data.models);
+      const bindings = this.environment(data.models, new Set(before));
       // Publish new endpoint-bound references; roll back partial host changes on failure.
-      if (sync) try { await sync(data.models, before); } catch (error) {
-        try { await sync(before, data.models); } catch { throw Error("credentials/host_recovery_required"); }
+      const rollback = async () => {
+        try { await sync(before, data.models, this.environment(before)); }
+        catch { throw Error("credentials/host_recovery_required"); }
+      };
+      if (sync) try { await sync(data.models, before, bindings); } catch (error) {
+        await rollback();
         throw error;
       }
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const temp = this.file + "." + crypto.randomUUID() + ".tmp";
       try { fs.writeFileSync(temp, JSON.stringify(data), { encoding: "utf8", mode: 0o600 }); fs.renameSync(temp, this.file); }
-      catch (error) { if (sync) try { await sync(before, data.models); } catch { throw Error("credentials/host_recovery_required"); } throw error; }
+      catch (error) { if (sync) await rollback(); throw error; }
       finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
       return { ...this.snapshot(), ...result };
       } finally { release(); }
@@ -151,7 +175,7 @@ class CustomModelVault {
         const model = normalize(input), old = data.models.find(r => r.id === model.id);
         const key = String(keys && Object.prototype.hasOwnProperty.call(keys, model.id) ? keys[model.id] : "").trim();
         if (old) {
-          const equal = !old.disabled && sameBinding(old, model) && (!key || this.secret(old) === key);
+          const equal = !old.disabled && sameBinding(old, model) && (!key || this.trySecret(old) === key);
           (equal ? migratedIds : conflictedIds).push(model.id); continue;
         }
         data.models.push(key ? this.seal(model, key) : model); migratedIds.push(model.id);

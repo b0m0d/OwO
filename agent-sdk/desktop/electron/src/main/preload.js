@@ -19,7 +19,7 @@ contextBridge.exposeInMainWorld("owo", {
     ipcRenderer.on("pet:focus-workspace", fn);
     return () => ipcRenderer.removeListener("pet:focus-workspace", fn);
   },
-  customModels: { list: () => ipcRenderer.invoke("models:list"), upsert: input => ipcRenderer.invoke("models:upsert", input), remove: id => ipcRenderer.invoke("models:remove", { id }), migrate: input => ipcRenderer.invoke("models:migrate", input), probe: input => ipcRenderer.invoke("models:probe", input) },
+  customModels: { list: () => ipcRenderer.invoke("models:list"), upsert: input => ipcRenderer.invoke("models:upsert", input), remove: id => ipcRenderer.invoke("models:remove", { id }), migrate: input => ipcRenderer.invoke("models:migrate", input), probe: input => ipcRenderer.invoke("models:probe", input), setHomeModel: model => ipcRenderer.invoke("models:set-home", model) },
   enhancePrompt: input => ipcRenderer.invoke("prompt:enhance", input),
   restartCore: () => ipcRenderer.invoke("core:restart"),
   readConfig: () => ipcRenderer.invoke("config:read"),
@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("owo", {
   revealConfig: () => ipcRenderer.invoke("config:reveal"),
   getWorkspace: () => ipcRenderer.invoke("workspace:get"),
   chooseWorkspace: () => ipcRenderer.invoke("workspace:choose"),
+  pickCollaborationFolder: () => ipcRenderer.invoke("workspace:pick-collaboration"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
   onCoreState: (handler) => {
     const listener = (_event, state) => handler(state);

@@ -149,3 +149,34 @@ test("missing dependencies fail loudly instead of silently dropping events", () 
     /需要 openStream/,
   );
 });
+
+test("a late history page cannot advance the next task's cursor", async () => {
+  let resolveOld;
+  const store = load().createTaskEventStore({
+    client: {events: id => id === "old" ? new Promise(r => { resolveOld = r; }) : Promise.resolve({events:[event(2)]})},
+    openStream: async (_,options) => options.onEvent({event:"done"}),
+  });
+  store.start("old"); store.start("new");
+  resolveOld({events:[event(500)]});
+  await sleep(5);
+  assert.deepEqual(local(store.snapshot().events.map(e => e.sequence)),[2]);
+  assert.equal(store.snapshot().cursor,2);
+});
+
+test("corrupt frame is recovered from history before later frames are acknowledged", async () => {
+  let connections = 0;
+  const store = load().createTaskEventStore({
+    reconnectBaseMs: 3,
+    client: {events: async () => ({events: connections ? [event(2),event(3)] : [event(1)]})},
+    openStream: async (_,opts) => {
+      if (++connections === 1) {
+        opts.onEvent({event:"task-event",data:"{"});
+        opts.onEvent(frame(3));
+      } else opts.onEvent({event:"done"});
+    },
+  });
+  store.start("t"); await sleep(30);
+  assert.equal(connections,2);
+  assert.deepEqual(local(store.snapshot().events.map(e=>e.sequence)),[1,2,3]);
+  assert.equal(store.snapshot().state,"closed");
+});

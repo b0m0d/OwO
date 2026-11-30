@@ -920,10 +920,15 @@ test("接线：权限中心注册为按需面板，状态条点击进入该面�
   assert.ok(order[3] < indexHtml.indexOf('<script src="app-domain.js"></script>'), "面板必须在装配层之前加载");
   assert.match(appDomainSource, /const PANEL_ORDER = \[[\s\S]*?"permissions"/, "权限中心必须进入工具面板目录");
   assert.match(appDomainSource, /function mountPanel\(id, writeHash = true\)/, "权限面板必须复用统一 mount/dispose 生命周期");
+  // 旧权限链接（含全局权限状态）进入「设置 → 工具与权限」；具体页面由设置里的入口打开。
   assert.match(appSource, /key === "permission"[\s\S]*?openPanelById\("permissions"\)/,
-    "全局权限状态必须打开工具视图并挂载权限中心");
-  assert.match(appDomainSource, /function initPanels\(\)[\s\S]*?button\.addEventListener\("click", \(\) => openPanelById\(id\)\)/,
+    "全局权限状态必须进入工具与权限");
+  assert.match(indexHtml, /<div class="settings-tab" data-settings-tab="permissions" hidden>[\s\S]*?data-settings-page="permissions" data-settings-page-tab="scope"[\s\S]*?data-settings-page-tab="grants"[\s\S]*?data-settings-page-tab="decisions"/,
+    "工具与权限分类提供默认策略、已授权范围与审批记录三个入口");
+  assert.match(appSource, /closest\("\[data-settings-page\]"\)[\s\S]*?openPanelById\(id, \{ direct: true/,
     "面板首个请求由用户显式打开触发");
+  assert.doesNotMatch(/function initPanels\(\) \{[\s\S]*?\n\}/.exec(appDomainSource)[0], /mountPanel\(|openPanelById\(/,
+    "启动时不挂载权限面板");
   const boot = /const BOOT_HYDRATE_TASKS = \[([\s\S]*?)\];/.exec(appSource);
   assert.ok(boot, "首屏水合任务清单应存在");
   assert.ok(!/[Pp]ermissions?/.test(boot[1]), "权限读取不得进入首屏水合");

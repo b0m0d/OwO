@@ -51,6 +51,19 @@ function resetState() {
   T.state.error = "";
 }
 
+test("OwOBot collaboration starts with an empty target directory unless it is explicitly provided", () => {
+  resetState();
+  const root = { querySelector: () => ({ addEventListener() {} }) };
+  const helpers = { snapshot: () => ({ workspace: "D:/agent-workspace" }) };
+  panel.open({ workspace: "D:/explicit-project" });
+  panel.mount(root, helpers);
+  assert.equal(T.state.root, "D:/explicit-project");
+  panel.open({ back: "owobot" });
+  panel.mount(root, helpers);
+  assert.equal(T.state.root, "");
+  panel.dispose();
+});
+
 // ---------- 纯逻辑 ----------
 
 test("parseWritePaths：逗号/换行/去重/去空白", () => {

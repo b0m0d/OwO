@@ -4,9 +4,12 @@ mod workflow_tools;
 pub use workflow_capabilities::{WorkflowToolCapability, WorkflowToolIssue};
 
 use crate::autoreview::{ReviewVerdict, Reviewer};
+#[cfg(test)]
+use crate::context::build_system_prompt_v2;
 use crate::context::{
-    build_chat_system_prompt, build_system_prompt, chat_time_context, load_project_rules,
-    load_project_rules_for_mode,
+    build_chat_system_prompt, build_environment_bootstrap, build_system_prompt,
+    build_system_prompt_v2_with_options, chat_time_context, load_project_rules,
+    load_project_rules_for_mode, PromptVerificationGuidance,
 };
 use crate::deadline::{DeadlineBudget, Phase, PhaseBudgets, PhaseTiming};
 use crate::error::AgentError;
@@ -47,7 +50,13 @@ mod tests;
 
 pub(crate) use config::DEFAULT_BOUNDED_TOOL_CALL_CAP;
 use config::*;
-pub use config::{AgentConfig, TurnExecutionOptions, CHAT_MODE_TOOLS};
+pub use config::{
+    budget_wrapup_stage, effective_budget_wrapup_ratios, format_budget_wrapup_exhausted_progress,
+    format_budget_wrapup_nudge_progress, format_budget_wrapup_reminder, next_budget_wrapup_stage,
+    parse_budget_wrapup_ratios, AgentConfig, AgingPolicy, BudgetWrapupStage, ToolProfile,
+    TurnExecutionOptions, VerificationMode, BUDGET_EXHAUSTED_MARKER, CHAT_MODE_TOOLS,
+    DEFAULT_BUDGET_WRAPUP_RATIOS,
+};
 
 /// 达到最大回合数后的收尾指令：不再调用工具，强制产出可见结论
 /// （审查/分析类任务据此给出结构化报告；信息不足时列出需要用户澄清的问题）。
@@ -70,6 +79,75 @@ const MAX_HOST_VALIDATION_REPAIR_ROUNDS: usize = 2;
 const EMPTY_REPLY_RETRY_PROMPT: &str = "（系统提示）你上一条回复没有产生任何可见内容。\
      请不要再调用工具，立即用 Markdown 直接输出：1) 当前已完成的工作与结论；\
      2) 仍未完成或不确定的部分。";
+
+/// Opt-in (`OWO_AGENT_EMPTY_REPLY_KEEP_TOOLS=1`)：首次空回复且非最后一轮时保留工具可用，
+/// 避免偶发流式空回复直接剥夺工具权限。
+const EMPTY_REPLY_KEEP_TOOLS_PROMPT: &str = "（系统提示）你上一条回复没有产生任何可见内容。\
+     请继续执行当前任务：如需继续调用工具请直接调用，若已完成请用 Markdown 输出最终结论。";
+
+/// Tools that require an interactive user prompt channel and cannot function meaningfully
+/// in headless/non-interactive mode when `OWO_AGENT_HIDE_INTERACTIVE_TOOLS=1` is enabled.
+const INTERACTIVE_ONLY_TOOLS: &[&str] = &["ask_user"];
+
+/// Tools hidden by `OWO_AGENT_TOOL_PROFILE=coding` (unused in headless code/office tasks;
+/// keeps all file/edit/search/git/command/artifact/web tools needed by both code and office tasks).
+const CODING_PROFILE_HIDDEN_TOOLS: &[&str] = &[
+    "generate_image",
+    "text_to_speech",
+    "read_image",
+    "goal_request",
+    "explore",
+    "subagent",
+    "fan_out_subagents",
+    "use_skill",
+    "ask_user",
+    "todo",
+];
+
+/// Tools retained by `OWO_AGENT_TOOL_PROFILE=minimal` (9 core tools).
+const MINIMAL_PROFILE_ALLOWED_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "multi_edit",
+    "apply_patch",
+    "grep",
+    "list_dir",
+    "run_command",
+    "read_artifact",
+];
+
+/// 无进展强制收敛（阶段一）：连续多轮模型调用未产生工作区文件修改时的提醒。
+/// 不禁用任何工具，促使模型从发散调查转向最小化代码修改与针对性验证。
+const NO_PROGRESS_STAGE1_PROMPT: &str = "（系统提示）你已经连续进行了多轮调查但尚未对工作区文件做任何修改。\
+     你当前掌握的信息已经足够，请停止继续大范围检索、通读或反复复现：\
+     基于已有发现立即确定最合理的根因假设，先做出最小化的目标代码修改（使用 edit_file / apply_patch / write_file / multi_edit），\
+     再运行针对性的验证来确认效果。";
+
+/// 无进展强制收敛（阶段二）：阶段一提醒后再经多轮仍无工作区文件修改时的最后强提醒。
+/// 仍保留全部工具可用，以便模型立即落盘修复；之后本回合不再继续追加催促（除非成功写入重置计数）。
+const NO_PROGRESS_STAGE2_PROMPT: &str = "（系统最后提醒）在上一条提醒之后又经过了多轮调用，工作区仍然没有任何文件修改。\
+     这是本回合最后一次催促：请不要再做任何额外的搜索、读取或探索，\
+     下一条回复必须立即调用写入工具（edit_file / apply_patch / write_file / multi_edit）落盘你的最佳最小修复方案，然后验证；\
+     只有当任务本身明确不需要改代码或确实无法修改时，才直接给出最终结论结束回合。";
+
+/// 无进展温和收敛（阶段一，opt-in：`OWO_AGENT_NUDGE_SOFT=1`）：
+/// 去掉“信息已足够/停止搜索”等硬通牒，鼓励已复现根因时尽快收敛，
+/// 尚未复现时优先运行最小复现或定向对比脚本定位真根因，避免盲目加兜底补丁。
+const NO_PROGRESS_STAGE1_SOFT_PROMPT: &str =
+    "（系统提示）你已经连续进行了多轮调查但尚未对工作区文件做任何修改。\
+     如果已经复现并确认根因，请尽快收敛到最小、精准的代码修改并验证；\
+     如果尚未复现真实根因，请避免重复低收益检索，优先运行最小复现脚本或定向对比定位精确故障点，\
+     切勿在未确认根因前盲目添加兜底补丁。";
+
+/// 无进展温和收敛（阶段二，opt-in：`OWO_AGENT_NUDGE_SOFT=1`）：
+/// 温和提醒聚焦收敛，仍不强制下一轮立即盲写，避免在出口匆忙引入破坏不变量的兜底 hack。
+const NO_PROGRESS_STAGE2_SOFT_PROMPT: &str =
+    "（系统提醒）距上一条提示又经过了多轮调用，工作区仍未产生文件修改。\
+     如果你已锁定确切根因，请立即落实最小源头修改并运行验证；\
+     如果你仍在排查，请只围绕最关键的单一假设执行最小复现或对照实验来确认根因，\
+     不要为了应付提醒而在出口仓促添加后处理兜底补丁；\
+     若任务本身不需要修改代码或遇到不可恢复阻断，可直接给出最终结论。";
 
 /// 兜底摘要中单条工具动作的参数预览长度上限。
 const FALLBACK_ACTION_PREVIEW_CHARS: usize = 90;
@@ -123,6 +201,13 @@ pub enum TurnEvent {
     },
     Compaction {
         summary: String,
+    },
+    /// 预算收尾提示或预算耗尽兜底事件（独立于上下文压缩 `Compaction`）。
+    BudgetWrapup {
+        kind: owo_agent_protocol::BudgetWrapupKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stage: Option<u8>,
+        message: String,
     },
     PermissionRequest(PermissionRequest),
     ToolStart {
@@ -204,6 +289,7 @@ pub struct Agent {
     registry: Arc<RwLock<ToolRegistry>>,
     /// 受信工具执行门面：能力签发、执行和 receipt 统一从此处经过。
     tool_host: ToolHostService,
+    chat_dispatch_enabled: bool,
     /// 插件热卸载：已禁用工具前缀（模型不可见、直接调用被拒）。
     disabled_tool_prefixes: Arc<RwLock<HashSet<String>>>,
     /// MCP 客户端进程生命周期注册表（进程级热卸载/退出清理）。
@@ -239,6 +325,7 @@ impl Agent {
             media_connections_root: None,
             registry,
             tool_host,
+            chat_dispatch_enabled: false,
             disabled_tool_prefixes: Arc::new(RwLock::new(HashSet::new())),
             mcp_clients: Arc::new(crate::mcp::McpRegistry::new()),
             mcp_health: Arc::new(crate::mcp_health::McpHealthTracker::new(
@@ -444,7 +531,47 @@ impl Agent {
         )
     }
 
-    /// 当前模型可见工具：注册表全量减去禁用前缀。
+    /// 无进展收敛判定：工具是否属于实际修改工作区文件的写入类进展工具。
+    /// 复用 `ToolEffect` / `tool_effects` 的 `EffectClass::Write` 分类，
+    /// 排除 `browser_screenshot` / `browser_download_image` 等非源码工作区写入工具；
+    /// `run_command` 属于 `EffectClass::Execute`，永不计入进展。
+    pub(super) fn is_workspace_write_progress_tool(&self, tool_name: &str) -> bool {
+        if matches!(
+            tool_name,
+            "browser_screenshot" | "browser_download_image" | "run_command"
+        ) {
+            return false;
+        }
+        let effect_class = self
+            .registry
+            .read()
+            .ok()
+            .and_then(|registry| registry.get(tool_name))
+            .and_then(|tool| tool.spec().effect)
+            .map(|effect| effect.class)
+            .unwrap_or_else(|| crate::tool_effects::effect_class_for(tool_name));
+        effect_class == EffectClass::Write
+    }
+
+    /// 是否被当前配置的 profile / disable_tools / verification_mode / interactive 开关隐藏。
+    pub(super) fn tool_hidden_by_config(&self, name: &str) -> bool {
+        if self.config.disable_tools.iter().any(|item| item == name) {
+            return true;
+        }
+        if self.config.hide_interactive_tools && INTERACTIVE_ONLY_TOOLS.contains(&name) {
+            return true;
+        }
+        if self.config.verification_mode == VerificationMode::Off && name == "verification_plan" {
+            return true;
+        }
+        match self.config.tool_profile {
+            ToolProfile::Full => false,
+            ToolProfile::Coding => CODING_PROFILE_HIDDEN_TOOLS.contains(&name),
+            ToolProfile::Minimal => !MINIMAL_PROFILE_ALLOWED_TOOLS.contains(&name),
+        }
+    }
+
+    /// 当前模型可见工具：注册表全量减去禁用前缀及配置裁剪规则。
     pub fn visible_tool_specs(&self) -> Vec<crate::tools::ToolSpec> {
         self.registry
             .read()
@@ -453,6 +580,7 @@ impl Agent {
                     .specs()
                     .into_iter()
                     .filter(|spec| !self.tool_disabled(&spec.name))
+                    .filter(|spec| !self.tool_hidden_by_config(&spec.name))
                     .collect()
             })
             .unwrap_or_default()
@@ -484,6 +612,7 @@ impl Agent {
             media_connections_root: self.media_connections_root.clone(),
             registry: Arc::clone(&self.registry),
             tool_host: self.tool_host.clone(),
+            chat_dispatch_enabled: false,
             disabled_tool_prefixes: Arc::clone(&self.disabled_tool_prefixes),
             mcp_clients: Arc::clone(&self.mcp_clients),
             mcp_health: Arc::clone(&self.mcp_health),
@@ -505,6 +634,7 @@ impl Agent {
         provider: Arc<dyn ModelProvider>,
         names: &[&str],
         extra_tools: Vec<Arc<dyn crate::tools::Tool>>,
+        chat_dispatch_enabled: bool,
     ) -> Result<Self, String> {
         let mut agent = self.with_turn_provider(provider)?;
         let mut registry = ToolRegistry::empty();
@@ -532,6 +662,7 @@ impl Agent {
                 .effect
                 .is_some_and(|effect| effect.host_verified_readonly)
         });
+        agent.chat_dispatch_enabled = chat_dispatch_enabled;
         for tool in extra_tools {
             agent.register_tool(tool);
         }
@@ -794,15 +925,99 @@ impl Agent {
 
     /// 当估算 token 超过预算时，用模型把旧历史压缩为摘要（保留最近消息）。
     /// `force=true`（`/compact` 显式触发）时跳过预算判断，仍受 `compaction_enabled` 约束。
-    async fn maybe_compact(
+    async fn maybe_compact_with_tools(
         &self,
         messages: &mut Vec<ChatMessage>,
+        tools: &[crate::tools::ToolSpec],
+        todos: &[crate::session::TodoItem],
         session_id: &str,
         force: bool,
     ) -> Result<Option<String>, AgentError> {
         if !self.config.compaction_enabled {
             return Ok(None);
         }
+        if self.config.compaction_v2 {
+            if !force && estimate_tokens_with_tools(messages, tools) <= self.config.token_budget {
+                return Ok(None);
+            }
+            let Some((keep_first, tail_start)) =
+                compaction_split_v2(messages, self.config.keep_recent, self.config.token_budget)
+            else {
+                return Ok(None);
+            };
+            let head = messages[keep_first..tail_start].to_vec();
+            let todo_section = if todos.is_empty() {
+                String::new()
+            } else {
+                let items = todos
+                    .iter()
+                    .map(|t| format!("- [{:?}] {}", t.status, t.content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("\n\n当前待办列表：\n{items}")
+            };
+            let prompt = format!(
+                "请把以下 Agent 会话历史压缩为一份结构化交接摘要，供续跑模型直接接力（严禁编造信息，不要让续跑模型重复已验证的探索与读取）。请按以下小节组织：\n\
+                 1. **原始目标与约束**：简述核心任务与验收要点；\n\
+                 2. **已读文件与关键结论**：列出已定位的文件路径、关键符号/行号与核心发现（注明哪些文件已读过无需重读）；\n\
+                 3. **已做修改**：列出已改动的文件与具体变更；\n\
+                 4. **测试/验证记录**：列出已运行的命令与实际通过/失败结果；\n\
+                 5. **已排除假设与踩坑**：避免重蹈覆辙；\n\
+                 6. **明确下一步**：续跑后应立即执行的具体动作。{todo_section}\n\n\
+                 历史消息 JSON：\n{}",
+                serde_json::to_string(&head).unwrap_or_else(|_| "[]".to_string())
+            );
+            let fast_model = crate::gateway::resolve_tier_model(crate::gateway::ModelTier::Fast);
+            let summary = match self
+                .provider
+                .complete_with_model(fast_model.as_deref(), &[ChatMessage::user(prompt)], &[])
+                .await
+            {
+                Ok(crate::gateway::ModelOutput::Text(text)) => text,
+                Ok(_) | Err(_) => {
+                    let before = messages.len();
+                    compact_truncate_to_budget_v2(messages, self.config.token_budget / 2, tools);
+                    self.audit
+                        .lock()
+                        .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                        .record(
+                            session_id,
+                            "compaction_fallback",
+                            None,
+                            None,
+                            format!(
+                                "模型压缩失败，按预算硬裁剪历史：{before} → {} 条",
+                                messages.len().saturating_sub(1)
+                            ),
+                        );
+                    return Ok(Some(
+                        "模型压缩失败，已硬裁剪最近历史以保持在上下文预算内".to_string(),
+                    ));
+                }
+            };
+            let mut compacted: Vec<ChatMessage> = messages[..keep_first].to_vec();
+            compacted.push(ChatMessage::user(format!(
+                "[上下文交接摘要 — 以下为此前步骤的结构化压缩记录，请直接基于此继续推进，不得重复已完成的探索与读取]\n\n{summary}"
+            )));
+            compacted.extend(messages[tail_start..].to_vec());
+            sanitize_history(&mut compacted);
+            *messages = compacted;
+            self.audit
+                .lock()
+                .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                .record(
+                    session_id,
+                    "compaction",
+                    None,
+                    None,
+                    format!(
+                        "压缩 {} 条历史消息（v2, keep_first={keep_first}）",
+                        head.len()
+                    ),
+                );
+            return Ok(Some(summary));
+        }
+
         if !force && estimate_tokens(messages) <= self.config.token_budget {
             return Ok(None);
         }
@@ -882,7 +1097,11 @@ impl Agent {
         session: &mut Session,
     ) -> Result<Option<String>, AgentError> {
         let mut messages = session.messages.clone();
-        match self.maybe_compact(&mut messages, &session.id, true).await? {
+        let tools = self.visible_tool_specs();
+        match self
+            .maybe_compact_with_tools(&mut messages, &tools, &session.todos, &session.id, true)
+            .await?
+        {
             Some(summary) => {
                 session.messages = messages;
                 Ok(Some(summary))
@@ -1049,6 +1268,338 @@ fn age_old_read_observations(messages: &mut [ChatMessage], keep_recent: usize, m
     }
 }
 
+/// Opt-in (`OWO_AGENT_AGE_COMMAND_OUTPUTS=1`): compress stale `run_command` / `grep` / `list_dir`
+/// observations outside the recent tool window while preserving head/tail and structured metadata.
+const AGED_COMMAND_KEEP_RECENT: usize = 6;
+const AGED_COMMAND_MAX_CHARS: usize = 2_000;
+
+fn age_command_result(tool_name: &str, content: &str, max_chars: usize) -> String {
+    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(content) {
+        if let Some(object) = value.as_object_mut() {
+            let mut modified = false;
+            let text_keys: &[&str] = match tool_name {
+                "run_command" => &["stdout", "stderr"],
+                _ => &["output", "content", "stdout"],
+            };
+            let present_text_keys: Vec<&str> = text_keys
+                .iter()
+                .copied()
+                .filter(|key| {
+                    object
+                        .get(*key)
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                })
+                .collect();
+            let per_field_budget = if present_text_keys.len() > 1 {
+                (max_chars / present_text_keys.len()).max(256)
+            } else {
+                max_chars
+            };
+            for key in present_text_keys {
+                if let Some(text) = object.get(key).and_then(serde_json::Value::as_str) {
+                    if text.chars().count() > per_field_budget {
+                        let aged = truncate_tool_result(text, per_field_budget);
+                        object.insert(key.to_string(), serde_json::Value::String(aged));
+                        modified = true;
+                    }
+                }
+            }
+            for array_key in ["matches", "entries", "files", "lines"] {
+                let serialized_len = serde_json::to_string(&object)
+                    .map(|s| s.chars().count())
+                    .unwrap_or(0);
+                if serialized_len <= max_chars {
+                    break;
+                }
+                if let Some(items) = object.get(array_key).and_then(serde_json::Value::as_array) {
+                    if items.len() > 12 {
+                        let head_n = 6usize;
+                        let tail_n = 4usize;
+                        let omitted = items.len().saturating_sub(head_n + tail_n);
+                        let mut compact = Vec::with_capacity(head_n + tail_n);
+                        compact.extend(items[..head_n].iter().cloned());
+                        compact.extend(items[items.len() - tail_n..].iter().cloned());
+                        object.insert(array_key.to_string(), serde_json::Value::Array(compact));
+                        object.insert(
+                            "omitted_items".to_string(),
+                            serde_json::Value::Number(omitted.into()),
+                        );
+                        modified = true;
+                    }
+                }
+            }
+            if modified {
+                object.insert("aged".to_string(), serde_json::Value::Bool(true));
+                object.insert(
+                    "aged_note".to_string(),
+                    serde_json::Value::String(format!(
+                        "较早的 {tool_name} 输出已压缩，已保留元数据与头尾片段"
+                    )),
+                );
+                let out = value.to_string();
+                if out.chars().count() <= max_chars.saturating_add(1_500) {
+                    return out;
+                }
+            }
+        }
+    }
+    let aged = truncate_tool_result(content, max_chars);
+    format!("{aged}\n[较早的 {tool_name} 输出已压缩；如需完整输出请重新执行]")
+}
+
+fn age_old_command_observations(
+    messages: &mut [ChatMessage],
+    keep_recent_tools: usize,
+    max_chars: usize,
+) {
+    let target_ids: HashMap<String, String> = messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter().flatten())
+        .filter(|call| matches!(call.name.as_str(), "run_command" | "grep" | "list_dir"))
+        .map(|call| (call.id.clone(), call.name.clone()))
+        .collect();
+    if target_ids.is_empty() {
+        return;
+    }
+    let all_tool_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.role == "tool")
+        .map(|(index, _)| index)
+        .collect();
+    let cutoff = all_tool_indices.len().saturating_sub(keep_recent_tools);
+    for &index in &all_tool_indices[..cutoff] {
+        let Some(tool_name) = messages[index]
+            .tool_call_id
+            .as_deref()
+            .and_then(|id| target_ids.get(id))
+            .cloned()
+        else {
+            continue;
+        };
+        let Some(content) = messages[index].content.as_deref() else {
+            continue;
+        };
+        if content.chars().count() <= max_chars || content.trim_start().starts_with("{\"artifact\"")
+        {
+            continue;
+        }
+        messages[index].content = Some(age_command_result(&tool_name, content, max_chars));
+    }
+}
+
+fn is_already_aged_observation(content: &str) -> bool {
+    content.contains("\"aged\":true")
+        || content.contains("read_file 内容已压缩")
+        || content.contains("read_file 输出已压缩")
+        || content.contains("输出已压缩，已保留元数据")
+        || content.contains("输出已压缩；如需完整输出")
+}
+
+fn compute_aging_cutoff(
+    total_eligible_indices: usize,
+    keep_recent: usize,
+    policy: AgingPolicy,
+    batch_stride: usize,
+    under_pressure: bool,
+) -> usize {
+    let eligible = total_eligible_indices.saturating_sub(keep_recent);
+    match policy {
+        AgingPolicy::Sliding => eligible,
+        AgingPolicy::Batched => {
+            let stride = batch_stride.max(1);
+            (eligible / stride) * stride
+        }
+        AgingPolicy::OnPressure => {
+            if under_pressure {
+                eligible
+            } else {
+                0
+            }
+        }
+    }
+}
+
+fn age_old_observations_with_policy(
+    messages: &mut [ChatMessage],
+    tools: &[crate::tools::ToolSpec],
+    calls_len: usize,
+    age_command_outputs: bool,
+    policy: AgingPolicy,
+    batch_stride: usize,
+    token_budget: usize,
+) {
+    if policy == AgingPolicy::Sliding {
+        age_old_read_observations(
+            messages,
+            AGED_READ_KEEP_RECENT + calls_len,
+            AGED_READ_MAX_CHARS,
+        );
+        if age_command_outputs {
+            age_old_command_observations(
+                messages,
+                AGED_COMMAND_KEEP_RECENT + calls_len,
+                AGED_COMMAND_MAX_CHARS,
+            );
+        }
+        return;
+    }
+
+    let under_pressure = if policy == AgingPolicy::OnPressure {
+        let estimated = estimate_tokens_with_tools(messages, tools);
+        estimated.saturating_mul(5) >= token_budget.saturating_mul(3)
+    } else {
+        false
+    };
+
+    // Read observations
+    {
+        let read_ids: std::collections::HashSet<String> = messages
+            .iter()
+            .flat_map(|message| message.tool_calls.iter().flatten())
+            .filter(|call| call.name == "read_file")
+            .map(|call| call.id.clone())
+            .collect();
+        let indices: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| {
+                message.role == "tool"
+                    && message
+                        .tool_call_id
+                        .as_deref()
+                        .is_some_and(|id| read_ids.contains(id))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let cutoff = compute_aging_cutoff(
+            indices.len(),
+            AGED_READ_KEEP_RECENT + calls_len,
+            policy,
+            batch_stride,
+            under_pressure,
+        );
+        for &index in &indices[..cutoff] {
+            let Some(content) = messages[index].content.as_deref() else {
+                continue;
+            };
+            if content.chars().count() <= AGED_READ_MAX_CHARS
+                || content.trim_start().starts_with("{\"artifact\"")
+                || is_already_aged_observation(content)
+            {
+                continue;
+            }
+            messages[index].content = Some(age_read_result(content, AGED_READ_MAX_CHARS));
+        }
+    }
+
+    // Command / grep / list_dir observations (only when age_command_outputs is enabled)
+    if age_command_outputs {
+        let target_ids: HashMap<String, String> = messages
+            .iter()
+            .flat_map(|message| message.tool_calls.iter().flatten())
+            .filter(|call| matches!(call.name.as_str(), "run_command" | "grep" | "list_dir"))
+            .map(|call| (call.id.clone(), call.name.clone()))
+            .collect();
+        if !target_ids.is_empty() {
+            let all_tool_indices: Vec<usize> = messages
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| message.role == "tool")
+                .map(|(index, _)| index)
+                .collect();
+            let cutoff = compute_aging_cutoff(
+                all_tool_indices.len(),
+                AGED_COMMAND_KEEP_RECENT + calls_len,
+                policy,
+                batch_stride,
+                under_pressure,
+            );
+            for &index in &all_tool_indices[..cutoff] {
+                let Some(tool_name) = messages[index]
+                    .tool_call_id
+                    .as_deref()
+                    .and_then(|id| target_ids.get(id))
+                    .cloned()
+                else {
+                    continue;
+                };
+                let Some(content) = messages[index].content.as_deref() else {
+                    continue;
+                };
+                if content.chars().count() <= AGED_COMMAND_MAX_CHARS
+                    || content.trim_start().starts_with("{\"artifact\"")
+                    || is_already_aged_observation(content)
+                {
+                    continue;
+                }
+                messages[index].content = Some(age_command_result(
+                    &tool_name,
+                    content,
+                    AGED_COMMAND_MAX_CHARS,
+                ));
+            }
+        }
+    }
+}
+
+/// Bounded lightweight workspace filesystem snapshot for `OWO_AGENT_NO_PROGRESS_COUNT_FS_CHANGES=1`.
+const MAX_FS_PROGRESS_ENTRIES: usize = 2_000;
+const MAX_FS_PROGRESS_DEPTH: usize = 6;
+
+type WorkspaceFsSnapshot =
+    std::collections::BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>;
+
+fn capture_workspace_fs_snapshot(workspace: &std::path::Path) -> WorkspaceFsSnapshot {
+    let mut snapshot = WorkspaceFsSnapshot::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((workspace.to_path_buf(), 0usize));
+    while let Some((dir, depth)) = queue.pop_front() {
+        if snapshot.len() >= MAX_FS_PROGRESS_ENTRIES {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if snapshot.len() >= MAX_FS_PROGRESS_ENTRIES {
+                break;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if matches!(
+                name_str.as_ref(),
+                ".git"
+                    | ".owo"
+                    | "node_modules"
+                    | "target"
+                    | "__pycache__"
+                    | ".pytest_cache"
+                    | ".mypy_cache"
+                    | ".ruff_cache"
+                    | ".venv"
+                    | "venv"
+            ) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                if depth < MAX_FS_PROGRESS_DEPTH {
+                    queue.push_back((path, depth + 1));
+                }
+            } else if meta.is_file() {
+                let rel = path.strip_prefix(workspace).unwrap_or(&path).to_path_buf();
+                snapshot.insert(rel, (meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    snapshot
+}
+
 /// 步骤时间线的结果预览上限：够看清这步做了什么，又不会把 SSE 帧撑爆。
 const TOOL_PREVIEW_CHARS: usize = 1600;
 
@@ -1065,7 +1616,10 @@ fn command_execution_receipt(
     }
     let value = outcome.as_ref().ok()?;
     let command = value.get("command")?.as_str()?.trim();
-    let verification_command = crate::verification::normalize_verification_command(command);
+    let verification_command = crate::verification::normalize_verification_command_for_workspace(
+        command,
+        Some(&session.workspace),
+    );
     let exit_code = i32::try_from(value.get("exit_code")?.as_i64()?).ok()?;
     let duration_ms = value.get("duration_ms").and_then(serde_json::Value::as_u64);
     let registered_behavior_command =
@@ -1163,6 +1717,21 @@ fn synthesize_fallback_reply(messages: &[ChatMessage], steps: usize, reason: &st
     body
 }
 
+/// 判断回合错误是否由网关用量/成本预算超限引起（不误判取消、超时或其他网关错误）。
+fn is_usage_budget_agent_error(error: &AgentError) -> bool {
+    matches!(error, AgentError::Gateway(message) if crate::gateway::is_usage_budget_error(message))
+}
+
+/// 用量预算耗尽时的可见兜底回复：包含稳定标记 [`BUDGET_EXHAUSTED_MARKER`] 与原预算错误。
+fn format_budget_exhausted_fallback(
+    messages: &[ChatMessage],
+    steps: usize,
+    budget_error: &str,
+) -> String {
+    let reason = format!("{BUDGET_EXHAUSTED_MARKER} 用量预算已耗尽：{budget_error}");
+    synthesize_fallback_reply(messages, steps, &reason)
+}
+
 /// 工具调用参数摘要：优先取路径/命令等最具信息量的字段，截断到预览长度上限。
 fn tool_call_preview(arguments: &serde_json::Value) -> String {
     const KEYS: [&str; 6] = ["path", "command", "file", "pattern", "query", "url"];
@@ -1236,18 +1805,69 @@ pub fn estimate_tokens(messages: &[ChatMessage]) -> usize {
         .sum()
 }
 
+/// Opt-in (`OWO_AGENT_COMPACTION_V2=1`) 单条消息 token 估算：补算 `tool_calls` 参数 JSON。
+fn message_token_estimate_v2(message: &ChatMessage) -> usize {
+    let tool_call_tokens: usize = message
+        .tool_calls
+        .iter()
+        .flatten()
+        .map(|call| {
+            text_token_estimate(&call.name)
+                + text_token_estimate(&call.arguments.to_string())
+                + MESSAGE_OVERHEAD
+        })
+        .sum();
+    text_token_estimate(message.content.as_deref().unwrap_or_default())
+        + message
+            .reasoning_replay
+            .as_ref()
+            .map_or(0, |replay| text_token_estimate(&replay.content))
+        + tool_call_tokens
+        + MESSAGE_OVERHEAD
+        + message.images.len() * IMAGE_TOKEN_ESTIMATE
+}
+
+/// Opt-in (`OWO_AGENT_COMPACTION_V2=1`) 工具 Schema 体积 token 估算。
+pub fn estimate_tool_spec_tokens(tools: &[crate::tools::ToolSpec]) -> usize {
+    tools
+        .iter()
+        .map(|spec| {
+            text_token_estimate(&spec.name)
+                + text_token_estimate(&spec.description)
+                + text_token_estimate(&spec.input_schema.to_string())
+                + MESSAGE_OVERHEAD
+        })
+        .sum()
+}
+
+/// Opt-in (`OWO_AGENT_COMPACTION_V2=1`) 完整提示词 token 估算（消息 + tool_calls + tools schema）。
+pub fn estimate_tokens_with_tools(
+    messages: &[ChatMessage],
+    tools: &[crate::tools::ToolSpec],
+) -> usize {
+    messages
+        .iter()
+        .map(message_token_estimate_v2)
+        .sum::<usize>()
+        + estimate_tool_spec_tokens(tools)
+}
+
 /// 压缩保留段起点对齐（A4-2）：切点落在 tool 群组内时——
 /// 有前置 assistant(tool_calls) 则回退到该消息（调用与结果同进同出）；
 /// 否则跳过整个孤儿 tool 群组（脏历史直接发给模型会 400）。
 fn align_keep_start(messages: &[ChatMessage], start: usize) -> usize {
+    align_keep_start_from(messages, start, 1)
+}
+
+fn align_keep_start_from(messages: &[ChatMessage], start: usize, min_index: usize) -> usize {
     if start >= messages.len() || messages[start].role != "tool" {
         return start;
     }
     let mut group_start = start;
-    while group_start > 1 && messages[group_start - 1].role == "tool" {
+    while group_start > min_index && messages[group_start - 1].role == "tool" {
         group_start -= 1;
     }
-    if group_start > 1
+    if group_start > min_index
         && messages[group_start - 1].role == "assistant"
         && messages[group_start - 1].tool_calls.is_some()
     {
@@ -1258,6 +1878,32 @@ fn align_keep_start(messages: &[ChatMessage], start: usize) -> usize {
         after += 1;
     }
     after
+}
+
+/// Opt-in (`OWO_AGENT_COMPACTION_V2=1`) 切分点：`keep_first=2`（永久保留系统提示词与
+/// 原始用户需求；若原始用户输入超过 `token_budget / 3` 则退回 `keep_first=1` 防挤爆）。
+fn compaction_split_v2(
+    messages: &[ChatMessage],
+    keep_recent: usize,
+    token_budget: usize,
+) -> Option<(usize, usize)> {
+    let keep_first = if messages.len() > 2
+        && messages[1].role == "user"
+        && message_token_estimate_v2(&messages[1]) <= (token_budget / 3).max(1)
+    {
+        2
+    } else {
+        1
+    };
+    let head_end = messages.len().saturating_sub(keep_recent);
+    if head_end < keep_first + 3 {
+        return None;
+    }
+    let tail_start = align_keep_start_from(messages, head_end, keep_first);
+    if tail_start <= keep_first || tail_start >= messages.len() {
+        return None;
+    }
+    Some((keep_first, tail_start))
 }
 
 /// 摘要压缩的切分点：返回保留段起点，`None` 表示不该压缩（历史太短或对齐后无内容）。
@@ -1359,6 +2005,49 @@ fn compact_truncate_to_budget(messages: &mut Vec<ChatMessage>, budget: usize) {
     let system = messages[0].clone();
     tail.insert(0, system);
     *messages = tail;
+}
+
+/// Opt-in (`OWO_AGENT_COMPACTION_V2=1`) 硬裁剪兜底：补算 `tool_calls` + `reasoning_replay`
+/// + `tools` schema，且优先保留 `messages[0]` 与 `messages[1]`（受 `budget / 3` 保护）。
+fn compact_truncate_to_budget_v2(
+    messages: &mut Vec<ChatMessage>,
+    budget: usize,
+    tools: &[crate::tools::ToolSpec],
+) {
+    if messages.len() <= 2 {
+        return;
+    }
+    let keep_first = if messages[1].role == "user"
+        && message_token_estimate_v2(&messages[1]) <= (budget / 3).max(1)
+    {
+        2
+    } else {
+        1
+    };
+    let mut acc = estimate_tool_spec_tokens(tools)
+        + messages[..keep_first]
+            .iter()
+            .map(message_token_estimate_v2)
+            .sum::<usize>();
+    let mut keep = 0usize;
+    for message in messages.iter().skip(keep_first).rev() {
+        let tokens = message_token_estimate_v2(message);
+        if acc + tokens > budget && keep > 0 {
+            break;
+        }
+        acc += tokens;
+        keep += 1;
+    }
+    if keep == 0 || keep_first + keep >= messages.len() {
+        return;
+    }
+    let tail_start = align_keep_start_from(messages, messages.len() - keep, keep_first);
+    if tail_start >= messages.len() {
+        return;
+    }
+    let mut kept = messages[..keep_first].to_vec();
+    kept.extend(messages[tail_start..].iter().cloned());
+    *messages = kept;
 }
 
 /// 回合事件出口的共享单元：父回合与嵌套子代理（`SubagentRunner.events`）共用同一份，

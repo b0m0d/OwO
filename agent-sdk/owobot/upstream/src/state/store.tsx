@@ -273,7 +273,8 @@ export interface TaskUsage {
   context?: { tokens: number; window?: number };
 }
 
-export interface Bot extends DefaultBotFields, Pick<WireBot, "mascotFaceColor" | "access" | "yourAccess" | "onlyPeopleAdded"> {
+// OwO extension: the managed workbench exposes each Bot's desktop model preference.
+export interface Bot extends DefaultBotFields, Pick<WireBot, "mascotFaceColor" | "access" | "yourAccess" | "onlyPeopleAdded" | "owobotModel" | "owobotSkill" | "owobotKnowledge"> {
   toolScope?: ToolScope;
   waitingForTeammates?: boolean;
   id: string;

@@ -17,6 +17,7 @@
     var refreshGeneration = 0;
     var tasks = [];
     var selectedId = null;
+    const loadedOutputs = new Map();
     var hasSnapshot = false;
     var apiClient = null;
     var workspaceClient = null;
@@ -92,7 +93,8 @@
     function formatTime(value) {
       var text = String(value || "");
       if (!text) return "—";
-      return text.replace("T", " ").replace("Z", "").split(".")[0].slice(0, 19);
+      const date = new Date(text);
+      return Number.isNaN(date.getTime()) ? text : date.toLocaleString("zh-CN", {hour12:false});
     }
     function firstLine(text) {
       return String(text || "").split(/\r?\n/)[0].trim().slice(0, 60);
@@ -240,35 +242,89 @@
     }
 
     function artifactsHtml(artifacts) {
-      if (!Array.isArray(artifacts) || !artifacts.length) return '<p class="sub">还没有产物。产物只登记引用与校验值。</p>';
-      return artifacts.map(function (artifact) {
-        return '<div class="owo-at-item"><div><strong>' + esc(artifact.kind || "产物") + "</strong> " +
-          artifactBadge(artifact.verification_status) +
-          '<span class="sub"> · ' + esc(formatTime(artifact.created_at)) + "</span></div>" +
-          '<code class="hint">' + esc(artifact.uri_or_path || "") + "</code></div>";
+      if (!Array.isArray(artifacts) || !artifacts.length) return '<p class="sub">还没有登记产物。</p>';
+      return artifacts.map(artifact => {
+        const snapshot = artifact.preview_component || artifact.kind === "file_snapshot";
+        const name = artifact.uri_or_path || artifact.artifact_id;
+        const info = [formatTime(artifact.created_at), Number.isSafeInteger(artifact.size_bytes) ? artifact.size_bytes + " B" : ""].filter(Boolean);
+        if (artifact.source_ref) info.push("来源 · " + artifact.source_ref);
+        if (!snapshot && artifact.kind === "file") info.push("仅登记文件信息，可在任务工作区按上述路径查看原件");
+        return '<article class="task-delivery-item"><header><strong>' + esc(name) + '</strong>' + artifactBadge(artifact.verification_status) +
+          (artifact.source_ref ? '<button type="button" data-at="artifact-event" data-artifact="' + esc(artifact.artifact_id) + '">查看来源</button>' : "") +
+          (snapshot ? '<button type="button" data-at="preview" data-artifact="' + esc(artifact.artifact_id) + '" data-filename="' + esc(name) +
+             '" data-viewer="' + esc(artifact.preview_component || "") + '" aria-expanded="false">预览文件</button><button type="button" data-at="download-snapshot" data-artifact="' + esc(artifact.artifact_id) + '" data-filename="' + esc(name) + '">下载</button>'  : "") + '</header><small>' + esc(info.join(" · ")) +
+          '</small><div class="task-artifact-content" hidden></div></article>';
       }).join("");
     }
 
-    function eventSummary(payload) {
-      var text;
-      try {
-        text = JSON.stringify(payload == null ? {} : payload);
-      } catch (_) {
-        text = "[无法序列化的事件载荷]";
-      }
-      text = String(text || "");
-      return text.length > 180 ? text.slice(0, 180) + "…" : text;
+    const eventLabels = {
+      "task.created":"已创建任务", "task.queued":"已进入队列", "task.planning.started":"开始规划",
+      "task.plan.updated":"计划已更新", "task.execution.started":"开始执行", "task.backend.started":"执行器已启动",
+      "task.session.created":"已建立执行会话", "task.tool.started":"调用工具", "task.tool.completed":"工具已返回",
+      "task.step.started":"开始步骤", "task.step.completed":"步骤已返回", "task.approval.required":"等待审批",
+      "task.approval.requested":"等待审批", "task.approval.decided":"收到审批决定", "task.checkpoint.created":"已保存检查点",
+      "task.verification.started":"开始验证", "task.verification.completed":"已收到验证结果", "task.repair.started":"开始修复",
+      "task.artifact.created":"已登记产物", "task.team.created":"已委派团队", "task.backend.awaiting_human":"等待人工确认",
+      "task.workflow.completed":"工作流已返回", "task.workflow.failed":"工作流失败", "task.workflow.metrics":"工作流统计已保存",
+      "task.state.changed":"任务状态更新", "task.backend.paused":"执行器已暂停", "task.backend.resumed":"执行器已恢复", "task.workflow.created":"已启动工作流",
+      "task.backend.completed":"执行器已返回", "task.backend.failed":"执行器失败", "task.failed":"任务失败",
+      "task.succeeded":"任务完成", "task.paused":"已暂停", "task.resumed":"已恢复", "task.cancel_requested":"正在取消",
+      "task.cancelled":"已取消", "task.user_input.required":"等待补充信息", "task.interrupted":"执行中断",
+    };
+    function resultText(history, callId) {
+      const matches = (history.messages || []).filter(m => m.role === "tool" && m.tool_call_id === callId);
+      if (matches.length !== 1) return null;
+      const content = String(matches[0].content || "");
+      return content.length > 8192 ? content.slice(0,8192) + "\n…（完整输出见会话）" : content || "工具已返回空输出。";
     }
-
-    function eventsHtml(data) {
-      var events = data && Array.isArray(data.events) ? data.events : [];
+    function eventsHtml(data, expanded = new Set()) {
+      const events = data?.events || [];
       if (!events.length) return '<p class="sub">还没有事件。</p>';
-      return events.map(function (event) {
-        return '<div class="owo-at-event"><span class="owo-at-seq">#' + esc(event.sequence) + "</span>" +
-          '<span class="owo-at-event-type">' + esc(event.event_type) + "</span>" +
-          '<span class="sub">' + esc(formatTime(event.occurred_at)) + "</span>" +
-          '<code class="hint">' + esc(eventSummary(event.payload)) + "</code></div>";
-      }).join("");
+      const {rows,journals,plan} = win.OwoTaskEvents.project(events);
+      const sessions = new Map(events.filter(e => e.event_type === "task.session.created" && e.payload?.session_id)
+        .map(e => [e.correlation_id, e.payload.session_id]));
+      const statuses = {completed:"已完成", in_progress:"执行中", pending:"待执行"};
+      const planHtml = plan ? '<section class="task-live-plan"><strong>执行计划</strong><ol>' +
+        plan.payload.steps.map(step => "<li>" + esc(step?.content) + " · " + esc(statuses[step?.status] || step?.status) + "</li>").join("") + "</ol></section>" : "";
+      const journal = journals.length ? '<details class="task-event-entry" data-seq="journal"' + (expanded.has("journal") ? " open" : "") +
+        '><summary>恢复记录 · ' + journals.length + '</summary><pre>' + journals.map(e => "#" + esc(e.sequence) + " · " + esc(formatTime(e.occurred_at))).join("\n") + '</pre></details>' : "";
+      return planHtml + rows.map(event => {
+        const p = event.payload || {}, kind = event.event_type;
+        const failed = p.status === "failed" || p.ok === false || p.verified === false || Number.isInteger(p.exit_code) && p.exit_code !== 0 || kind.endsWith(".failed");
+        let title = eventLabels[kind] || kind;
+        if (p.to && Object.hasOwn(STATE_META, p.to)) title = stateInfo(p.to).label;
+        if (failed && !kind.endsWith(".failed")) title = kind.includes("verification") ? "验证未通过" : "操作失败";
+        if (kind === "task.verification.completed" && p.verified === true) title = "验证通过";
+        if (p.status === "aborted") title = "步骤已取消";
+        if (p.status === "skipped") title = "步骤已跳过";
+        const subject = p.tool || p.step_id || p.uri_or_path || p.worker || "";
+        if (p.tool && kind.startsWith("task.tool.")) {
+          const category = win.OwoTaskWorkbench?.toolKind(p.tool);
+          const name = {terminal:"命令",write:"文件写入",read:"文件读取",plan:"计划操作"}[category] || "工具";
+          title = name + (failed ? "失败" : kind.endsWith(".started") ? "开始" : "已返回");
+        }
+        const fields = [kind, formatTime(event.occurred_at), event.attempt ? "第 " + event.attempt + " 次尝试" : "",
+          p.call_id, p.args_preview, p.worker, p.team_id, p.status, p.detail, p.summary, p.error, p.reason, p.decision, p.artifact_id, p.source_ref,
+          Number.isInteger(p.exit_code) ? "退出码 " + p.exit_code : "", Number.isFinite(p.duration_ms) ? p.duration_ms + " ms" : ""]
+          .filter(v => typeof v === "string" && v).map(v => v.slice(0,8192));
+        const seq = String(event.sequence);
+        const session = kind === "task.session.created" ? p.session_id :
+          kind === "task.tool.completed" && event.correlation_id ? sessions.get(event.correlation_id) : null;
+        const link = session && H.openSession ?
+          '<button type="button" data-at="session" data-session="' + esc(session) + '">' +
+            (kind === "task.tool.completed" ? "查看会话中的工具输出" : "查看会话与文件") + '</button>' :
+          kind === "task.team.created" && p.team_id && H.openTeam ? '<button type="button" data-at="team" data-team="' + esc(p.team_id) + '">查看分工与交接</button>' : "";
+        let output = "";
+        if (session && p.call_id && kind === "task.tool.completed" && H.get) {
+          const text = loadedOutputs.get(seq);
+          output = text === undefined ? '<button type="button" data-at="tool-output" data-session="' + esc(session) +
+            '" data-call="' + esc(p.call_id) + '">读取工具输出</button>' : '<pre>' + esc(text) + '</pre>';
+        }
+        const artifactAttr = kind === "task.artifact.created" && p.artifact_id ? ' data-artifact-event="' + esc(p.artifact_id) + '"' : "";
+        return '<details class="task-event-entry" data-seq="' + esc(seq) + '"' + artifactAttr + (expanded.has(seq) ? " open" : "") +
+          '><summary><small>#' + esc(seq) + '</small> <strong' + (failed ? ' class="owo-at-tone-bad"' : "") + '>' +
+          esc(title) + '</strong> ' + esc(subject) + '</summary><pre>' + esc(fields.join("\n")) + '</pre>' + output + link + '</details>';
+      }).join("") + journal;
     }
 
     /// 执行环境的诚实标注：CloudRemote 只是「远端命令执行」，模拟传输必须写「模拟执行」，
@@ -368,14 +424,14 @@
         '<div class="owo-at-item-actions"><button type="button" class="allow" data-at="verify-pass">标记验证通过</button>' +
         '<button type="button" class="deny" data-at="verify-fail">标记验证失败</button></div>' +
         '<p class="sub">只有目标验证通过才会进入「已完成」；失败会进入有界修复或等待用户处理。</p></div>' +
-        '<details class="owo-at-section" open><summary>审批</summary>' + approvalHtml(detail.approvals) + "</details>" +
+        '<details class="owo-at-section"' + ((detail.approvals || []).some(a => !a.decision) ? ' open' : '') + '><summary>审批</summary>' + approvalHtml(detail.approvals) + "</details>" +
         '<details class="owo-at-section"><summary>检查点</summary>' + checkpointHtml(detail.latest_checkpoint) + "</details>" +
-        '<details class="owo-at-section"><summary>产物</summary>' + artifactsHtml(detail.artifacts) + "</details>" +
+        '<details class="owo-at-section"' + (detail.artifacts?.length ? ' open' : '') + '><summary>交付文件与记录 · ' + (detail.artifacts?.length || 0) + '</summary>' + artifactsHtml(detail.artifacts) + "</details>" +
         (task.workspace_ref
           ? '<details class="owo-at-section" open><summary>工作区改动 <span class="sub owo-at-ws-state">读取中…</span></summary>' +
             '<div class="owo-at-workspace"><p class="sub">正在读取工作区租约…</p></div></details>'
           : "") +
-        '<details class="owo-at-section"><summary>事件 <span class="sub owo-at-live' +
+        '<details class="owo-at-section" open><summary>执行时间线 <span class="sub owo-at-live' +
         (isTerminal(task.state) ? " is-closed" : "") + '">' +
         (isTerminal(task.state) ? "已结束" : "实时") + "</span></summary>" +
         '<div class="owo-at-event-log">' + eventsHtml(events) + "</div></details>";
@@ -449,7 +505,10 @@
       if (!root || !id || !apiClient) return Promise.resolve();
       var lifecycle = lifecycleGeneration;
       var request = ++refreshGeneration;
-      if (selectedId !== id) liveStateCursor = 0;
+      if (selectedId !== id) {
+        liveStateCursor = 0;
+        loadedOutputs.clear();
+      }
       selectedId = id;
       showNotice(root, "", "");
       var detail = root.querySelector(".owo-at-detail");
@@ -467,13 +526,24 @@
       return Promise.all([
         apiClient.get(id),
         apiClient.events(id, { limit: 100 }),
-      ]).then(function (results) {
+      ]).then(async function (results) {
         if (!isCurrent(root, lifecycle, request)) return;
+        if (isTerminal(results[0].task.state)) {
+          let page = results[1].events;
+          while (page.length >= 100) {
+            const after = page[page.length - 1].sequence;
+            page = (await apiClient.events(id, {after, limit:100})).events;
+            if (!isCurrent(root, lifecycle, request)) return;
+            if (page.length && page[0].sequence <= after) throw Error("历史事件游标无效");
+            results[1].events = results[1].events.concat(page).slice(-4000);
+          }
+        }
         if (detail) detail.innerHTML = detailHtml(results[0], results[1], false);
         // 工作区租约与 Diff 只在任务绑定 workspace_ref 时读取；失败只影响这一块。
         if (results[0].task.workspace_ref) loadWorkspace(root, results[0].task);
         // 终态任务没有后续事件：不再订阅，避免每次打开都重建一条立刻结束的流。
         if (isTerminal(selectedState)) stopLive();
+        else if (preserveDetail && eventStore?.snapshot().taskId === id) paintLiveEvents(root,eventStore.snapshot());
         else startLive(root, id);
       }).catch(function (error) {
         if (!isCurrent(root, lifecycle, request)) return;
@@ -506,7 +576,13 @@
     function paintLiveEvents(root, snapshot) {
       if (!root || root !== rootEl || !snapshot || snapshot.taskId !== selectedId) return;
       var log = root.querySelector(".owo-at-event-log");
-      if (log) log.innerHTML = eventsHtml({ events: snapshot.events });
+      if (log) {
+        const expanded = new Set(Array.from(log.querySelectorAll?.("details[open]") || [], el => el.dataset.seq));
+        const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
+        const top = log.scrollTop;
+        log.innerHTML = eventsHtml(snapshot, expanded);
+        log.scrollTop = follow ? log.scrollHeight : top;
+      }
       var badge = root.querySelector(".owo-at-live");
       if (badge) {
         badge.textContent = liveLabel(snapshot.state);
@@ -725,6 +801,83 @@
       var approvalId = target.getAttribute ? target.getAttribute("data-approval") : target.dataset.approval;
       var workspaceId = target.getAttribute ? target.getAttribute("data-workspace") : target.dataset.workspace;
       switch (action) {
+        case "tool-output": {
+          const task = selectedId, seq = target.closest("details").dataset.seq;
+          target.disabled = true;
+          H.get("/session/" + encodeURIComponent(target.dataset.session)).then(history => {
+            if (task !== selectedId || root !== rootEl) return;
+            const content = resultText(history, target.dataset.call);
+            if (content === null) {
+              showNotice(root, "info", "会话中尚无可单独展示的调用结果，可进入会话查看。");
+              return;
+            }
+            if (loadedOutputs.size >= 32) loadedOutputs.delete(loadedOutputs.keys().next().value);
+            loadedOutputs.set(seq, content);
+            const current = root.querySelector('.task-event-entry[data-seq="' + seq + '"] [data-at="tool-output"]');
+            if (current) {
+              const pre = document.createElement("pre");
+              pre.textContent = content;
+              current.replaceWith(pre);
+            }
+          }).catch(error => { if (task === selectedId) showNotice(root,"error",friendly(error)); })
+            .finally(() => {target.disabled = false;});
+          return;
+        }
+        case "artifact-event": {
+          const entry = Array.from(root.querySelectorAll("[data-artifact-event]")).find(el => el.dataset.artifactEvent === target.dataset.artifact);
+          if (!entry) {
+            showNotice(root, "info", "该登记事件不在当前时间线窗口内。");
+            return;
+          }
+          entry.closest(".owo-at-section").open = true;
+          entry.open = true;
+          entry.querySelector("summary").focus({preventScroll:true});
+          entry.scrollIntoView({block:"center"});
+          return;
+        }
+        case "download-snapshot": {
+          const task = selectedId;
+          target.disabled = true;
+          apiClient.snapshot(task, target.dataset.artifact, true).then(snapshot => {
+            if (task !== selectedId || !target.isConnected) return;
+            const content = snapshot.encoding === "base64" ? Uint8Array.from(atob(snapshot.content), c => c.charCodeAt(0)) : snapshot.content;
+            const url = URL.createObjectURL(new Blob([content], {type:"application/octet-stream"}));
+            const link = document.createElement("a"); link.href = url;
+            link.download = target.dataset.filename.split(/[\\/]/).pop() || "artifact.txt";
+            link.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
+          }).catch(error => {if (task === selectedId) showNotice(root,"error","下载失败：" + friendly(error));})
+            .finally(() => {target.disabled = false;});
+          return;
+        }
+        case "preview": {
+          const box = target.closest(".task-delivery-item").querySelector(".task-artifact-content");
+          if (!box.hidden) {
+            box.hidden = true;
+            target.setAttribute("aria-expanded","false");
+            target.textContent = "预览文件";
+            return;
+          }
+          box.hidden = false;
+          target.setAttribute("aria-expanded","true");
+          target.textContent = "收起预览";
+          const task = selectedId, artifact = target.dataset.artifact;
+          target.disabled = true;
+          box.textContent = "正在读取文件快照…";
+          apiClient.snapshot(task, artifact)
+            .then(snapshot => {
+              if (box.isConnected && task === selectedId) win.OwoArtifactPreview.render(box, {
+                viewer: target.dataset.viewer || win.OwoArtifactPreview.textKind(target.dataset.filename) || "text", ...snapshot
+              });
+            }).catch(error => { if (box.isConnected) box.textContent = "预览失败：" + friendly(error); })
+            .finally(() => { target.disabled = false; });
+          return;
+        }
+        case "team":
+          H.openTeam?.(target.dataset.team);
+          return;
+        case "session":
+          H.openSession?.(target.dataset.session);
+          return;
         case "refresh":
           reloadDetail(root);
           return;
@@ -883,6 +1036,7 @@
       liveReloadTaskId = "";
       wsRejectArmed = "";
       rootEl = null;
+      loadedOutputs.clear();
       tasks = [];
       selectedId = null;
       hasSnapshot = false;
@@ -898,6 +1052,7 @@
       listHtml: listHtml,
       detailHtml: detailHtml,
       eventsHtml: eventsHtml,
+      resultText,
       workspaceHtml: workspaceHtml,
       environmentBadge: environmentBadge,
       findLease: findLease,

@@ -10,7 +10,7 @@ test("History delegates search input to the persistent filter container before f
   const filters={innerHTML:"",addEventListener:(name,fn)=>{listeners[name]=fn;}};
   const list={innerHTML:"",addEventListener(){}};
   const root={innerHTML:"",querySelector:selector=>selector==="#ph-filters-box"?filters:selector==="#ph-list"?list:null};
-  history.mount(root,{get:async path=>path==="/teams"?{teams:[{team_id:"matching",status:"failed"},{team_id:"hidden",status:"succeeded"}]}:{artifacts:[]}});
+  history.mount(root,{get:async path=>path==="/teams"?{teams:[{team_id:"matching",objective:"matching objective",status:"failed"},{team_id:"hidden",status:"succeeded"}]}:{artifacts:[]}});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(typeof listeners.input,"function");
   listeners.input({target:{id:"ph-f-q",value:"matching"}});

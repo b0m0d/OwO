@@ -613,11 +613,36 @@ impl SandboxAuditLog {
     }
 }
 
+/// 非 Windows 显式关闭 OS 沙箱的环境变量名（仅精确匹配大小写不敏感的 `"off"`）。
+pub const SANDBOX_OPT_OUT_ENV: &str = "OWO_SANDBOX";
+/// 显式关闭 OS 沙箱时的审计原因文本。
+pub const UNSANDBOXED_OPT_IN_REASON: &str = "OWO_SANDBOX=off: unsandboxed (opt-in)";
+
+/// 解析 `OWO_SANDBOX` 原始值：仅精确的 `"off"`（大小写不敏感）返回 `true`，
+/// 其余值或未设置一律返回 `false`（保持默认拒绝行为）。
+pub fn is_unsandboxed_opt_in_value(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| raw.eq_ignore_ascii_case("off"))
+}
+
+/// 读取进程环境变量中的 `OWO_SANDBOX` 显式 opt-in。
+/// Windows 始终忽略该变量并返回 `false`（保持 Windows OS 沙箱行为不变）。
+pub fn unsandboxed_opt_in_from_env() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        is_unsandboxed_opt_in_value(std::env::var(SANDBOX_OPT_OUT_ENV).ok().as_deref())
+    }
+}
+
 /// 沙箱管理器：策略校验 → 能力评估 → 显式降级/拒绝 → 审计，统一入口。
 pub struct SandboxManager {
     executor: Box<dyn SandboxExecutor>,
     platform: PlatformSupport,
     audit: SandboxAuditLog,
+    allow_unsandboxed_opt_in: bool,
 }
 
 /// 进程执行门卫结论。
@@ -629,25 +654,13 @@ pub enum ExecGuard {
     Blocked,
 }
 
-/// 全局默认沙箱管理器（惰性初始化：真实探测 + Windows 执行器）。
+/// 全局默认沙箱管理器（惰性初始化：真实探测 + Windows 执行器；
+/// 非 Windows 仅在显式设置 `OWO_SANDBOX=off` 时启用无 OS 沙箱执行器）。
 pub fn default_manager() -> Arc<Mutex<SandboxManager>> {
     static MANAGER: OnceLock<Arc<Mutex<SandboxManager>>> = OnceLock::new();
     MANAGER
         .get_or_init(|| {
-            let support = probe_platform_support();
-            #[cfg(target_os = "windows")]
-            let executor: Box<dyn SandboxExecutor> =
-                match win::WindowsSandboxExecutor::detect(&support) {
-                    Some(executor) => Box::new(executor),
-                    None => Box::new(UnavailableExecutor {
-                        reason: support.reason.clone(),
-                    }),
-                };
-            #[cfg(not(target_os = "windows"))]
-            let executor: Box<dyn SandboxExecutor> = Box::new(UnavailableExecutor {
-                reason: support.reason.clone(),
-            });
-            let manager = SandboxManager::with_probe(executor);
+            let manager = SandboxManager::with_default_executor(unsandboxed_opt_in_from_env());
             Arc::new(Mutex::new(manager))
         })
         .clone()
@@ -659,6 +672,47 @@ impl SandboxManager {
             executor,
             platform,
             audit: SandboxAuditLog::default(),
+            allow_unsandboxed_opt_in: false,
+        }
+    }
+
+    /// 用平台探测结果与默认执行器策略构造管理器（显式传参，便于单测避免环境变量竞争）。
+    ///
+    /// Windows 始终忽略 `allow_unsandboxed_opt_in`，保持原有 OS 沙箱行为不变；
+    /// 非 Windows 在 `allow_unsandboxed_opt_in == false` 时使用 `UnavailableExecutor`，
+    /// 仅在 `true` 时使用 `PlainProcessExecutor` 并在门卫路径写入显式 `DegradedIsolation` 审计。
+    pub fn with_default_executor(allow_unsandboxed_opt_in: bool) -> Self {
+        let support = probe_platform_support();
+        #[cfg(target_os = "windows")]
+        {
+            let _ = allow_unsandboxed_opt_in;
+            let executor: Box<dyn SandboxExecutor> =
+                match win::WindowsSandboxExecutor::detect(&support) {
+                    Some(executor) => Box::new(executor),
+                    None => Box::new(UnavailableExecutor {
+                        reason: support.reason.clone(),
+                    }),
+                };
+            Self::with_probe(executor)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if allow_unsandboxed_opt_in {
+                let executor: Box<dyn SandboxExecutor> = Box::new(PlainProcessExecutor::new());
+                let mut manager = Self::with_probe(executor);
+                manager.allow_unsandboxed_opt_in = true;
+                manager.audit.record(
+                    SandboxEventKind::DegradedIsolation,
+                    "probe",
+                    UNSANDBOXED_OPT_IN_REASON,
+                );
+                manager
+            } else {
+                let executor: Box<dyn SandboxExecutor> = Box::new(UnavailableExecutor {
+                    reason: support.reason.clone(),
+                });
+                Self::with_probe(executor)
+            }
         }
     }
 
@@ -741,6 +795,19 @@ impl SandboxManager {
             return Err(error);
         }
         match evaluate_capability(&self.platform, &command.policy) {
+            Err(_)
+                if self.allow_unsandboxed_opt_in
+                    && available_isolation(&self.platform) == IsolationLevel::None =>
+            {
+                self.audit.record(
+                    SandboxEventKind::DegradedIsolation,
+                    &command.policy.name,
+                    UNSANDBOXED_OPT_IN_REASON,
+                );
+                Ok(ExecGuard::Allowed {
+                    degraded: Some(IsolationLevel::None),
+                })
+            }
             Err(error) => {
                 self.audit.record(
                     SandboxEventKind::UnsupportedIsolation,
@@ -1063,6 +1130,187 @@ pub fn os_struct_layouts_match() -> bool {
 #[path = "windows.rs"]
 pub(crate) mod win;
 
+#[cfg(not(target_os = "windows"))]
+#[path = "plain.rs"]
+pub(crate) mod plain;
+
+#[cfg(not(target_os = "windows"))]
+pub use plain::PlainProcessExecutor;
+
+#[cfg(test)]
+mod unsandboxed_opt_in_tests {
+    use super::*;
+
+    #[test]
+    fn unsandboxed_opt_in_value_requires_exact_case_insensitive_off() {
+        assert!(is_unsandboxed_opt_in_value(Some("off")));
+        assert!(is_unsandboxed_opt_in_value(Some("OFF")));
+        assert!(is_unsandboxed_opt_in_value(Some("Off")));
+        assert!(!is_unsandboxed_opt_in_value(None));
+        assert!(!is_unsandboxed_opt_in_value(Some("")));
+        assert!(!is_unsandboxed_opt_in_value(Some(" off ")));
+        assert!(!is_unsandboxed_opt_in_value(Some("0")));
+        assert!(!is_unsandboxed_opt_in_value(Some("false")));
+        assert!(!is_unsandboxed_opt_in_value(Some("on")));
+        assert!(!is_unsandboxed_opt_in_value(Some("disabled")));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn default_manager_unset_remains_unsupported_on_non_windows() {
+        let workspace =
+            std::env::temp_dir().join(format!("owo-sandbox-unset-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut policy = SandboxPolicy::for_workspace("run_command", &workspace);
+        policy.require_isolation = IsolationLevel::JobOnly;
+        policy.allow_degraded = true;
+        let command = SandboxCommand::new("sh", policy)
+            .with_args(vec!["-c".to_string(), "echo ok".to_string()])
+            .with_cwd(&workspace);
+
+        let mut manager = SandboxManager::with_default_executor(false);
+        let err = manager
+            .spawn(&command)
+            .expect_err("unset OWO_SANDBOX must remain Unsupported on non-Windows");
+        assert!(
+            matches!(err, SandboxError::Unsupported(_)),
+            "expected Unsupported, got {err:?}"
+        );
+        assert!(manager
+            .audit()
+            .contains_kind(SandboxEventKind::UnsupportedIsolation));
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn opt_in_unsandboxed_spawns_sh_honours_cwd_env_and_audits_degraded() {
+        let workspace =
+            std::env::temp_dir().join(format!("owo-sandbox-optin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut policy = SandboxPolicy::for_workspace("run_command", &workspace);
+        policy.require_isolation = IsolationLevel::JobOnly;
+        policy.allow_degraded = true;
+        let mut command = SandboxCommand::new("sh", policy)
+            .with_args(vec![
+                "-c".to_string(),
+                "printf '%s|%s|%s\\n' ok \"$OWO_TEST_ENV\" \"$(pwd)\"".to_string(),
+            ])
+            .with_cwd(&workspace);
+        command
+            .env
+            .push(("OWO_TEST_ENV".to_string(), "marker-42".to_string()));
+
+        let mut manager = SandboxManager::with_default_executor(true);
+        let mut process = manager
+            .spawn(&command)
+            .expect("opt-in OWO_SANDBOX=off should spawn sh on non-Windows");
+        let info = process.wait_output().expect("wait_output should succeed");
+        assert_eq!(info.exit_code, 0);
+        let stdout = String::from_utf8_lossy(&info.stdout);
+        let expected_cwd = workspace
+            .canonicalize()
+            .unwrap_or_else(|_| workspace.clone());
+        assert!(
+            stdout.trim().starts_with("ok|marker-42|"),
+            "unexpected stdout: {stdout:?}"
+        );
+        let reported_cwd = stdout.trim().splitn(3, '|').nth(2).unwrap_or("");
+        assert_eq!(
+            std::path::Path::new(reported_cwd)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(reported_cwd)),
+            expected_cwd,
+            "cwd must be honoured: {stdout:?}"
+        );
+        assert!(
+            manager.audit().events().iter().any(|event| {
+                event.kind == SandboxEventKind::DegradedIsolation
+                    && event.sandbox == "run_command"
+                    && event.detail.contains(UNSANDBOXED_OPT_IN_REASON)
+            }),
+            "expected DegradedIsolation audit event with opt-in reason: {:?}",
+            manager.audit().events()
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn opt_in_unsandboxed_still_enforces_non_os_policy_checks() {
+        let workspace =
+            std::env::temp_dir().join(format!("owo-sandbox-policy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let outside = workspace.parent().unwrap().to_path_buf();
+        let mut manager = SandboxManager::with_default_executor(true);
+
+        // 1. cwd outside workspace rejected.
+        let policy = SandboxPolicy::for_workspace("scope-test", &workspace);
+        let escaped = SandboxCommand::new("sh", policy)
+            .with_args(vec!["-c".to_string(), "echo no".to_string()])
+            .with_cwd(&outside);
+        assert!(matches!(
+            manager.spawn(&escaped),
+            Err(SandboxError::PolicyViolation(_))
+        ));
+
+        // 2. deny_programs rejected.
+        let policy = SandboxPolicy::for_workspace("deny-test", &workspace);
+        let denied = SandboxCommand::new("shutdown", policy).with_cwd(&workspace);
+        assert!(matches!(
+            manager.spawn(&denied),
+            Err(SandboxError::PolicyViolation(_))
+        ));
+
+        // 3. Unrestricted file scope without opt-in flag rejected.
+        let mut policy = SandboxPolicy::for_workspace("file-test", &workspace);
+        policy.file_scope = FileScope::Unrestricted;
+        let cmd = SandboxCommand::new("sh", policy).with_cwd(&workspace);
+        assert!(matches!(
+            manager.spawn(&cmd),
+            Err(SandboxError::PolicyViolation(_))
+        ));
+
+        // 4. NetworkPolicy::AllowList still rejected as Unsupported.
+        let mut policy = SandboxPolicy::for_workspace("net-test", &workspace);
+        policy.network_policy = NetworkPolicy::AllowList;
+        policy.allow_hosts = vec!["example.invalid:443".to_string()];
+        let cmd = SandboxCommand::new("sh", policy).with_cwd(&workspace);
+        assert!(matches!(
+            manager.spawn(&cmd),
+            Err(SandboxError::Unsupported(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn opt_in_unsandboxed_supports_kill() {
+        let workspace =
+            std::env::temp_dir().join(format!("owo-sandbox-kill-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let policy = SandboxPolicy::for_workspace("kill-test", &workspace);
+        let command = SandboxCommand::new("sh", policy)
+            .with_args(vec!["-c".to_string(), "sleep 30".to_string()])
+            .with_cwd(&workspace);
+
+        let mut manager = SandboxManager::with_default_executor(true);
+        let mut process = manager.spawn(&command).expect("spawn sleep");
+        let handle = process.handle.clone();
+        let waiter = std::thread::spawn(move || process.wait_output());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        manager.kill(&handle).expect("kill should succeed");
+        let info = waiter
+            .join()
+            .expect("waiter thread should not panic")
+            .expect("wait_output should return after kill");
+        assert_ne!(info.exit_code, 0, "killed process should exit non-zero");
+        assert!(manager.audit().contains_kind(SandboxEventKind::Killed));
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+}
+
 #[cfg(test)]
 mod sandbox_workspace_scope_tests {
     use super::*;
@@ -1072,6 +1320,7 @@ mod sandbox_workspace_scope_tests {
     /// 线上事故：模型执行 `python3 -c "多行脚本"`，cwd 来自 canonicalize
     /// （`\\?\D:\...\sandbox-test`），workspace 是原始路径（`D:\...\sandbox-test`），
     /// 直接 `starts_with` 恒 false → 合法命令被拒，模型只能改写脚本文件绕开。
+    #[cfg(target_os = "windows")]
     #[test]
     fn verbatim_prefixed_cwd_is_not_out_of_workspace() {
         let root = std::path::PathBuf::from(r"D:\ws\sandbox");
@@ -1093,6 +1342,21 @@ mod sandbox_workspace_scope_tests {
         let outside = std::path::PathBuf::from(r"\\?\D:\other\place");
         let escaped = SandboxCommand::new("python", policy).with_cwd(outside);
         assert!(escaped.validate().is_err(), "工作区外的 cwd 必须仍被拒绝");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn workspace_cwd_scope_allows_inside_and_rejects_outside() {
+        let root = std::path::PathBuf::from("/ws/sandbox");
+        let policy = SandboxPolicy {
+            workspace: Some(root),
+            file_scope: FileScope::WorkspaceOnly,
+            ..Default::default()
+        };
+        let inside = SandboxCommand::new("python", policy.clone()).with_cwd("/ws/sandbox/sub");
+        assert!(inside.validate().is_ok(), "工作区内 cwd 应通过");
+        let outside = SandboxCommand::new("python", policy).with_cwd("/other/place");
+        assert!(outside.validate().is_err(), "工作区外的 cwd 必须仍被拒绝");
     }
 
     #[test]

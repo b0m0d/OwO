@@ -5,72 +5,7 @@ import {runInNewContext} from "node:vm";
 import {createRequire} from "node:module";
 const require=createRequire(import.meta.url);
 const launcher=require("../panels/project-launcher.panel.js");
-function homeRuntime() {
-  const root={OwoSessionFacts:{fromDetail:()=>({outcome:"completed"})}};
-  runInNewContext(readFileSync(new URL("../panels/home.panel.js",import.meta.url),"utf8"),root);
-  return root.OwoPanels.home;
-}
-const host=()=>({innerHTML:"",scrollTop:0,setAttribute(){},contains(){return false;},querySelectorAll(){return [];}});
-const helpers=(get,snapshot={sessionsKnown:true,sessions:[],workspace:"C:/project"})=>({esc:String,snapshot:()=>snapshot,get});
-test("Home errors and malformed replies stay unavailable rather than reporting an empty project",async()=>{
-  const panel=homeRuntime(),el=host();
-  await panel.mount(el,helpers(async path=>path==="/teams"?{teams:{}}:path==="/human/inbox"?{items:null}:[]));
-  assert.match(el.innerHTML,/团队状态不可用/);
-  assert.match(el.innerHTML,/待办状态不可用/);
-  assert.doesNotMatch(el.innerHTML,/还没有团队任务/);
-  assert.doesNotMatch(el.innerHTML,/<span>待我处理<\/span><strong class="panel-num">0 项/);
-  panel.dispose();
-});
-test("Home loading and verified empty states are distinct",async()=>{
-  const panel=homeRuntime(),el=host();
-  let finish;
-  const pending=panel.mount(el,helpers(path=>path==="/teams"?new Promise(resolve=>finish=resolve):Promise.resolve({items:[]})));
-  assert.match(el.innerHTML,/正在读取/);
-  assert.doesNotMatch(el.innerHTML,/还没有团队任务/);
-  await Promise.resolve(); await Promise.resolve();
-  finish({teams:[]}); await pending;
-  assert.match(el.innerHTML,/还没有团队任务/);
-  assert.match(el.innerHTML,/<span>待我处理<\/span><strong class="panel-num">0 项/);
-  panel.dispose();
-});
-test("Home detail failure is a read failure and does not fabricate an interrupted outcome",async()=>{
-  const panel=homeRuntime(),el=host();
-  await panel.mount(el,helpers(async path=>{
-    if(path==="/teams")return {teams:[]};
-    if(path==="/human/inbox")return {items:[]};
-    throw Error("offline");
-  },{sessionsKnown:true,sessions:[
-    {id:"s",title:"task",workspace:"C:/project"},
-    {id:"worker",title:"OwOBot member session",workspace:"C:/project"},
-  ],owobotWorkerIds:new Set(["worker"]),workspace:"C:/project"}));
-  assert.match(el.innerHTML,/状态读取失败/);
-  assert.doesNotMatch(el.innerHTML,/OwOBot member session/);
-  assert.doesNotMatch(el.innerHTML,/终态未确认|已中断/);
-  panel.dispose();
-});
-test("Home sorts without mutating source records and enriches goals from actual audit events",async()=>{
-  const panel=homeRuntime(),el=host();
-  const teams=[{team_id:"old",created_at:"2026-10-01"},{team_id:"new",created_at:"2026-10-24"}];
-  await panel.mount(el,helpers(async path=>path==="/teams"?{teams}:path==="/human/inbox"?{items:[]}:
-    {audit_tail:[{event:"team.succeeded",detail:"目标达成：真实目标 "+path}]}));
-  assert.ok(el.innerHTML.indexOf('data-home-team="new"')<el.innerHTML.indexOf('data-home-team="old"'));
-  assert.match(el.innerHTML,/真实目标/);
-  assert.equal(teams[0].team_id,"old");
-  assert.equal(teams[0].objective,undefined);
-  assert.equal(panel._test.objectiveFromDetail({audit_tail:[{event:"other",detail:"目标达成：非目标"}]}),"");
-  panel.dispose();
-});
-test("Home ignores an older host response after remount",async()=>{
-  const panel=homeRuntime(),old=host(),next=host();
-  let finish;
-  const pending=panel.mount(old,helpers(path=>path==="/teams"?new Promise(resolve=>finish=resolve):Promise.resolve({items:[]})));
-  await Promise.resolve(); await Promise.resolve();
-  panel.dispose();
-  await panel.mount(next,helpers(async path=>path==="/teams"?{teams:[]}:{items:[]}));
-  finish({teams:[{team_id:"old-host"}]});await pending;
-  assert.doesNotMatch(next.innerHTML,/old-host/);
-  panel.dispose();
-});
+// 项目概览已撤销：其加载、空态、失败与迟到响应的回归测试迁到 tests/task-center.test.mjs。
 test("Clearing or replacing the project path updates the actual create request",()=>{
   const T=launcher._test;
   T.state.root="C:/old";

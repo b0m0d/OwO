@@ -399,13 +399,93 @@ impl Tool for ReadArtifactTool {
 /// `grep`：用随包 ripgrep 做**内容**检索（只读，正则）。
 pub(super) struct GrepTool;
 
+fn grep_read_enhanced_enabled() -> bool {
+    std::env::var("OWO_TOOL_READ_ENHANCED")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+fn build_grep_rg_args(
+    args: &Value,
+    pattern: &str,
+    search_path: &std::path::Path,
+    enhanced: bool,
+) -> (Vec<String>, bool, usize) {
+    let files_only = enhanced
+        && args
+            .get("files_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let case_insensitive = enhanced
+        && args
+            .get("case_insensitive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let context_lines = if enhanced && !files_only {
+        args.get("context_lines")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(5) as usize
+    } else {
+        0
+    };
+    let mut rg_args = if files_only {
+        vec!["--files-with-matches".to_string()]
+    } else {
+        vec!["--json".to_string()]
+    };
+    rg_args.extend([
+        "--glob".to_string(),
+        "!.git/**".to_string(),
+        "--glob".to_string(),
+        "!target/**".to_string(),
+        "--glob".to_string(),
+        "!node_modules/**".to_string(),
+    ]);
+    if case_insensitive {
+        rg_args.push("-i".to_string());
+    }
+    if context_lines > 0 {
+        rg_args.push("-C".to_string());
+        rg_args.push(context_lines.to_string());
+    }
+    if let Some(glob) = args.get("glob").and_then(Value::as_str) {
+        if !glob.trim().is_empty() {
+            rg_args.push("--glob".to_string());
+            rg_args.push(glob.to_string());
+        }
+    }
+    rg_args.push("-e".to_string());
+    rg_args.push(pattern.to_string());
+    rg_args.push(search_path.to_string_lossy().into_owned());
+    (rg_args, files_only, context_lines)
+}
+
 #[async_trait]
 impl Tool for GrepTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "grep".into(),
-            description: "使用随包 ripgrep 做内容检索（正则；只读，返回 path/line/text）".into(),
-            input_schema: json!({
+        let enhanced = grep_read_enhanced_enabled();
+        let input_schema = if enhanced {
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "description": "正则表达式或字面量" },
+                    "path": { "type": "string", "description": "可选：检索子路径（默认工作区根）" },
+                    "glob": { "type": "string", "description": "可选：文件名过滤，如 *.rs" },
+                    "max_results": { "type": "integer", "description": "最多返回条数（默认 100，上限 500）" },
+                    "case_insensitive": { "type": "boolean", "description": "可选：忽略大小写（-i，默认 false）" },
+                    "context_lines": { "type": "integer", "description": "可选：命中行前后上下文行数（-C，0..=5，默认 0）" },
+                    "files_only": { "type": "boolean", "description": "可选：仅返回命中文件路径列表（--files-with-matches，省上下文，默认 false）" }
+                },
+                "required": ["pattern"]
+            })
+        } else {
+            json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string", "description": "正则表达式或字面量" },
@@ -414,7 +494,12 @@ impl Tool for GrepTool {
                     "max_results": { "type": "integer", "description": "最多返回条数（默认 100，上限 500）" }
                 },
                 "required": ["pattern"]
-            }),
+            })
+        };
+        ToolSpec {
+            name: "grep".into(),
+            description: "使用随包 ripgrep 做内容检索（正则；只读，返回 path/line/text）".into(),
+            input_schema,
             effect: None,
         }
     }
@@ -438,24 +523,9 @@ impl Tool for GrepTool {
             _ => ctx.workspace.to_path_buf(),
         };
 
-        let mut rg_args = vec![
-            "--json".to_string(),
-            "--glob".to_string(),
-            "!.git/**".to_string(),
-            "--glob".to_string(),
-            "!target/**".to_string(),
-            "--glob".to_string(),
-            "!node_modules/**".to_string(),
-        ];
-        if let Some(glob) = args.get("glob").and_then(Value::as_str) {
-            if !glob.trim().is_empty() {
-                rg_args.push("--glob".to_string());
-                rg_args.push(glob.to_string());
-            }
-        }
-        rg_args.push("-e".to_string());
-        rg_args.push(pattern.clone());
-        rg_args.push(search_path.to_string_lossy().into_owned());
+        let enhanced = grep_read_enhanced_enabled();
+        let (rg_args, files_only, context_lines) =
+            build_grep_rg_args(&args, &pattern, &search_path, enhanced);
 
         let mut policy = tool_sandbox_policy(ctx, "grep");
         policy.cpu_ms = Some(30_000);
@@ -496,18 +566,47 @@ impl Tool for GrepTool {
                 decode_process_output(&output.stderr).trim()
             ));
         }
+        if files_only {
+            let mut files: Vec<String> = decode_process_output(&output.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| line.replace('\\', "/"))
+                .take(max_results + 1)
+                .collect();
+            let truncated = files.len() > max_results;
+            files.truncate(max_results);
+            return Ok(json!({
+                "pattern": pattern,
+                "files": files,
+                "files_only": true,
+                "truncated": truncated,
+                "tool": "ripgrep",
+                "tool_version": external_tools::RIPGREP_VERSION,
+            }));
+        }
         // `--json` 输出逐行解析，避免 Windows 盘符冒号破坏 `path:line:text` 切分。
+        let include_context = context_lines > 0;
         let mut matches: Vec<Value> = decode_process_output(&output.stdout)
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|value| value.get("type").and_then(Value::as_str) == Some("match"))
+            .filter(|value| match value.get("type").and_then(Value::as_str) {
+                Some("match") => true,
+                Some("context") => include_context,
+                _ => false,
+            })
             .filter_map(|value| {
+                let kind = value.get("type")?.as_str()?;
                 let data = value.get("data")?;
                 let path = data.get("path")?.get("text")?.as_str()?.replace('\\', "/");
                 let line_no = data.get("line_number")?.as_u64()?;
                 let raw = data.get("lines")?.get("text")?.as_str()?.trim_end();
                 let text: String = raw.chars().take(300).collect();
-                Some(json!({ "path": path, "line": line_no, "text": text }))
+                if include_context {
+                    Some(json!({ "path": path, "line": line_no, "text": text, "kind": kind }))
+                } else {
+                    Some(json!({ "path": path, "line": line_no, "text": text }))
+                }
             })
             .take(max_results + 1)
             .collect();
@@ -520,5 +619,71 @@ impl Tool for GrepTool {
             "tool": "ripgrep",
             "tool_version": external_tools::RIPGREP_VERSION,
         }))
+    }
+}
+
+#[cfg(test)]
+mod grep_enhanced_tests {
+    use super::*;
+
+    #[test]
+    fn grep_enhanced_defaults_off_and_builds_extra_flags_when_enabled() {
+        let prev = std::env::var_os("OWO_TOOL_READ_ENHANCED");
+        std::env::remove_var("OWO_TOOL_READ_ENHANCED");
+
+        let default_spec = GrepTool.spec();
+        assert!(default_spec.input_schema["properties"]
+            .get("case_insensitive")
+            .is_none());
+        let (off_args, off_files, off_ctx) = build_grep_rg_args(
+            &json!({ "pattern": "foo", "case_insensitive": true, "context_lines": 3, "files_only": true }),
+            "foo",
+            std::path::Path::new("."),
+            false,
+        );
+        assert!(!off_files);
+        assert_eq!(off_ctx, 0);
+        assert!(off_args.contains(&"--json".to_string()));
+        assert!(!off_args.contains(&"-i".to_string()));
+        assert!(!off_args.contains(&"-C".to_string()));
+
+        std::env::set_var("OWO_TOOL_READ_ENHANCED", "1");
+        let enhanced_spec = GrepTool.spec();
+        assert!(enhanced_spec.input_schema["properties"]
+            .get("case_insensitive")
+            .is_some());
+        assert!(enhanced_spec.input_schema["properties"]
+            .get("context_lines")
+            .is_some());
+        assert!(enhanced_spec.input_schema["properties"]
+            .get("files_only")
+            .is_some());
+
+        let (ctx_args, files_flag, ctx_n) = build_grep_rg_args(
+            &json!({ "pattern": "foo", "case_insensitive": true, "context_lines": 9 }),
+            "foo",
+            std::path::Path::new("."),
+            true,
+        );
+        assert!(!files_flag);
+        assert_eq!(ctx_n, 5, "context_lines 应封顶为 5");
+        assert!(ctx_args.contains(&"-i".to_string()));
+        assert!(ctx_args.windows(2).any(|w| w == ["-C", "5"]));
+
+        let (files_args, files_flag2, ctx_n2) = build_grep_rg_args(
+            &json!({ "pattern": "foo", "files_only": true, "context_lines": 3 }),
+            "foo",
+            std::path::Path::new("."),
+            true,
+        );
+        assert!(files_flag2);
+        assert_eq!(ctx_n2, 0);
+        assert!(files_args.contains(&"--files-with-matches".to_string()));
+        assert!(!files_args.contains(&"--json".to_string()));
+
+        match prev {
+            Some(val) => std::env::set_var("OWO_TOOL_READ_ENHANCED", val),
+            None => std::env::remove_var("OWO_TOOL_READ_ENHANCED"),
+        }
     }
 }

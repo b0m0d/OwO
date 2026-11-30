@@ -180,7 +180,7 @@ async fn get_task(
 ) -> ApiResult<Json<Value>> {
     let task = state.tasks.get_task(&id).map_err(api_error)?;
     let checkpoint = state.tasks.latest_checkpoint(&id).map_err(api_error)?;
-    let artifacts = state.tasks.artifacts(&id).map_err(api_error)?;
+    let artifacts = task_artifacts(&state, &id).await?;
     let approvals = state.tasks.approvals(&id, false).map_err(api_error)?;
     Ok(Json(json!({
         "ok": true,
@@ -376,11 +376,140 @@ async fn stream_task_events(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+#[derive(serde::Serialize)]
+struct ArtifactView {
+    #[serde(flatten)]
+    artifact: owo_agent_core::task_runtime::TaskArtifact,
+    file_name: String,
+    mime_type: &'static str,
+    preview_component: Option<&'static str>,
+}
+
+impl From<owo_agent_core::task_runtime::TaskArtifact> for ArtifactView {
+    fn from(artifact: owo_agent_core::task_runtime::TaskArtifact) -> Self {
+        let name = artifact
+            .uri_or_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let extension = std::path::Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (mime_type, viewer) = match extension.as_str() {
+            "md" | "markdown" => ("text/markdown", "markdown"),
+            "json" => ("application/json", "json"),
+            "csv" => ("text/csv", "csv"),
+            "htm" | "html" => ("text/html", "html"),
+            "yaml" | "yml" => ("application/yaml", "code"),
+            "py" => ("text/x-python", "code"),
+            "js" => ("text/javascript", "code"),
+            "ts" => ("text/typescript", "code"),
+            "rs" => ("text/x-rust", "code"),
+            "svg" => ("image/svg+xml", "svg_text"),
+            _ => match owo_agent_server::task_binary::format(&name) {
+                Some(format) if artifact.kind == "binary_snapshot" => format,
+                Some((mime, _)) => (mime, "text"),
+                None if artifact.kind == "file_snapshot" => ("text/plain", "text"),
+                None => ("application/octet-stream", "unsupported"),
+            },
+        };
+        let preview_component =
+            matches!(artifact.kind.as_str(), "file_snapshot" | "binary_snapshot").then_some(viewer);
+        Self {
+            artifact,
+            file_name: name,
+            mime_type,
+            preview_component,
+        }
+    }
+}
+
+async fn artifact_preview(
+    State(state): State<Arc<AppState>>,
+    AxumPath((task, artifact)): AxumPath<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let binary = state
+        .tasks
+        .store()
+        .artifact_binary(&task, &artifact)
+        .map_err(api_error)?;
+    if let Some((path, bytes)) = binary {
+        let original = query.get("original").is_some_and(|v| v == "1");
+        return tokio::task::spawn_blocking(move || {
+            owo_agent_server::task_binary::response(&artifact, &path, &bytes, original)
+        })
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"读取快照失败"})),
+            )
+        })?
+        .map(Json)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error":e}))));
+    }
+    let content = state
+        .tasks
+        .store()
+        .artifact_preview(&task, &artifact)
+        .map_err(api_error)?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "此版本没有可读取的正文快照"})),
+            )
+        })?;
+    Ok(Json(json!({"artifact_id":artifact,"content":content})))
+}
+
+async fn task_artifacts(state: &Arc<AppState>, task: &str) -> ApiResult<Vec<ArtifactView>> {
+    if let Some((turn, session_id)) = state
+        .tasks
+        .store()
+        .unindexed_binary_turn(task)
+        .map_err(api_error)?
+    {
+        let state = Arc::clone(state);
+        let task = task.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(session) = state.store.load(&session_id) {
+                if session.id == session_id {
+                    owo_agent_server::task_binary::register(
+                        &state.tasks,
+                        &task,
+                        &session,
+                        &turn,
+                        &[],
+                    );
+                }
+            }
+        })
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"恢复历史交付记录失败"})),
+            )
+        })?;
+    }
+    Ok(state
+        .tasks
+        .artifacts(task)
+        .map_err(api_error)?
+        .into_iter()
+        .map(ArtifactView::from)
+        .collect())
+}
+
 async fn list_artifacts(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<Value>> {
-    let artifacts = state.tasks.artifacts(&id).map_err(api_error)?;
+    let artifacts = task_artifacts(&state, &id).await?;
     Ok(Json(json!({ "ok": true, "artifacts": artifacts })))
 }
 
@@ -476,6 +605,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/agent-tasks/{id}/events", get(list_events))
         .route("/agent-tasks/{id}/events/stream", get(stream_task_events))
         .route("/agent-tasks/{id}/artifacts", get(list_artifacts))
+        .route(
+            "/agent-tasks/{id}/artifacts/{artifact}/preview",
+            get(artifact_preview),
+        )
         .route(
             "/agent-tasks/{id}/approvals",
             get(list_approvals).post(request_approval),

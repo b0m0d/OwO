@@ -1,6 +1,6 @@
 // Modified for OwO: project task, member marks and managed conversation states.
 // Modified by the OwO project for the OwOBot desktop integration.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formattedReplyWidth, isFormattedReply, splitReplyBlocks } from "@/lib/formatted-reply";
 import { activeLocale, intlLocale, t } from "@/lib/i18n";
 import { useShowThreads } from "@/lib/thread-preferences";
@@ -886,7 +886,7 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
     </section>
   );
 }
-export function GroupView({ group, inForkPanel = false }: { group: Group; inForkPanel?: boolean }) {
+export function GroupView({ group, inForkPanel = false, conversationTitle, direct, conversationHeader }: { group: Group; inForkPanel?: boolean; conversationTitle?: string; direct?: boolean; conversationHeader?: ReactNode }) {
   const { state, dispatch } = useStore();
   const managed = isOwOPage();
   const remoteClient = window.ogb?.remoteClient?.active === true;
@@ -912,7 +912,7 @@ export function GroupView({ group, inForkPanel = false }: { group: Group; inFork
   );
   const speaker = members.find((b) => b.id === group.busyBotId);
   const threadWorking = roomThreadWorking(group, group.threadId);
-  const taskTitle = managed ? group.tasks?.find((task) => task.threadId === group.threadId)?.title : undefined;
+  const taskTitle = conversationTitle ?? (managed ? group.tasks?.find((task) => task.threadId === group.threadId)?.title : undefined);
   const threadSpeakerId = roomThreadSpeakerId(group, group.threadId);
   const threadSpeaker = threadSpeakerId ? members.find((b) => b.id === threadSpeakerId) : undefined;
   const setupPending = !remoteClient && roomNeedsSetup(group);
@@ -1010,7 +1010,7 @@ export function GroupView({ group, inForkPanel = false }: { group: Group; inFork
       <GlassScrollFrame className="flex-1 [--glass-tint:var(--color-app)]">
       {/* z-[25]: above the room set-up card (z-20), below the GroupCallOverlay (z-30). */}
       <GlassBar edge="top" fade={!advancedMode && !remoteClient} className="z-[25]">
-      {managed ? <header className="owobot-room-header">
+      {managed ? conversationHeader ?? <header className="owobot-room-header">
         <div className="owobot-room-name" title={group.name}>
           <MessagesSquare size={15} strokeWidth={1.7} aria-hidden="true" />
           <strong>{!taskTitle || taskTitle === "New task" ? "新会话" : localizedTaskTitle(taskTitle)}</strong>
@@ -1115,8 +1115,8 @@ export function GroupView({ group, inForkPanel = false }: { group: Group; inFork
               <div className="owobot-empty-marks">
                 {members.slice(0, 3).map((member) => <BotAvatar key={member.id} bot={member} size={56} animated={false} />)}
               </div>
-              <h2>想和 Bot 一起做什么？</h2>
-              <p>{t("owo.room.emptyHint")}</p>
+              <h2>{conversationTitle ? direct ? `和 ${conversationTitle} 私聊` : conversationTitle : "想和 Bot 一起做什么？"}</h2>
+              <p>{conversationTitle ? direct ? "直接发消息给这位 Bot" : "把目标发给组长，成员在群内协作" : t("owo.room.emptyHint")}</p>
             </div>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">

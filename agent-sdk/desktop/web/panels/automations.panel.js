@@ -1,6 +1,6 @@
 /* 定时任务：左侧任务栏 + 右侧详情/模板页。
  * 数据与调度完全走核心 API（/automations、/automations/runs、toggle、delete），
- * 不伪造任务；新建/编辑为右侧页面式表单，编辑用「新建 + 删除旧任务」落地
+ * 不伪造任务；新建/编辑共用居中模态框，编辑用「新建 + 删除旧任务」落地
  * （核心当前没有更新接口）。
  */
 window.OwoPanels = window.OwoPanels || {};
@@ -87,6 +87,8 @@ window.OwoPanels.automations = (function () {
   var pausedOpen = false;
   var toolsOpen = false;
   var draft = {};
+  var editorBaseline = "";
+  var editorReturnFocus = null;
   var openRuns = Object.create(null);
   var fieldIds = ["name", "kind", "interval", "daily", "oneshot", "action", "content"];
 
@@ -116,35 +118,121 @@ window.OwoPanels.automations = (function () {
 
   function setEditorTitle(editing) {
     var title = el("owo-aut-editor-title");
-    if (title) title.textContent = editing ? "编辑任务" : "新建任务";
+    if (title) title.textContent = editing ? "编辑定时任务" : "新建定时任务";
     var submit = el("owo-aut-submit");
-    if (submit) submit.textContent = editing ? "保存修改" : "创建任务";
+    if (submit && !(submit.getAttribute && submit.getAttribute("aria-busy") === "true")) submit.textContent = editing ? "保存" : "创建";
     var note = el("owo-aut-edit-note");
     if (note) note.hidden = !editing;
+    var enabledLabel = el("owo-aut-enabled-label");
+    if (enabledLabel) enabledLabel.textContent = editing ? "保存后保持启用" : "创建后立即启用";
+  }
+
+  function submitIdleText() { return editingTaskId ? "保存" : "创建"; }
+
+  function editorSnapshot() {
+    return fieldIds.map(function (key) {
+      var node = el("owo-aut-" + key);
+      return node ? String(node.value == null ? "" : node.value) : "";
+    }).join("\u0001");
+  }
+
+  function setFormStatus(text) {
+    var box = el("owo-aut-form-status");
+    if (!box) return;
+    box.textContent = text || "";
+    box.hidden = !text;
+  }
+
+  var FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+  function dialogFocusables() {
+    var dialog = el("owo-aut-dialog");
+    if (!dialog || typeof dialog.querySelectorAll !== "function") return [];
+    return Array.prototype.filter.call(dialog.querySelectorAll(FOCUSABLE), function (node) {
+      return !node.closest || !node.closest("[hidden]");
+    }).filter(function (node) {
+      // 折叠的「高级」里只有 summary 可聚焦。
+      var details = node.closest ? node.closest("details") : null;
+      return !details || details.open || node.tagName === "SUMMARY";
+    });
+  }
+
+  function onEditorKeydown(event) {
+    if (!editorOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (event.stopPropagation) event.stopPropagation();
+      showEditor(false);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    var items = dialogFocusables();
+    if (!items.length) return;
+    var first = items[0], last = items[items.length - 1];
+    var active = rootEl && rootEl.ownerDocument ? rootEl.ownerDocument.activeElement : null;
+    if (event.shiftKey && (active === first || !items.includes(active))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (active === last || !items.includes(active))) {
+      event.preventDefault(); first.focus();
+    }
+  }
+
+  /// 点遮罩：没有改动直接关；有未保存输入时轻提示，避免误触丢稿。
+  function onBackdropClick() {
+    if (!editorOpen) return;
+    if (editorSnapshot() === editorBaseline) { showEditor(false); return; }
+    var dialog = el("owo-aut-dialog");
+    if (!dialog || !dialog.classList) return;
+    dialog.classList.remove("is-nudged");
+    void dialog.offsetWidth;
+    dialog.classList.add("is-nudged");
+    if (typeof dialog.focus === "function") dialog.focus({ preventScroll: true });
+  }
+
+  /// 原生 <dialog> + showModal() 进入浏览器顶层：不受工作台容器 transform/overflow 裁切，
+  /// 背后内容自动 inert；不支持时退回 position: fixed 的普通层。
+  function syncEditorSurface(editor) {
+    if (!editor) return;
+    editor.hidden = !editorOpen;
+    var native = typeof editor.showModal === "function" && typeof editor.close === "function";
+    if (!native) return;
+    try {
+      if (editorOpen && !editor.open && editor.isConnected !== false) editor.showModal();
+      else if (!editorOpen && editor.open) editor.close();
+    } catch (error) {
+      // 例如节点尚未挂进文档：保持 hidden 状态即可。
+    }
   }
 
   function showEditor(open, task) {
     captureDraft();
+    var wasOpen = editorOpen;
     if (open) {
       editingTaskId = task ? String(task.id) : "";
       fillEditor(task || null);
+      editorBaseline = editorSnapshot();
+      setFormStatus("");
+      if (!wasOpen && rootEl && rootEl.ownerDocument) editorReturnFocus = rootEl.ownerDocument.activeElement;
     }
     editorOpen = !!open;
     var editor = el("owo-aut-editor");
-    if (editor) editor.hidden = !editorOpen;
-    var detail = el("owo-aut-detail");
-    if (detail) detail.hidden = editorOpen;
+    syncEditorSurface(editor);
     var trigger = el("owo-aut-new");
     if (trigger) trigger.setAttribute("aria-expanded", String(editorOpen));
     setEditorTitle(!!editingTaskId);
     if (open) {
-      selectTab("tasks");
-      var pane = el("owo-aut-pane-tasks");
-      if (pane) pane.scrollTop = 0;
       var input = el("owo-aut-name");
-      if (input) input.focus({ preventScroll: true });
+      var content = el("owo-aut-content");
+      var target = input && input.value && content ? content : input;
+      if (target) target.focus({ preventScroll: true });
     } else {
       editingTaskId = "";
+      setFormStatus("");
+      var back = editorReturnFocus;
+      editorReturnFocus = null;
+      if (wasOpen && back && typeof back.focus === "function" && rootEl && typeof rootEl.contains === "function" && rootEl.contains(back)) {
+        back.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -153,6 +241,7 @@ window.OwoPanels.automations = (function () {
     var action = el("owo-aut-action"), kind = el("owo-aut-kind");
     var interval = el("owo-aut-interval"), daily = el("owo-aut-daily"), oneshot = el("owo-aut-oneshot");
     var enabled = el("owo-aut-enabled");
+    var advanced = el("owo-aut-advanced");
     if (!task) {
       if (name) name.value = "";
       if (content) content.value = "";
@@ -173,6 +262,8 @@ window.OwoPanels.automations = (function () {
       if (oneshot && mapped.value) oneshot.value = mapped.value;
       if (enabled) enabled.checked = task.enabled !== false;
     }
+    // 暂停中的任务被编辑时展开「高级」，让“保存后保持暂停”一眼可见。
+    if (advanced && enabled) advanced.open = enabled.checked === false;
     syncScheduleFields();
     syncActionFields();
   }
@@ -238,6 +329,8 @@ window.OwoPanels.automations = (function () {
     if (!status) return;
     status.textContent = text || "";
     status.style.color = isError ? "var(--red)" : "var(--text-3)";
+    // 模态框盖住了侧栏状态行：校验/保存错误同步显示在对话框里。
+    if (editorOpen) setFormStatus(isError ? text : "");
   }
 
   function setButtonBusy(button, busy, idleText, busyText) {
@@ -267,7 +360,9 @@ window.OwoPanels.automations = (function () {
     refresh: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-.6 4"/><path d="M20 5v6h-6"/></svg>',
     plus: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     chevron: '<svg class="owo-aut-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
-    clock: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>',
+    chevronDown: '<svg class="owo-aut-caret" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+    close: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>',
     sun: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
     radar: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="2.6"/></svg>',
     chart: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>',
@@ -280,16 +375,16 @@ window.OwoPanels.automations = (function () {
     return '<section data-panel="automations" data-layout="custom" class="owo-aut" id="owo-aut-root">' +
       '<div class="owo-aut-shell">' +
       '<aside class="owo-aut-side" aria-label="定时任务列表">' +
-      '<header class="owo-aut-side-head"><span class="owo-aut-side-title">全部任务</span>' +
+      '<header class="owo-aut-side-head"><h2 class="owo-aut-side-title">定时任务</h2>' +
       '<div class="owo-aut-side-tools">' +
-      '<button type="button" id="owo-aut-search-toggle" class="owo-aut-icon" title="搜索" aria-label="搜索任务" aria-expanded="false">' + ICONS.search + '</button>' +
       '<button type="button" id="owo-aut-filter-toggle" class="owo-aut-icon" title="筛选" aria-label="筛选任务" aria-expanded="false">' + ICONS.filter + '</button>' +
+      '<button type="button" id="owo-aut-search-toggle" class="owo-aut-icon" title="搜索" aria-label="搜索任务" aria-expanded="false">' + ICONS.search + '</button>' +
       '<button type="button" id="owo-aut-refresh" class="owo-aut-icon" title="刷新" aria-label="刷新定时任务">' + ICONS.refresh + '</button>' +
       '</div></header>' +
       '<div class="owo-aut-tools" id="owo-aut-tools" hidden>' +
       '<input id="owo-aut-search" type="search" aria-label="搜索任务" placeholder="搜索任务">' +
-      '<select id="owo-aut-filter" aria-label="任务状态"><option value="">全部状态</option><option value="enabled">已开启</option><option value="paused">已暂停</option></select></div>' +
-      '<button type="button" class="owo-aut-new" id="owo-aut-new" aria-expanded="false" aria-controls="owo-aut-editor">' +
+      '<select id="owo-aut-filter" aria-label="任务状态"><option value="">全部</option><option value="enabled">已开启</option><option value="paused">已暂停</option></select></div>' +
+      '<button type="button" class="owo-aut-new" id="owo-aut-new" aria-haspopup="dialog" aria-expanded="false" aria-controls="owo-aut-editor">' +
       ICONS.plus + '<span>新建任务</span></button>' +
       '<div id="owo-aut-status" role="status" aria-live="polite"></div>' +
       '<div class="owo-aut-scroll"><ul id="owo-aut-list" class="owo-aut-list"><li class="sub" role="status">加载中…</li></ul></div>' +
@@ -299,31 +394,6 @@ window.OwoPanels.automations = (function () {
       '</footer></aside>' +
       '<div class="owo-aut-main">' +
       '<div id="owo-aut-pane-tasks" role="tabpanel" aria-labelledby="owo-aut-tab-tasks" class="owo-aut-pane">' +
-      '<section id="owo-aut-editor" class="owo-aut-editor" aria-labelledby="owo-aut-editor-title" hidden>' +
-      '<header class="owo-aut-editor-head"><div><h3 id="owo-aut-editor-title">新建任务</h3>' +
-      '<p class="sub">到点后按设定执行；核心保持运行时才会触发。</p></div></header>' +
-      '<form id="owo-aut-form" class="owo-aut-form">' +
-      '<label class="owo-aut-field owo-aut-span"><span>任务名称</span>' +
-      '<input id="owo-aut-name" placeholder="例如：每日工作简报" required maxlength="200"></label>' +
-      '<label class="owo-aut-field"><span>执行方式</span><select id="owo-aut-action">' +
-      '<option value="run_prompt">跑只读 Agent 任务</option><option value="reminder">工作台提醒</option></select></label>' +
-      '<label class="owo-aut-field"><span>重复</span><select id="owo-aut-kind">' +
-      '<option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>' +
-      '<option value="interval">自定义间隔</option><option value="oneshot">只执行一次</option></select></label>' +
-      '<label class="owo-aut-field owo-aut-span"><span id="owo-aut-content-label">任务指令</span>' +
-      '<textarea id="owo-aut-content" rows="5" required placeholder="描述到点后要查询、巡检或总结的内容"></textarea>' +
-      '<small id="owo-aut-action-hint" class="sub">定时任务无人值守，只读模式，不会修改文件或执行命令。</small></label>' +
-      '<label class="owo-aut-field" data-schedule-group="daily" hidden><span>执行时间（本地）</span><input id="owo-aut-daily" type="time" step="60" disabled></label>' +
-      '<label class="owo-aut-field" data-schedule-group="interval" hidden><span>间隔秒数</span><input id="owo-aut-interval" type="number" min="1" step="1" inputmode="numeric" disabled></label>' +
-      '<label class="owo-aut-field" data-schedule-group="weekly" hidden><span>周期</span><input value="每 7 天执行一次" disabled></label>' +
-      '<label class="owo-aut-field" data-schedule-group="monthly" hidden><span>周期</span><input value="每 30 天执行一次" disabled></label>' +
-      '<label class="owo-aut-field" data-schedule-group="oneshot" hidden><span>执行时间（本地）</span><input id="owo-aut-oneshot" type="datetime-local" step="60" disabled></label>' +
-      '<p class="sub owo-aut-time-hint">每周/每月按 7 天、30 天间隔循环，从创建时刻起算；单次任务按本地时间执行。</p>' +
-      '<label class="owo-aut-switch owo-aut-span"><input id="owo-aut-enabled" type="checkbox" checked><span>创建后立即启用</span></label>' +
-      '<p class="sub owo-aut-edit-note owo-aut-span" id="owo-aut-edit-note" hidden>保存后会以新配置重建任务，执行历史会重新开始。</p>' +
-      '<div class="owo-aut-form-actions"><button type="button" id="owo-aut-cancel" class="owo-aut-ghost">取消</button>' +
-      '<button type="submit" class="owo-aut-primary" id="owo-aut-submit" data-core-action>创建任务</button></div>' +
-      '</form><p class="sub" data-core-action-hint>连接并授权本地核心后可创建自动化任务。</p></section>' +
       '<div id="owo-aut-detail" class="owo-aut-detail"></div>' +
       '</div>' +
       '<div id="owo-aut-pane-reminders" role="tabpanel" aria-labelledby="owo-aut-tab-reminders" hidden class="owo-aut-pane">' +
@@ -332,7 +402,49 @@ window.OwoPanels.automations = (function () {
       '<button type="button" class="owo-aut-ghost danger" id="owo-aut-clear" data-core-action>清除提醒</button></header>' +
       '<p class="sub" data-core-action-hint>连接并授权本地核心后可管理工作台提醒。</p>' +
       '<ul id="owo-aut-reminders" class="owo-aut-reminders"><li class="sub" role="status">加载中…</li></ul></div>' +
-      '</div></div></section>';
+      '</div></div>' +
+      editorMarkup() +
+      '</section>';
+  }
+
+  /// 新建 / 编辑共用的居中模态框：常用项（名称、指令、执行方式、重复、时间）直接可见，
+  /// 「创建后立即启用」与周期说明收进「高级」。
+  function editorMarkup() {
+    return '<dialog id="owo-aut-editor" class="owo-aut-modal" aria-labelledby="owo-aut-editor-title" hidden>' +
+      '<div class="owo-aut-modal-backdrop" id="owo-aut-backdrop" aria-hidden="true"></div>' +
+      '<section class="owo-aut-dialog" id="owo-aut-dialog" tabindex="-1">' +
+      '<header class="owo-aut-dialog-head"><h3 id="owo-aut-editor-title">新建定时任务</h3>' +
+      '<button type="button" id="owo-aut-close" class="owo-aut-icon" title="关闭" aria-label="关闭">' + ICONS.close + '</button></header>' +
+      '<form id="owo-aut-form" class="owo-aut-form">' +
+      '<div class="owo-aut-compose">' +
+      '<input id="owo-aut-name" class="owo-aut-compose-name" aria-label="任务名称" placeholder="任务名称，例如：每日工作简报" required maxlength="200" autocomplete="off">' +
+      '<label class="owo-aut-sr" for="owo-aut-content" id="owo-aut-content-label">任务指令</label>' +
+      '<textarea id="owo-aut-content" class="owo-aut-compose-body" rows="4" required placeholder="描述到点后要查询、巡检或总结的内容"></textarea>' +
+      '</div>' +
+      '<small id="owo-aut-action-hint" class="sub owo-aut-hint">定时任务无人值守，只读模式，不会修改文件或执行命令。</small>' +
+      '<div class="owo-aut-settings">' +
+      '<label class="owo-aut-setting"><span class="owo-aut-setting-label">执行方式</span><span class="owo-aut-select"><select id="owo-aut-action">' +
+      '<option value="run_prompt">跑只读 Agent 任务</option><option value="reminder">工作台提醒</option></select>' + ICONS.chevronDown + '</span></label>' +
+      '<label class="owo-aut-setting"><span class="owo-aut-setting-label">重复</span><span class="owo-aut-select"><select id="owo-aut-kind">' +
+      '<option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>' +
+      '<option value="interval">自定义间隔</option><option value="oneshot">只执行一次</option></select>' + ICONS.chevronDown + '</span></label>' +
+      '<label class="owo-aut-setting" data-schedule-group="daily" hidden><span class="owo-aut-setting-label">时间</span><span class="owo-aut-setting-ctl"><em>本地时间</em><input id="owo-aut-daily" type="time" step="60" disabled></span></label>' +
+      '<label class="owo-aut-setting" data-schedule-group="interval" hidden><span class="owo-aut-setting-label">间隔</span><span class="owo-aut-setting-ctl"><input id="owo-aut-interval" type="number" min="1" step="1" inputmode="numeric" disabled placeholder="3600"><em>秒</em></span></label>' +
+      '<div class="owo-aut-setting" data-schedule-group="weekly" hidden><span class="owo-aut-setting-label">时间</span><span class="owo-aut-setting-value">每 7 天，从创建时起算</span></div>' +
+      '<div class="owo-aut-setting" data-schedule-group="monthly" hidden><span class="owo-aut-setting-label">时间</span><span class="owo-aut-setting-value">每 30 天，从创建时起算</span></div>' +
+      '<label class="owo-aut-setting" data-schedule-group="oneshot" hidden><span class="owo-aut-setting-label">时间</span><span class="owo-aut-setting-ctl"><em>本地时间</em><input id="owo-aut-oneshot" type="datetime-local" step="60" disabled></span></label>' +
+      '</div>' +
+      '<details class="owo-aut-advanced" id="owo-aut-advanced"><summary>高级' + ICONS.chevronDown + '</summary>' +
+      '<div class="owo-aut-advanced-body">' +
+      '<label class="owo-aut-switch"><input id="owo-aut-enabled" type="checkbox" checked><span id="owo-aut-enabled-label">创建后立即启用</span></label>' +
+      '<p class="sub owo-aut-time-hint">每周/每月按 7 天、30 天间隔循环，从创建时刻起算；单次任务按本地时间执行。核心保持运行时才会触发。</p>' +
+      '</div></details>' +
+      '<p class="sub owo-aut-edit-note" id="owo-aut-edit-note" hidden>保存后会以新配置重建任务，执行历史会重新开始。</p>' +
+      '<p class="owo-aut-form-status" id="owo-aut-form-status" role="alert" hidden></p>' +
+      '<footer class="owo-aut-form-actions"><p class="sub" data-core-action-hint>连接并授权本地核心后可创建自动化任务。</p>' +
+      '<button type="button" id="owo-aut-cancel" class="owo-aut-ghost">取消</button>' +
+      '<button type="submit" class="owo-aut-primary" id="owo-aut-submit" data-core-action>创建</button></footer>' +
+      '</form></section></dialog>';
   }
 
   /// 右侧空闲时的引导：模板直接填好表单，点一下就能继续改。
@@ -366,7 +478,7 @@ window.OwoPanels.automations = (function () {
       '<div class="owo-aut-idle">' +
       '<div class="owo-aut-idle-icon" aria-hidden="true">' + ICONS.clock + '</div>' +
       '<h3>安排任务</h3>' +
-      '<p>让 OwO 按计划替你做事，定时提醒、自动巡检和周期性任务都可以轻松安排。</p>' +
+      '<p>让 OwO 按计划替你处理持续性的事情：定时提醒、巡检和周期总结。</p>' +
       '<div class="owo-aut-templates">' + cards + '</div></div>';
     if (typeof detail.querySelectorAll === "function") {
       detail.querySelectorAll("[data-aut-template]").forEach(function (button) {
@@ -382,6 +494,8 @@ window.OwoPanels.automations = (function () {
           if (kindSelect) kindSelect.value = "daily";
           syncActionFields();
           syncScheduleFields();
+          editorBaseline = editorSnapshot();
+          if (contentInput) contentInput.focus({ preventScroll: true });
         });
       });
     }
@@ -433,25 +547,26 @@ window.OwoPanels.automations = (function () {
     var desc = task.action && task.action.kind === "reminder" ? "到点向工作台推送一条提醒。" : "到点让 Agent 执行下面的只读任务。";
     detail.innerHTML =
       '<article class="owo-aut-card">' +
-      '<header class="owo-aut-card-head"><div class="owo-aut-card-title"><h3>' + escText(task.name) + '</h3>' +
-      '<p class="sub">' + escText(desc) + '</p></div>' +
-      '<span class="owo-aut-state" data-state="' + (task.enabled ? "enabled" : "paused") + '">' +
-      (task.enabled ? "已开启" : "已暂停") + '</span></header>' +
+      '<header class="owo-aut-card-head"><div class="owo-aut-card-title">' +
+      '<div class="owo-aut-card-kicker"><span class="owo-aut-state" data-state="' + (task.enabled ? "enabled" : "paused") + '">' +
+      (task.enabled ? "已开启" : "已暂停") + '</span><span class="sub">' + escText(desc) + '</span></div>' +
+      '<h3>' + escText(task.name) + '</h3></div>' +
+      '<div class="owo-aut-card-actions">' +
+      '<button type="button" class="owo-aut-ghost" data-aut-detail-edit>编辑</button>' +
+      '<button type="button" class="owo-aut-ghost" data-aut-detail-toggle data-core-action>' + (task.enabled ? "暂停" : "启用") + '</button>' +
+      '<button type="button" class="owo-aut-ghost danger" data-aut-detail-delete data-core-action>删除</button>' +
+      '</div></header>' +
       '<dl class="owo-aut-facts">' +
-      '<div><dt>执行计划</dt><dd title="' + escText(scheduleTitle(task.schedule)) + '">' + escText(describeSchedule(task.schedule)) + '</dd></div>' +
+      '<div><dt>重复</dt><dd title="' + escText(scheduleTitle(task.schedule)) + '">' + escText(describeSchedule(task.schedule)) + '</dd></div>' +
       '<div><dt>下次执行</dt><dd class="panel-num">' + escText(nextRunText(task)) + '</dd></div>' +
-      '<div><dt>上次执行</dt><dd>' + (task.last_run_at ? escText(localTime(task.last_run_at)) : "尚未执行") + '</dd></div>' +
+      '<div><dt>上次执行</dt><dd class="panel-num">' + (task.last_run_at ? escText(localTime(task.last_run_at)) : "尚未执行") + '</dd></div>' +
       '</dl>' +
       '<section class="owo-aut-block"><h4>' + (task.action && task.action.kind === "reminder" ? "提醒内容" : "任务指令") + '</h4>' +
       '<p class="owo-aut-instruction">' + content + '</p></section>' +
       '<section class="owo-aut-block"><div class="owo-aut-block-head"><h4>执行历史</h4>' +
       '<span class="sub">最近 20 次</span></div>' +
       '<ul class="owo-aut-runs" id="owo-aut-detail-runs"><li class="sub">正在加载…</li></ul></section>' +
-      '<footer class="owo-aut-card-actions">' +
-      '<button type="button" class="owo-aut-primary" data-aut-detail-edit>编辑</button>' +
-      '<button type="button" class="owo-aut-ghost" data-aut-detail-toggle data-core-action>' + (task.enabled ? "暂停" : "启用") + '</button>' +
-      '<button type="button" class="owo-aut-ghost danger" data-aut-detail-delete data-core-action>删除</button>' +
-      '</footer></article>';
+      '</article>';
     var controls = rowControls[String(task.id)];
     var toggle = detail.querySelector("[data-aut-detail-toggle]");
     var remove = detail.querySelector("[data-aut-detail-delete]");
@@ -553,23 +668,24 @@ window.OwoPanels.automations = (function () {
   }
 
   /// 下次触发：按调度规则从最近触发时间向前推算，不伪造服务端数据。
-  function nextRunText(task, now) {
-    if (!task.enabled) return "已暂停";
+  /// 返回 { at: 毫秒 } 或 { text: 状态说明 }，列表与详情各自格式化。
+  function nextRunInfo(task, now) {
+    if (!task.enabled) return { text: "已暂停" };
     var schedule = task.schedule;
-    if (!schedule || typeof schedule !== "object") return "时间未知";
+    if (!schedule || typeof schedule !== "object") return { text: "时间未知" };
     var reference = Number.isFinite(now) ? now : Date.now();
     if (schedule.kind === "interval") {
       var every = Number(schedule.every_secs) * 1000;
-      if (!Number.isFinite(every) || every <= 0) return "时间未知";
+      if (!Number.isFinite(every) || every <= 0) return { text: "时间未知" };
       var last = Date.parse(task.last_run_at || "");
-      if (!Number.isFinite(last)) return "启用后开始";
+      if (!Number.isFinite(last)) return { text: "启用后开始" };
       var next = last + every;
       if (next <= reference) next += Math.ceil((reference - next) / every) * every;
-      return localTime(new Date(next).toISOString());
+      return { at: next };
     }
     if (schedule.kind === "daily") {
       var parts = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(schedule.time || ""));
-      if (!parts) return "时间未知";
+      if (!parts) return { text: "时间未知" };
       var candidate;
       if (schedule.timezone === "local") {
         var base = new Date(reference);
@@ -578,19 +694,61 @@ window.OwoPanels.automations = (function () {
           var tomorrow = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1, Number(parts[1]), Number(parts[2]));
           candidate = tomorrow.getTime();
         }
-        return localTime(new Date(candidate).toISOString());
+        return { at: candidate };
       }
       var utcBase = new Date(reference);
       candidate = Date.UTC(utcBase.getUTCFullYear(), utcBase.getUTCMonth(), utcBase.getUTCDate(), Number(parts[1]), Number(parts[2]));
       if (candidate <= reference) candidate += 86400000;
-      return localTime(new Date(candidate).toISOString());
+      return { at: candidate };
     }
     if (schedule.kind === "one_shot") {
       var at = Date.parse(schedule.at || "");
-      if (!Number.isFinite(at)) return "时间未知";
-      return at <= reference ? "已过期" : localTime(schedule.at);
+      if (!Number.isFinite(at)) return { text: "时间未知" };
+      return at <= reference ? { text: "已过期" } : { at: at };
     }
-    return "时间未知";
+    return { text: "时间未知" };
+  }
+
+  function nextRunText(task, now) {
+    var info = nextRunInfo(task, now);
+    return info.at == null ? info.text : localTime(new Date(info.at).toISOString());
+  }
+
+  /// 列表行用的短时间：今天 / 明天 / 10月31日 / 2031年1月2日，均为本地时间。
+  function shortWhen(ms, now) {
+    var date = new Date(ms);
+    if (!Number.isFinite(date.getTime())) return "时间未知";
+    var base = new Date(Number.isFinite(now) ? now : Date.now());
+    var dayMs = 86400000;
+    var startOf = function (d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+    var diff = Math.round((startOf(date) - startOf(base)) / dayMs);
+    var clock = pad(date.getHours()) + ":" + pad(date.getMinutes());
+    if (diff === 0) return "今天 " + clock;
+    if (diff === 1) return "明天 " + clock;
+    if (date.getFullYear() === base.getFullYear()) return (date.getMonth() + 1) + "月" + date.getDate() + "日 " + clock;
+    return date.getFullYear() + "年" + (date.getMonth() + 1) + "月" + date.getDate() + "日";
+  }
+
+  /// 列表行的重复周期：短标签（每天 / 每周 / 每 2 小时 / 单次）；非本地时区的每日任务保留时刻与 UTC。
+  function cycleLabel(schedule) {
+    if (!schedule || typeof schedule !== "object") return "";
+    if (schedule.kind === "interval") {
+      var every = Number(schedule.every_secs);
+      if (every === 86400) return "每天";
+      if (every === 604800) return "每周";
+      if (every === 2592000) return "每月";
+      return formatInterval(every);
+    }
+    if (schedule.kind === "daily") return schedule.timezone === "local" ? "每天" : "每天 " + (schedule.time || "") + " UTC";
+    if (schedule.kind === "one_shot") return "单次";
+    return "";
+  }
+
+  function rowMeta(task, now) {
+    var info = nextRunInfo(task, now);
+    var when = info.at == null ? info.text : shortWhen(info.at, now);
+    var cycle = cycleLabel(task.schedule);
+    return cycle ? when + " · " + cycle : when;
   }
 
   function scheduleTitle(schedule) {
@@ -708,12 +866,19 @@ window.OwoPanels.automations = (function () {
     });
   }
 
-  function appendGroupHeader(title, count, collapsed) {
+  /// 分组标题：「已开启」是静态标签；「已暂停」在有已开启任务时可折叠（默认收起）。
+  function appendGroupHeader(title, count, collapsed, collapsible) {
     var list = el("owo-aut-list");
     var head = document.createElement("li");
     head.className = "owo-aut-group";
+    if (!collapsible) {
+      head.innerHTML = '<span class="owo-aut-group-head is-static"><span>' + escText(title) + '</span>' +
+        '<span class="owo-aut-count panel-num">' + count + '</span></span>';
+      list.appendChild(head);
+      return;
+    }
     head.innerHTML = '<button type="button" class="owo-aut-group-head" aria-expanded="' + String(!collapsed) + '">' +
-      ICONS.chevron + '<span>' + escText(title) + '</span>' +
+      '<span>' + escText(title) + '</span>' + ICONS.chevron +
       '<span class="owo-aut-count panel-num">' + count + '</span></button>';
     head.addEventListener("click", function () {
       pausedOpen = !pausedOpen;
@@ -728,7 +893,7 @@ window.OwoPanels.automations = (function () {
     rowControls = Object.create(null);
     list.innerHTML = "";
     if (!tasks.length) {
-      list.innerHTML = '<li class="owo-aut-empty-list">还没有定时任务<br><span class="sub">右侧挑一个模板，或者点上方新建。</span></li>';
+      list.innerHTML = '<li class="owo-aut-empty-list">还没有定时任务<span class="sub">从右侧模板开始，或点击「新建任务」。</span></li>';
       selectedTaskId = "";
       renderDetail(null);
       return;
@@ -737,13 +902,13 @@ window.OwoPanels.automations = (function () {
     if (!visible.length) { list.innerHTML = '<li class="sub owo-aut-empty-list">没有符合条件的任务</li>'; return; }
     var enabled = visible.filter(function (task) { return task.enabled; });
     var paused = visible.filter(function (task) { return !task.enabled; });
-    var collapsed = !pausedOpen && !taskQuery && enabled.length > 0;
+    var collapsed = !pausedOpen && !taskQuery && taskFilter !== "paused" && enabled.length > 0;
     if (enabled.length) {
-      appendGroupHeader("已开启", enabled.length, false);
+      appendGroupHeader("已开启", enabled.length, false, false);
       enabled.forEach(renderTaskRow);
     }
     if (paused.length) {
-      appendGroupHeader("已暂停", paused.length, collapsed);
+      appendGroupHeader("已暂停", paused.length, collapsed, enabled.length > 0);
       if (!collapsed) paused.forEach(renderTaskRow);
     }
     var selected = cachedTasks.filter(function (item) { return String(item.id) === selectedTaskId; })[0] || null;
@@ -758,9 +923,9 @@ window.OwoPanels.automations = (function () {
     li.setAttribute("data-task-id", String(task.id));
     li.innerHTML =
       '<button type="button" class="owo-aut-row" data-aut-open="' + escText(String(task.id)) + '" aria-pressed="' + (String(task.id) === selectedTaskId) + '">' +
-      '<span class="owo-aut-dot" data-state="' + (task.enabled ? "enabled" : "paused") + '" aria-hidden="true"></span>' +
       '<span class="owo-aut-row-text"><strong>' + escText(task.name) + '</strong>' +
-      '<span class="sub">' + escText(describeSchedule(task.schedule)) + ' · 下次 ' + escText(nextRunText(task)) + '</span></span></button>';
+      '<span class="sub owo-aut-row-meta panel-num" title="' + escText(describeSchedule(task.schedule) + " · 下次 " + nextRunText(task)) + '">' +
+      escText(rowMeta(task)) + '</span></span></button>';
     if (String(task.id) === selectedTaskId) li.classList.add("is-active");
     li.querySelector("[data-aut-open]").addEventListener("click", function () { selectTask(task.id); });
 
@@ -952,7 +1117,7 @@ window.OwoPanels.automations = (function () {
     var submitButton = event.submitter || (form && form.querySelector('button[type="submit"]'));
     activeCreateButton = submitButton;
     var editingId = editingTaskId;
-    setButtonBusy(submitButton, true, editingId ? "保存修改" : "创建任务", "正在保存…");
+    setButtonBusy(submitButton, true, editingId ? "保存" : "创建", "正在保存…");
     try {
       var name = (el("owo-aut-name").value || "").trim();
       var kind = el("owo-aut-kind").value;
@@ -1022,7 +1187,7 @@ window.OwoPanels.automations = (function () {
         creatingTask = false;
         var buttonToRestore = activeCreateButton || submitButton;
         activeCreateButton = null;
-        setButtonBusy(buttonToRestore, false, editingTaskId ? "保存修改" : "创建任务");
+        setButtonBusy(buttonToRestore, false, submitIdleText());
         if (panelMounted && owner !== panelGeneration) await refresh();
       }
     }
@@ -1059,7 +1224,7 @@ window.OwoPanels.automations = (function () {
     var form = el("owo-aut-form"), submitButton = form && form.querySelector('button[type="submit"]');
     if (creatingTask) {
       activeCreateButton = submitButton;
-      setButtonBusy(submitButton, true, "创建任务", "正在创建…");
+      setButtonBusy(submitButton, true, submitIdleText(), "正在保存…");
     }
     form.addEventListener("submit", createTask);
     form.addEventListener("input", captureDraft);
@@ -1070,9 +1235,18 @@ window.OwoPanels.automations = (function () {
     el("owo-aut-kind").addEventListener("change", syncScheduleFields);
     el("owo-aut-action").addEventListener("change", syncActionFields);
     el("owo-aut-new").addEventListener("click", function () { showEditor(true, null); });
-    var collapseButton = el("owo-aut-collapse");
-    if (collapseButton) collapseButton.addEventListener("click", function () { showEditor(false); });
     el("owo-aut-cancel").addEventListener("click", function () { showEditor(false); });
+    el("owo-aut-close").addEventListener("click", function () { showEditor(false); });
+    el("owo-aut-backdrop").addEventListener("click", onBackdropClick);
+    el("owo-aut-editor").addEventListener("keydown", onEditorKeydown);
+    el("owo-aut-editor").addEventListener("cancel", function (event) {
+      event.preventDefault();
+      showEditor(false);
+    });
+    var dialogNode = el("owo-aut-dialog");
+    if (dialogNode) dialogNode.addEventListener("animationend", function () {
+      if (dialogNode.classList) dialogNode.classList.remove("is-nudged");
+    });
     el("owo-aut-tab-tasks").addEventListener("click", function () { selectTab("tasks"); });
     el("owo-aut-tab-reminders").addEventListener("click", function () { selectTab("reminders"); });
     ["tasks", "reminders"].forEach(function (key) {
@@ -1103,12 +1277,14 @@ window.OwoPanels.automations = (function () {
     search.addEventListener("input", function () { taskQuery = search.value; if (tasksAvailable) renderTasks(cachedTasks); });
     filter.addEventListener("change", function () { taskFilter = filter.value; if (tasksAvailable) renderTasks(cachedTasks); });
     var editor = el("owo-aut-editor");
-    if (editor) editor.hidden = !editorOpen;
+    syncEditorSurface(editor);
     el("owo-aut-new").setAttribute("aria-expanded", String(editorOpen));
     selectTab(activeTab);
     syncScheduleFields();
     syncActionFields();
-    setEditorTitle(false);
+    if (!editorOpen) editingTaskId = "";
+    setEditorTitle(!!editingTaskId);
+    editorBaseline = editorOpen ? "" : editorSnapshot();
     var clear = el("owo-aut-clear");
     setButtonBusy(clear, clearingReminders, "清除提醒", "正在清除…");
     clear.addEventListener("click", async function () {

@@ -26,6 +26,8 @@ const CODE_SIDEBAR_PREFIX_HASH = "ff928b316582c870e82a8c3d1c067a20c9056d6aaf854a
 // 这些哈希都对应同一套冻结结构/样式：后者只多了 2026-11-02 的 logo 与
 // UI 精修增量（单独 CSS 文件、不改主结构）。哈希是回退保险，不是禁止增量。
 const ALLOWED_PREFIX_HASHES = new Set([
+  "6a1e2be74d38d6bec4250d69ac106d4cf2d7c9e3b74684a835bf63720f961847", // Flow Studio header and composer controls.
+  "3e2ec7ef66837ed786787f517a28e812dac19c2f048d9aa7c5c5cf46db07b766", // WorkBuddy 风格输入面板与上下文托盘。
   BASELINE_HASH,
   CURRENT_PREFIX_HASH,
   ALIGN_PREFIX_HASH,
@@ -36,6 +38,15 @@ const ALLOWED_PREFIX_HASHES = new Set([
   "21e7103d43b564d1d8849770733fad9661358ce5c4acf822c7bbd5fee34e850a",
   // 2026-11-20 OwOBot 模式：菜单栏新增「返回工作台」按钮。
   "289db7870e72df37ebaf74429361b0b87564ba239a63a9d4197bc71d733697e0",
+  // 对话与工作区分别导航，精简会话头和输入栏。
+  "7664dbf7a6feb2fa0cc5b75a225becf8402f3a7a9ddc1a2980c4b4c54fc3af76",
+  // 会话顶部采用带操作菜单的标题，首页仍有模式入口。
+  "5f839c4f1554af7312ab3b5049f4810cb97618371213150a9bae76fb9d651961",
+  // 2026-11-22 任务中心：四宫格改为任务中心（含角标），工作台二级导航移除，
+  // 设置新增工具与权限、插件与技能、帮助与诊断、高级分类；欢迎区与输入框结构不变。
+  "553a74443651ddaa69df56af609eb001795158c4852dd2d111df3bb5c1a3acfe",
+  // 2026-11-28 设置导航分组与模型配置列表。
+  "a9db82134faf17e4d550af33221cdf5f62426325e8d35093ab7f16563ad60bef",
 ]);
 test("welcome, rail, top bar and composer keep the a01b1bf1 visual baseline", () => {
   const html = read("index.html");
@@ -56,37 +67,47 @@ test("welcome, rail, top bar and composer keep the a01b1bf1 visual baseline", ()
     assert.match(rawPrefix, /id="composerContextTray"/);
   }
 });
-test("retained project filters classify real running and waiting tasks outside the welcome page", () => {
+test("retained task classification separates real running and waiting tasks outside the welcome page", () => {
   const root = {};
   runInNewContext(read("core/task-workbench.js"), root);
-  runInNewContext(read("panels/home.panel.js"), root);
-  const filter = root.OwoPanels.home._test.filterSessions;
+  const filter = (sessions, value, facts) => sessions.filter(item => root.OwoTaskWorkbench.matches(item, value, facts));
   const sessions = [{id:"run",facts:{outcome:"running"}},{id:"wait"},{id:"history"},{id:"chat",mode:"chat"}];
   const facts = {approvals:[{sessionId:"wait"}]};
-  assert.equal(filter(sessions,"",facts), sessions);
+  assert.deepEqual(Array.from(filter(sessions,"",facts), s=>s.id), ["run","wait","history","chat"]);
   assert.deepEqual(Array.from(filter(sessions,"running",facts), s=>s.id), ["run"]);
   assert.deepEqual(Array.from(filter(sessions,"waiting",facts), s=>s.id), ["wait"]);
   assert.deepEqual(Array.from(filter(sessions,"history",facts), s=>s.id), ["history"]);
   assert.deepEqual(Array.from(filter(sessions,"chat",facts), s=>s.id), ["chat"]);
 });
 
-test("project filter changes neither source sessions nor the sidebar and is inert after leaving the panel", async () => {
-  const root = { OwoSessionFacts:{fromDetail:()=>({outcome:"completed"})} };
-  runInNewContext(read("core/task-workbench.js"), root);
-  runInNewContext(read("panels/home.panel.js"), root);
-  const panel = root.OwoPanels.home;
-  const sessions = [{id:"task",title:"Task source"},{id:"chat",title:"Chat source",mode:"chat"}];
-  const host={innerHTML:"",scrollTop:0,setAttribute(){},querySelectorAll:()=>[],contains:()=>false};
-  let requests=0;
-  await panel.mount(host,{esc:String,snapshot:()=>({sessionsKnown:true,sessions}),get:async path=>{
-    requests++; return path==="/teams"?{teams:[]}:path==="/human/inbox"?{items:[]}:{};
-  }});
-  assert.match(host.innerHTML,/Task source/); assert.match(host.innerHTML,/Chat source/);
-  const beforeRequests=requests, change=host.onchange;
-  change({target:{matches:()=>true,value:"chat"}});
-  assert.doesNotMatch(host.innerHTML,/Task source/); assert.match(host.innerHTML,/Chat source/);
-  assert.equal(requests,beforeRequests); assert.equal(sessions.length,2);
-  const filtered=host.innerHTML; panel.dispose();
-  change({target:{matches:()=>true,value:""}});
-  assert.equal(host.innerHTML,filtered); assert.equal(host.onchange,null);
+test("task center project filter changes neither source sessions nor requests and is inert after leaving the page", async () => {
+  const root = {};
+  for (const file of ["core/local-time.js", "core/task-workbench.js", "core/task-center-store.js", "panels/task-center.panel.js"]) runInNewContext(read(file), root);
+  const sessions = [
+    {id:"a",title:"OwO task",mode:"agent",workspace:"D:\\OwO",active_turn_id:"t1"},
+    {id:"b",title:"Other task",mode:"agent",workspace:"E:/other",active_turn_id:"t2"},
+  ];
+  let requests = 0;
+  const store = root.OwoTaskCenterStore.createTaskCenterStore({ workbench: root.OwoTaskWorkbench, taskApi: { list: async () => ({ tasks: [] }) },
+    get: async path => { requests++; return path === "/approvals/pending" ? { pending: [] } : path === "/human/inbox" ? { items: [] } : { teams: [] }; },
+    facts: () => ({ sessions }) });
+  await store.refresh();
+  const listeners = {};
+  const host = { innerHTML:"", scrollTop:0, setAttribute(){}, querySelector:()=>null, querySelectorAll:()=>[], contains:()=>true,
+    addEventListener:(k,f)=>{listeners[k]=f;}, removeEventListener:(k,f)=>{if(listeners[k]===f)delete listeners[k];} };
+  const panel = root.OwoPanels["task-center"];
+  panel._test.reset();
+  await panel.mount(host, { taskCenter: store, esc: String });
+  assert.match(host.innerHTML, /OwO task/); assert.match(host.innerHTML, /Other task/);
+  const before = requests, change = listeners.change;
+  const key = root.OwoTaskWorkbench.projectKey("E:/other");
+  change({ target: { hasAttribute: name => name === "data-tc-project", value: key } });
+  assert.doesNotMatch(host.innerHTML, /OwO task/); assert.match(host.innerHTML, /Other task/);
+  assert.equal(requests, before); assert.equal(sessions.length, 2); assert.equal(sessions[0].title, "OwO task");
+  const filtered = host.innerHTML;
+  panel.dispose();
+  change({ target: { hasAttribute: () => true, value: "" } });
+  assert.equal(host.innerHTML, filtered);
+  assert.equal(listeners.change, undefined);
+  panel._test.reset();
 });

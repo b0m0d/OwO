@@ -1,4 +1,4 @@
-use super::handlers::turn_replay_state;
+use super::handlers::{build_error_turn_stats, turn_replay_state, turn_stats_on_error_enabled};
 use super::queue::*;
 use owo_agent_protocol::{CompletionStatusV1, SseEvent, TurnEventRecord, TurnReplayState};
 use std::sync::{Arc, Weak};
@@ -220,6 +220,87 @@ fn replay_page_without_more_data_reports_interrupted_and_failures_are_terminal()
     )];
     assert_eq!(
         turn_replay_state(&failed, false, false),
+        TurnReplayState::Failed
+    );
+}
+
+#[test]
+fn turn_stats_on_error_default_is_disabled_and_opt_in_builds_partial_stats() {
+    let prev = std::env::var("OWO_TURN_STATS_ON_ERROR").ok();
+    std::env::remove_var("OWO_TURN_STATS_ON_ERROR");
+    assert!(!turn_stats_on_error_enabled());
+
+    std::env::set_var("OWO_TURN_STATS_ON_ERROR", "1");
+    assert!(turn_stats_on_error_enabled());
+    match prev {
+        Some(val) => std::env::set_var("OWO_TURN_STATS_ON_ERROR", val),
+        None => std::env::remove_var("OWO_TURN_STATS_ON_ERROR"),
+    }
+
+    let recorded = vec![
+        owo_agent_core::ModelCallRecord {
+            metadata: owo_agent_core::gateway::ModelCallMetadata {
+                request_id: Some("req-1".into()),
+                model: Some("fixture-model".into()),
+                usage: Some(owo_agent_core::TokenUsage {
+                    prompt_tokens: 120,
+                    completion_tokens: 30,
+                    total_tokens: 150,
+                }),
+                latency_ms: Some(420),
+            },
+            succeeded: true,
+        },
+        owo_agent_core::ModelCallRecord {
+            metadata: owo_agent_core::gateway::ModelCallMetadata {
+                request_id: None,
+                model: Some("fixture-model".into()),
+                usage: None,
+                latency_ms: Some(5000),
+            },
+            succeeded: false,
+        },
+    ];
+    let stats_event =
+        build_error_turn_stats(&recorded, 4, 5420, CompletionStatusV1::Unverified, None);
+    match &stats_event {
+        SseEvent::TurnStats {
+            steps,
+            duration_ms,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            completion_status,
+            model_calls,
+            ..
+        } => {
+            assert_eq!(*steps, 4);
+            assert_eq!(*duration_ms, 5420);
+            assert_eq!(*prompt_tokens, 120);
+            assert_eq!(*completion_tokens, 30);
+            assert_eq!(*total_tokens, 150);
+            assert_eq!(*completion_status, CompletionStatusV1::Unverified);
+            assert_eq!(model_calls.len(), 2);
+            assert!(model_calls[0].succeeded);
+            assert!(!model_calls[1].succeeded);
+        }
+        other => panic!("expected TurnStats, got {other:?}"),
+    }
+
+    // Emitting TurnStats before TurnFailed must still report TurnReplayState::Failed.
+    let error_events = vec![
+        replay_record(10, stats_event),
+        replay_record(
+            11,
+            SseEvent::TurnFailed {
+                message: "turn/watchdog_timeout".into(),
+                completion_status: CompletionStatusV1::Unverified,
+                completion_record: None,
+            },
+        ),
+    ];
+    assert_eq!(
+        turn_replay_state(&error_events, false, false),
         TurnReplayState::Failed
     );
 }

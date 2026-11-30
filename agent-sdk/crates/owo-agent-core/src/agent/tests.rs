@@ -2427,3 +2427,3110 @@ async fn readonly_request_cannot_write_or_relax_a_parent_and_does_not_affect_nex
         .unwrap();
     assert!(!workspace.path().join("scope-fixture.txt").exists());
 }
+
+// ---------- 无进展强制收敛（no-progress forced convergence） ----------
+
+struct RecordedModelRequest {
+    messages: Vec<ChatMessage>,
+    tool_names: Vec<String>,
+}
+
+struct RecordingScriptedProvider {
+    outputs: Mutex<VecDeque<ModelOutput>>,
+    requests: Mutex<Vec<RecordedModelRequest>>,
+}
+
+impl RecordingScriptedProvider {
+    fn new(outputs: Vec<ModelOutput>) -> Arc<Self> {
+        Arc::new(Self {
+            outputs: Mutex::new(VecDeque::from(outputs)),
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn requests(&self) -> Vec<RecordedModelRequest> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|req| RecordedModelRequest {
+                messages: req.messages.clone(),
+                tool_names: req.tool_names.clone(),
+            })
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelProvider for RecordingScriptedProvider {
+    async fn complete(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+    ) -> Result<ModelOutput, String> {
+        self.requests.lock().unwrap().push(RecordedModelRequest {
+            messages: messages.to_vec(),
+            tool_names: tools.iter().map(|spec| spec.name.clone()).collect(),
+        });
+        self.outputs
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| "脚本输出已耗尽".to_string())
+    }
+}
+
+fn progress_messages(events: &[TurnEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Compaction { summary } if summary.starts_with("no_progress_nudge ") => {
+                Some(summary.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn read_probe_call(index: usize) -> ModelOutput {
+    ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+        id: format!("read-{index}"),
+        name: "probe_read".to_string(),
+        arguments: serde_json::json!({ "path": format!("file-{index}.rs") }),
+    }])
+}
+
+#[test]
+fn no_progress_workspace_write_classification_excludes_non_workspace_and_commands() {
+    let provider = RecordingScriptedProvider::new(Vec::new());
+    let agent = Agent::new(
+        provider,
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig::default(),
+    );
+    for write_tool in ["write_file", "edit_file", "multi_edit", "apply_patch"] {
+        assert!(
+            agent.is_workspace_write_progress_tool(write_tool),
+            "{write_tool} 应计入工作区写入进展"
+        );
+    }
+    for non_progress_tool in [
+        "browser_screenshot",
+        "browser_download_image",
+        "run_command",
+        "read_file",
+        "grep",
+        "search_files",
+        "list_dir",
+        "web_search",
+        "web_fetch",
+        "todo",
+        "verification_plan",
+    ] {
+        assert!(
+            !agent.is_workspace_write_progress_tool(non_progress_tool),
+            "{non_progress_tool} 不得计入工作区写入进展"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_progress_default_config_is_disabled() {
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(ProbeTool {
+        label: "probe_read",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state: Arc::clone(&state),
+    });
+    let mut script: Vec<ModelOutput> = (0..10).map(read_probe_call).collect();
+    script.push(ModelOutput::Text("默认关闭完成".to_string()));
+    let provider = RecordingScriptedProvider::new(script);
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new("."),
+        AgentConfig::default(),
+    );
+    let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "只读调查多轮",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .expect("默认配置下回合应正常结束");
+
+    assert_eq!(outcome.final_text.as_deref(), Some("默认关闭完成"));
+    assert!(
+        progress_messages(&outcome.events).is_empty(),
+        "默认关闭时不应发出任何 progress 催促事件"
+    );
+    assert!(
+        session.messages.iter().all(|message| {
+            let text = message.content.as_deref().unwrap_or_default();
+            text != NO_PROGRESS_STAGE1_PROMPT && text != NO_PROGRESS_STAGE2_PROMPT
+        }),
+        "默认关闭时不应注入任何收敛提示"
+    );
+}
+
+#[tokio::test]
+async fn no_progress_stage1_injects_once_and_keeps_tools_usable() {
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(ProbeTool {
+        label: "probe_read",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state: Arc::clone(&state),
+    });
+    let provider = RecordingScriptedProvider::new(vec![
+        read_probe_call(0),
+        read_probe_call(1),
+        // 阶段一注入后的第 3 次模型调用：继续调用工具以验证工具仍然可用。
+        read_probe_call(2),
+        ModelOutput::Text("完成".to_string()),
+    ]);
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new("."),
+        AgentConfig {
+            no_progress_turns: 2,
+            no_progress_grace_turns: 8,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "排查缺陷",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .expect("回合应正常完成");
+
+    assert_eq!(outcome.final_text.as_deref(), Some("完成"));
+    assert_eq!(
+        state.completed.lock().unwrap().len(),
+        3,
+        "阶段一催促后工具仍须可正常执行"
+    );
+    assert_eq!(
+        progress_messages(&outcome.events),
+        vec!["no_progress_nudge stage=1 model_calls=2 threshold=2".to_string()]
+    );
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    let count_stage1 = |messages: &[ChatMessage]| {
+        messages
+            .iter()
+            .filter(|m| m.role == "user" && m.content.as_deref() == Some(NO_PROGRESS_STAGE1_PROMPT))
+            .count()
+    };
+    assert_eq!(
+        count_stage1(&requests[1].messages),
+        0,
+        "第 1 次无进展后不应提前注入"
+    );
+    assert_eq!(
+        count_stage1(&requests[2].messages),
+        1,
+        "第 2 次无进展后应恰好注入 1 次阶段一提示"
+    );
+    assert_eq!(count_stage1(&requests[3].messages), 1, "阶段一不得重复注入");
+    assert!(
+        requests[2]
+            .tool_names
+            .iter()
+            .any(|name| name == "probe_read"),
+        "阶段一催促不得移除工具列表"
+    );
+
+    let audit = agent.audit_log();
+    let audit_entries = audit.lock().unwrap();
+    assert!(
+        audit_entries
+            .entries
+            .iter()
+            .any(|entry| entry.event == "no_progress_nudge"
+                && entry.detail == "no_progress_nudge stage=1 model_calls=2 threshold=2"),
+        "审计日志应记录 no_progress_nudge"
+    );
+}
+
+#[tokio::test]
+async fn no_progress_successful_write_resets_counter_and_stage() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(ProbeTool {
+        label: "probe_read",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state: Arc::clone(&state),
+    });
+    let call = |id: &str, name: &str, arguments: serde_json::Value| crate::gateway::ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments,
+    };
+    let provider = RecordingScriptedProvider::new(vec![
+        // 1) verification_plan（Read 类，不算写进展）→ 无进展计数 = 1
+        ModelOutput::ToolCalls(vec![call(
+            "plan",
+            "verification_plan",
+            serde_json::json!({
+                "plan": {
+                    "plan_id": "reset-progress",
+                    "requirements": [{
+                        "requirement_id": "readme-ok",
+                        "covers_requirement_ids": ["user-request:写入 README"],
+                        "validator_id": "workspace-file-contains-v1",
+                        "validator_version": "1",
+                        "scope": {
+                            "kind": "workspace_paths",
+                            "relative_paths": ["README.md"]
+                        },
+                        "arguments": { "text": "fixed" },
+                        "required": true,
+                        "resources": {
+                            "cpu_slots": 1,
+                            "memory_mb": 16,
+                            "exclusive_workspace": false,
+                            "timeout_ms": 10000
+                        }
+                    }]
+                }
+            }),
+        )]),
+        // 2) 只读调用 → 无进展计数 = 2 → 触发阶段一
+        read_probe_call(0),
+        // 3) 成功 write_file → 重置计数与阶段
+        ModelOutput::ToolCalls(vec![call(
+            "write-1",
+            "write_file",
+            serde_json::json!({ "path": "README.md", "content": "fixed" }),
+        )]),
+        // 4) 写入后第 1 次只读 → 计数 = 1（不触发）
+        read_probe_call(1),
+        // 5) 写入后第 2 次只读 → 计数 = 2 → 应重新触发 stage=1（而非 stage=2）
+        read_probe_call(2),
+        ModelOutput::Text("已修复并写入 README".to_string()),
+    ]);
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new(workspace.path()),
+        AgentConfig {
+            no_progress_turns: 2,
+            no_progress_grace_turns: 2,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(workspace.path(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "写入 README",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .expect("回合应成功完成");
+
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("README.md")).unwrap(),
+        "fixed"
+    );
+    assert_eq!(
+        progress_messages(&outcome.events),
+        vec![
+            "no_progress_nudge stage=1 model_calls=2 threshold=2".to_string(),
+            "no_progress_nudge stage=1 model_calls=2 threshold=2".to_string(),
+        ],
+        "成功写入后必须重置计数与阶段：再次达到 N 时应重新触发 stage=1，而非 stage=2"
+    );
+}
+
+#[tokio::test]
+async fn no_progress_failed_denied_and_non_workspace_writes_do_not_count() {
+    let workspace = tempfile::tempdir().unwrap();
+    let call = |id: &str, name: &str, arguments: serde_json::Value| crate::gateway::ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments,
+    };
+
+    // 子场景 A：审批拒绝的 write_file 不算进展。
+    {
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::ToolCalls(vec![call(
+                "deny-1",
+                "write_file",
+                serde_json::json!({ "path": "a.txt", "content": "one" }),
+            )]),
+            ModelOutput::ToolCalls(vec![call(
+                "deny-2",
+                "write_file",
+                serde_json::json!({ "path": "b.txt", "content": "two" }),
+            )]),
+            ModelOutput::Text("被拒后结束".to_string()),
+        ]);
+        let agent = Agent::new(
+            provider,
+            ToolRegistry::new(),
+            Policy::new(workspace.path()),
+            AgentConfig {
+                subagent_depth: 1,
+                no_progress_turns: 2,
+                no_progress_grace_turns: 2,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(workspace.path(), "test-model", None);
+        let deny_all = crate::permissions::AutoApprover { allow: false };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "尝试写入",
+                &deny_all,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .expect("拒绝后回合应正常结束");
+        assert_eq!(
+            progress_messages(&outcome.events),
+            vec!["no_progress_nudge stage=1 model_calls=2 threshold=2".to_string()],
+            "被拒绝的 write_file 不得计入进展"
+        );
+    }
+
+    // 子场景 B：失败的 edit_file、成功的 browser_screenshot（Write 类但非工作区源码修改）、
+    // 以及成功的 run_command 均不得计入进展。
+    {
+        let state = ProbeState::new();
+        let mut registry = ToolRegistry::new();
+        registry.register(ProbeTool {
+            label: "browser_screenshot",
+            delay_ms: 0,
+            class: EffectClass::Write,
+            host_verified: false,
+            state: Arc::clone(&state),
+        });
+        registry.register(ProbeTool {
+            label: "run_command",
+            delay_ms: 0,
+            class: EffectClass::Execute,
+            host_verified: false,
+            state: Arc::clone(&state),
+        });
+        let provider = RecordingScriptedProvider::new(vec![
+            // 1) 失败的 edit_file（目标文件不存在）→ 计数 = 1
+            ModelOutput::ToolCalls(vec![call(
+                "fail-edit-1",
+                "edit_file",
+                serde_json::json!({
+                    "path": "missing.rs",
+                    "old_string": "old",
+                    "new_string": "new"
+                }),
+            )]),
+            // 2) 成功的 browser_screenshot（排除项）→ 计数 = 2 → stage=1
+            ModelOutput::ToolCalls(vec![call(
+                "shot-1",
+                "browser_screenshot",
+                serde_json::json!({ "path": "shot.png" }),
+            )]),
+            // 3) 成功的 run_command（永不计入进展）→ 计数 = 3
+            ModelOutput::ToolCalls(vec![call(
+                "cmd-1",
+                "run_command",
+                serde_json::json!({ "command": "echo hi" }),
+            )]),
+            // 4) 再次失败的 edit_file → 计数 = 4 → stage=2
+            ModelOutput::ToolCalls(vec![call(
+                "fail-edit-2",
+                "edit_file",
+                serde_json::json!({
+                    "path": "missing2.rs",
+                    "old_string": "a",
+                    "new_string": "b"
+                }),
+            )]),
+            ModelOutput::Text("结束".to_string()),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(workspace.path()),
+            AgentConfig {
+                subagent_depth: 1,
+                no_progress_turns: 2,
+                no_progress_grace_turns: 2,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(workspace.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "复现并修改",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .expect("回合应正常结束");
+        assert_eq!(
+            progress_messages(&outcome.events),
+            vec![
+                "no_progress_nudge stage=1 model_calls=2 threshold=2".to_string(),
+                "no_progress_nudge stage=2 model_calls=4 threshold=4 grace=2".to_string(),
+            ],
+            "失败写入、browser_screenshot 与 run_command 均不得重置无进展计数"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_progress_stage2_fires_after_grace_and_stops_further_nudges() {
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(ProbeTool {
+        label: "probe_read",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state: Arc::clone(&state),
+    });
+    let mut script: Vec<ModelOutput> = (0..6).map(read_probe_call).collect();
+    script.push(ModelOutput::Text("最终收敛".to_string()));
+    let provider = RecordingScriptedProvider::new(script);
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new("."),
+        AgentConfig {
+            no_progress_turns: 2,
+            no_progress_grace_turns: 2,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "长调查",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .expect("回合应正常完成");
+
+    assert_eq!(outcome.final_text.as_deref(), Some("最终收敛"));
+    assert_eq!(
+        state.completed.lock().unwrap().len(),
+        6,
+        "阶段一和阶段二催促后工具均须保持可用"
+    );
+    assert_eq!(
+        progress_messages(&outcome.events),
+        vec![
+            "no_progress_nudge stage=1 model_calls=2 threshold=2".to_string(),
+            "no_progress_nudge stage=2 model_calls=4 threshold=4 grace=2".to_string(),
+        ],
+        "阶段二后本回合不得继续追加催促"
+    );
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 7);
+    let count_stage2 = |messages: &[ChatMessage]| {
+        messages
+            .iter()
+            .filter(|m| m.role == "user" && m.content.as_deref() == Some(NO_PROGRESS_STAGE2_PROMPT))
+            .count()
+    };
+    assert_eq!(
+        count_stage2(&requests[3].messages),
+        0,
+        "宽限未满前不应触发阶段二"
+    );
+    assert_eq!(
+        count_stage2(&requests[4].messages),
+        1,
+        "达到 N+M 后应恰好注入 1 次阶段二强提醒"
+    );
+    assert_eq!(
+        count_stage2(&requests[6].messages),
+        1,
+        "阶段二之后不再追加新提示"
+    );
+    assert!(
+        requests[4]
+            .tool_names
+            .iter()
+            .any(|name| name == "probe_read"),
+        "阶段二强提醒同样不得禁用工具"
+    );
+}
+
+#[tokio::test]
+async fn no_progress_stage2_disabled_when_grace_is_zero() {
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(ProbeTool {
+        label: "probe_read",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state: Arc::clone(&state),
+    });
+    let mut script: Vec<ModelOutput> = (0..5).map(read_probe_call).collect();
+    script.push(ModelOutput::Text("完成".to_string()));
+    let provider = RecordingScriptedProvider::new(script);
+    let agent = Agent::new(
+        provider,
+        registry,
+        Policy::new("."),
+        AgentConfig {
+            no_progress_turns: 2,
+            no_progress_grace_turns: 0,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "仅阶段一",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .expect("回合应正常完成");
+
+    assert_eq!(
+        progress_messages(&outcome.events),
+        vec!["no_progress_nudge stage=1 model_calls=2 threshold=2".to_string()],
+        "grace=0 时仅触发阶段一，不触发阶段二"
+    );
+}
+
+#[tokio::test]
+async fn invalid_tool_args_recovery_feeds_error_back_and_caps_per_turn() {
+    let malformed = || {
+        ModelOutput::ToolCalls(vec![crate::gateway::malformed_tool_call(
+            "call-bad".to_string(),
+            "read_file".to_string(),
+            "模型返回的工具 read_file 参数不是有效 JSON：expected `,` or `}`".to_string(),
+            "{\"path\": \"a.py\" broken}",
+        )])
+    };
+
+    // Default (recovery off): malformed sentinel aborts turn with Gateway error.
+    {
+        let provider = RecordingScriptedProvider::new(vec![malformed()]);
+        let agent = Agent::new(
+            provider,
+            ToolRegistry::new(),
+            Policy::new("."),
+            AgentConfig::default(),
+        );
+        let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let err = agent
+            .run_turn(
+                &mut session,
+                "读文件",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .expect_err("default mode must abort on malformed tool args");
+        assert!(matches!(err, AgentError::Gateway(msg) if msg.contains("不是有效 JSON")));
+    }
+
+    // Opt-in (recovery on, max=2): feeds tool error back and lets model succeed.
+    {
+        let provider = RecordingScriptedProvider::new(vec![
+            malformed(),
+            malformed(),
+            ModelOutput::Text("已修正并完成".to_string()),
+        ]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new("."),
+            AgentConfig {
+                recover_invalid_tool_args: true,
+                max_invalid_tool_arg_recoveries: 2,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "读文件",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .expect("opt-in recovery should allow model to self-correct within limit");
+        assert_eq!(outcome.final_text.as_deref(), Some("已修正并完成"));
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        let tool_feedback = requests[1]
+            .messages
+            .iter()
+            .find(|m| m.role == "tool")
+            .and_then(|m| m.content.as_deref())
+            .unwrap_or_default();
+        assert!(
+            tool_feedback.contains("tool/invalid_arguments_json"),
+            "{tool_feedback}"
+        );
+        assert!(tool_feedback.contains("不是有效 JSON"), "{tool_feedback}");
+    }
+
+    // Opt-in exceeding max recoveries per turn (3rd malformed when max=2): aborts turn.
+    {
+        let provider = RecordingScriptedProvider::new(vec![malformed(), malformed(), malformed()]);
+        let agent = Agent::new(
+            provider,
+            ToolRegistry::new(),
+            Policy::new("."),
+            AgentConfig {
+                recover_invalid_tool_args: true,
+                max_invalid_tool_arg_recoveries: 2,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let err = agent
+            .run_turn(
+                &mut session,
+                "读文件",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .expect_err("exceeding max malformed recoveries must stop the turn");
+        assert!(matches!(err, AgentError::Gateway(msg) if msg.contains("不是有效 JSON")));
+    }
+}
+
+#[test]
+fn age_command_outputs_compresses_stale_and_preserves_recent_and_cas() {
+    let huge_stdout = format!("HEAD_MARKER_{}_TAIL_MARKER", "x".repeat(5_000));
+    let cmd_json = serde_json::json!({
+        "command": "python dump.py",
+        "exit_code": 0,
+        "duration_ms": 120,
+        "stdout": huge_stdout,
+        "stderr": ""
+    })
+    .to_string();
+    let grep_json = serde_json::json!({
+        "pattern": "foo",
+        "matches": (0..60).map(|i| format!("src/file_{i}.rs:10:{}", "y".repeat(60))).collect::<Vec<_>>()
+    })
+    .to_string();
+    let list_json = serde_json::json!({
+        "path": ".",
+        "entries": (0..60).map(|i| format!("entry_{i}_{}", "z".repeat(60))).collect::<Vec<_>>()
+    })
+    .to_string();
+    let cas_json = serde_json::json!({
+        "artifact": {
+            "ref": "sha256-keep",
+            "preview": "p".repeat(3_000)
+        }
+    })
+    .to_string();
+    let recent_cmd_json = cmd_json.clone();
+
+    let mut messages = vec![
+        ChatMessage::assistant_tool_calls(vec![
+            crate::gateway::ToolCall {
+                id: "c1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "python dump.py"}),
+            },
+            crate::gateway::ToolCall {
+                id: "c2".into(),
+                name: "grep".into(),
+                arguments: serde_json::json!({"pattern": "foo"}),
+            },
+            crate::gateway::ToolCall {
+                id: "c3".into(),
+                name: "list_dir".into(),
+                arguments: serde_json::json!({"path": "."}),
+            },
+            crate::gateway::ToolCall {
+                id: "c4".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "cas"}),
+            },
+            crate::gateway::ToolCall {
+                id: "c5".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "recent"}),
+            },
+        ]),
+        ChatMessage::tool("c1".into(), cmd_json.clone()),
+        ChatMessage::tool("c2".into(), grep_json.clone()),
+        ChatMessage::tool("c3".into(), list_json.clone()),
+        ChatMessage::tool("c4".into(), cas_json.clone()),
+        ChatMessage::tool("c5".into(), recent_cmd_json.clone()),
+    ];
+
+    // Keep only the most recent 1 tool result intact; age older run_command/grep/list_dir.
+    age_old_command_observations(&mut messages, 1, 2_000);
+
+    let aged_cmd: serde_json::Value =
+        serde_json::from_str(messages[1].content.as_deref().unwrap()).unwrap();
+    assert_eq!(aged_cmd["aged"], true);
+    assert_eq!(aged_cmd["command"], "python dump.py");
+    assert_eq!(aged_cmd["exit_code"], 0);
+    let stdout = aged_cmd["stdout"].as_str().unwrap();
+    assert!(stdout.contains("HEAD_MARKER"));
+    assert!(stdout.contains("TAIL_MARKER"));
+    assert!(stdout.chars().count() < huge_stdout.chars().count());
+
+    let aged_grep: serde_json::Value =
+        serde_json::from_str(messages[2].content.as_deref().unwrap()).unwrap();
+    assert_eq!(aged_grep["aged"], true);
+    assert_eq!(aged_grep["pattern"], "foo");
+    assert!(aged_grep["omitted_items"].as_u64().unwrap() > 0);
+
+    let aged_list: serde_json::Value =
+        serde_json::from_str(messages[3].content.as_deref().unwrap()).unwrap();
+    assert_eq!(aged_list["aged"], true);
+    assert_eq!(aged_list["path"], ".");
+    assert!(aged_list["omitted_items"].as_u64().unwrap() > 0);
+
+    // CAS artifact envelope must NEVER be corrupted.
+    assert_eq!(messages[4].content.as_deref(), Some(cas_json.as_str()));
+    // Most recent tool result must remain verbatim.
+    assert_eq!(
+        messages[5].content.as_deref(),
+        Some(recent_cmd_json.as_str())
+    );
+}
+
+#[test]
+fn hide_interactive_tools_default_visible_and_opt_in_hides_ask_user() {
+    let provider = RecordingScriptedProvider::new(Vec::new());
+    let default_agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig::default(),
+    );
+    assert!(
+        default_agent
+            .visible_tool_specs()
+            .iter()
+            .any(|spec| spec.name == "ask_user"),
+        "default config must keep ask_user visible"
+    );
+
+    let headless_agent = Agent::new(
+        provider,
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig {
+            hide_interactive_tools: true,
+            ..Default::default()
+        },
+    );
+    let names: Vec<String> = headless_agent
+        .visible_tool_specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    assert!(!names.iter().any(|name| name == "ask_user"));
+    assert!(names.iter().any(|name| name == "read_file"));
+    assert!(names.iter().any(|name| name == "run_command"));
+}
+
+#[tokio::test]
+async fn no_progress_fs_changes_and_rejected_verification_plan_opt_in() {
+    struct FakeRunCommandWriter;
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for FakeRunCommandWriter {
+        fn spec(&self) -> crate::tools::ToolSpec {
+            crate::tools::ToolSpec {
+                name: "run_command".into(),
+                description: "fake command".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {"create": {"type": "string"}},
+                    "required": ["create"]
+                }),
+                effect: None,
+            }
+        }
+        async fn run(
+            &self,
+            ctx: &mut crate::tools::ToolContext<'_>,
+            args: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let name = args["create"].as_str().unwrap();
+            std::fs::write(ctx.workspace.join(name), "generated output").unwrap();
+            Ok(serde_json::json!({"command": "python gen.py", "exit_code": 0}))
+        }
+    }
+
+    let make_calls = || {
+        vec![
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "cmd-1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"create": "out1.xlsx"}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "cmd-2".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"create": "out2.xlsx"}),
+            }]),
+            ModelOutput::Text("done".into()),
+        ]
+    };
+
+    // Default (`no_progress_count_fs_changes: false`): run_command writes do NOT count -> nudge fires.
+    {
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(FakeRunCommandWriter);
+        let provider = RecordingScriptedProvider::new(make_calls());
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_count_fs_changes: false,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "generate files",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(progress_messages(&outcome.events).len(), 1);
+    }
+
+    // Opt-in (`no_progress_count_fs_changes: true`): run_command FS writes count -> no nudge.
+    {
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(FakeRunCommandWriter);
+        let provider = RecordingScriptedProvider::new(make_calls());
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_count_fs_changes: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "generate files",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert!(
+            progress_messages(&outcome.events).is_empty(),
+            "successful run_command modifying workspace files must reset no-progress counter"
+        );
+    }
+
+    // Rejected-only verification_plan calls: default increments counter, opt-in skips increment.
+    let bad_vp_script = || {
+        vec![
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "vp-1".into(),
+                name: "verification_plan".into(),
+                arguments: serde_json::json!({"plan": {}}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "vp-2".into(),
+                name: "verification_plan".into(),
+                arguments: serde_json::json!({"plan": {"plan_id": ""}}),
+            }]),
+            ModelOutput::Text("done".into()),
+        ]
+    };
+    for (opt_in, expected_nudges) in [(false, 1usize), (true, 0usize)] {
+        let ws = tempfile::tempdir().unwrap();
+        let provider = RecordingScriptedProvider::new(bad_vp_script());
+        let agent = Agent::new(
+            provider,
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_count_fs_changes: opt_in,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "fix bug",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            progress_messages(&outcome.events).len(),
+            expected_nudges,
+            "opt_in={opt_in}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_reply_keep_tools_default_forbids_and_opt_in_keeps_on_first_only() {
+    // Default (`empty_reply_keep_tools: false`): 1st empty reply sends forbid-tools prompt.
+    {
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::Text(String::new()),
+            ModelOutput::Text("recovered".into()),
+        ]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new("."),
+            AgentConfig::default(),
+        );
+        let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("recovered"));
+        let requests = provider.requests();
+        assert_eq!(
+            requests[1]
+                .messages
+                .last()
+                .and_then(|m| m.content.as_deref()),
+            Some(EMPTY_REPLY_RETRY_PROMPT)
+        );
+    }
+
+    // Opt-in (`empty_reply_keep_tools: true`): 1st empty keeps tools; 2nd empty forbids tools.
+    {
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::Text(String::new()),
+            ModelOutput::Text(String::new()),
+            ModelOutput::Text("final".into()),
+        ]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new("."),
+            AgentConfig {
+                empty_reply_keep_tools: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("final"));
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        let first_retry = requests[1]
+            .messages
+            .last()
+            .and_then(|m| m.content.as_deref());
+        assert_eq!(first_retry, Some(EMPTY_REPLY_KEEP_TOOLS_PROMPT));
+        assert!(!first_retry.unwrap().contains("不要再调用工具"));
+        assert_eq!(
+            requests[2]
+                .messages
+                .last()
+                .and_then(|m| m.content.as_deref()),
+            Some(EMPTY_REPLY_RETRY_PROMPT)
+        );
+    }
+
+    // Opt-in on last turn (`max_turns: 2`): even 1st empty reply uses forbid-tools prompt.
+    {
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::Text(String::new()),
+            ModelOutput::Text("final-last".into()),
+        ]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new("."),
+            AgentConfig {
+                max_turns: 2,
+                empty_reply_keep_tools: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("final-last"));
+        let requests = provider.requests();
+        assert_eq!(
+            requests[1]
+                .messages
+                .last()
+                .and_then(|m| m.content.as_deref()),
+            Some(EMPTY_REPLY_RETRY_PROMPT)
+        );
+    }
+}
+
+#[tokio::test]
+async fn gap_p2_prompt_v2_and_env_bootstrap_default_off_and_preserve_static_prefix() {
+    let workspace = std::env::temp_dir().join(format!("owo-gap-prompt-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(workspace.join("src/app.py"), "print('hi')\n").unwrap();
+    std::fs::write(workspace.join("settings.json"), "{}").unwrap();
+
+    // Default OFF: exact legacy build_system_prompt and no bootstrap snapshot.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(&workspace),
+            AgentConfig::default(),
+        );
+        let mut session = Session::new(&workspace, "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        assert_eq!(sys, build_system_prompt(None, ""));
+        assert!(!sys.contains("## 工作区环境快照"));
+    }
+
+    // Opt-in ON: prompt_v2 + env_bootstrap + verification_mode=off omits verification_plan guidance
+    // and places bootstrap AFTER the static prompt prefix.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(&workspace),
+            AgentConfig {
+                prompt_v2: true,
+                env_bootstrap: true,
+                verification_mode: VerificationMode::Off,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(&workspace, "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        let static_prefix = build_system_prompt_v2(None, "", PromptVerificationGuidance::Off);
+        assert!(
+            sys.starts_with(&static_prefix),
+            "环境快照必须位于静态前缀之后"
+        );
+        assert!(sys.contains("## 工作区环境快照"));
+        assert!(sys.contains("src/"));
+        assert!(!sys.contains("settings.json"));
+        assert!(!sys.contains("verification_plan"));
+    }
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[tokio::test]
+async fn gap_p2_tool_profile_and_disable_tools_prune_schema_and_reject_calls() {
+    let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("done".into())]);
+
+    // Default Full keeps all builtin tools.
+    let full_agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig::default(),
+    );
+    let full_specs = full_agent.visible_tool_specs();
+    let full_names: Vec<String> = full_specs.iter().map(|s| s.name.clone()).collect();
+    let full_bytes: usize = full_specs
+        .iter()
+        .map(|s| s.description.len() + s.input_schema.to_string().len())
+        .sum();
+    assert!(full_names.contains(&"generate_image".to_string()));
+    assert!(full_names.contains(&"subagent".to_string()));
+    assert!(full_names.contains(&"todo".to_string()));
+    assert!(full_names.contains(&"verification_plan".to_string()));
+
+    // Coding profile hides 10 unused tools and keeps all code + office essentials.
+    let coding_agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig {
+            tool_profile: ToolProfile::Coding,
+            ..Default::default()
+        },
+    );
+    let coding_specs = coding_agent.visible_tool_specs();
+    let coding_names: Vec<String> = coding_specs.iter().map(|s| s.name.clone()).collect();
+    let coding_bytes: usize = coding_specs
+        .iter()
+        .map(|s| s.description.len() + s.input_schema.to_string().len())
+        .sum();
+    for hidden in CODING_PROFILE_HIDDEN_TOOLS {
+        assert!(
+            !coding_names.iter().any(|n| n == hidden),
+            "coding profile should hide {hidden}"
+        );
+    }
+    for kept in [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "multi_edit",
+        "apply_patch",
+        "list_dir",
+        "search_files",
+        "grep",
+        "read_artifact",
+        "run_command",
+        "web_fetch",
+        "web_search",
+    ] {
+        assert!(
+            coding_names.iter().any(|n| n == kept),
+            "coding profile must keep {kept}"
+        );
+    }
+    assert!(
+        coding_bytes < full_bytes,
+        "coding schema bytes ({coding_bytes}) should shrink vs full ({full_bytes})"
+    );
+
+    // Minimal profile retains only the 9 core tools.
+    let minimal_agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig {
+            tool_profile: ToolProfile::Minimal,
+            ..Default::default()
+        },
+    );
+    let minimal_names: std::collections::BTreeSet<String> = minimal_agent
+        .visible_tool_specs()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let expected_minimal: std::collections::BTreeSet<String> = MINIMAL_PROFILE_ALLOWED_TOOLS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    assert_eq!(minimal_names, expected_minimal);
+
+    // OWO_AGENT_DISABLE_TOOLS hides and rejects named tools at execution time.
+    let reject_provider = RecordingScriptedProvider::new(vec![
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "c1".into(),
+            name: "todo".into(),
+            arguments: serde_json::json!({"action": "list"}),
+        }]),
+        ModelOutput::Text("handled".into()),
+    ]);
+    let disabled_agent = Agent::new(
+        reject_provider.clone(),
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig {
+            disable_tools: vec!["todo".to_string()],
+            ..Default::default()
+        },
+    );
+    assert!(!disabled_agent
+        .visible_tool_specs()
+        .iter()
+        .any(|s| s.name == "todo"));
+    let mut session = Session::new(std::env::temp_dir(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = disabled_agent
+        .run_turn(
+            &mut session,
+            "check todo",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text.as_deref(), Some("handled"));
+    let reqs = reject_provider.requests();
+    let tool_msg = reqs[1]
+        .messages
+        .iter()
+        .find(|m| m.role == "tool")
+        .and_then(|m| m.content.as_deref())
+        .unwrap_or_default();
+    assert!(tool_msg.contains("不在本轮工具列表中"), "{tool_msg}");
+}
+
+#[tokio::test]
+async fn gap_p2_verification_mode_strict_advisory_and_off_behave_as_designed() {
+    let workspace = std::env::temp_dir().join(format!("owo-gap-verif-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let write_call = || {
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "w1".into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({"path": "out.txt", "content": "hello\n"}),
+        }])
+    };
+
+    // Strict (default): pre-write blocked when no verification_plan is registered.
+    {
+        let provider =
+            RecordingScriptedProvider::new(vec![write_call(), ModelOutput::Text("done".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(&workspace),
+            AgentConfig::default(),
+        );
+        let mut session = Session::new(&workspace, "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let _ = agent
+            .run_turn(
+                &mut session,
+                "创建 out.txt",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let tool_reply = reqs[1]
+            .messages
+            .iter()
+            .find(|m| m.role == "tool")
+            .and_then(|m| m.content.as_deref())
+            .unwrap_or_default();
+        assert!(
+            tool_reply.contains("tool/verification_plan_required"),
+            "{tool_reply}"
+        );
+        assert!(!workspace.join("out.txt").exists());
+    }
+
+    // Advisory: allows direct write without verification_plan and does not force retry loop.
+    {
+        let provider = RecordingScriptedProvider::new(vec![
+            write_call(),
+            ModelOutput::Text("wrote out.txt".into()),
+        ]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(&workspace),
+            AgentConfig {
+                verification_mode: VerificationMode::Advisory,
+                ..Default::default()
+            },
+        );
+        assert!(agent
+            .visible_tool_specs()
+            .iter()
+            .any(|s| s.name == "verification_plan"));
+        let mut session = Session::new(&workspace, "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "创建 out.txt",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("wrote out.txt"));
+        assert_eq!(
+            provider.requests().len(),
+            2,
+            "advisory should not force retry"
+        );
+        assert!(workspace.join("out.txt").exists());
+    }
+
+    // Off: hides verification_plan, allows direct write, returns Accepted.
+    std::fs::remove_file(workspace.join("out.txt")).unwrap();
+    {
+        let provider = RecordingScriptedProvider::new(vec![
+            write_call(),
+            ModelOutput::Text("wrote out.txt".into()),
+        ]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(&workspace),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                ..Default::default()
+            },
+        );
+        assert!(!agent
+            .visible_tool_specs()
+            .iter()
+            .any(|s| s.name == "verification_plan"));
+        let mut session = Session::new(&workspace, "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "创建 out.txt",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.completion_status,
+            owo_agent_protocol::CompletionStatusV1::Accepted
+        );
+        assert!(workspace.join("out.txt").exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn gap_p2_aging_policy_batched_preserves_prefix_and_on_pressure_waits_for_budget() {
+    let make_read_pair = |idx: usize| -> (ChatMessage, ChatMessage) {
+        let id = format!("r{idx}");
+        let big = serde_json::json!({
+            "path": format!("f{idx}.py"),
+            "content": "a".repeat(5_000),
+            "sha256": format!("sha256:{idx}"),
+        })
+        .to_string();
+        (
+            ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+                id: id.clone(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": format!("f{idx}.py")}),
+            }]),
+            ChatMessage::tool(id, big),
+        )
+    };
+
+    // Batched stride=8: eligible 1..7 leave ALL prior read messages 100% byte-identical;
+    // eligible == 8 ages all 8 in one batch, and eligible 9..15 stay byte-identical again.
+    let mut messages = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("u".into()),
+    ];
+    for i in 0..(AGED_READ_KEEP_RECENT + 1) {
+        let (a, t) = make_read_pair(i);
+        messages.push(a);
+        messages.push(t);
+    }
+    let snapshot_before_stride: Vec<Option<String>> =
+        messages.iter().map(|m| m.content.clone()).collect();
+    // Simulate steps with eligible = 1..7 (calls_len = 1 -> keep_recent = 11)
+    for step in 1..8 {
+        let (a, t) = make_read_pair(AGED_READ_KEEP_RECENT + step);
+        messages.push(a);
+        messages.push(t);
+        age_old_observations_with_policy(
+            &mut messages,
+            &[],
+            1,
+            false,
+            AgingPolicy::Batched,
+            8,
+            60_000,
+        );
+        // Every initial message in the prefix must remain byte-for-byte unchanged!
+        for (i, expected) in snapshot_before_stride.iter().enumerate() {
+            assert_eq!(
+                &messages[i].content, expected,
+                "batched aging mutated prefix at eligible={step}, msg={i}"
+            );
+        }
+    }
+    // Step 8 pushes eligible to 8 -> triggers batch aging of indices 0..8!
+    let (a, t) = make_read_pair(AGED_READ_KEEP_RECENT + 8);
+    messages.push(a);
+    messages.push(t);
+    age_old_observations_with_policy(
+        &mut messages,
+        &[],
+        1,
+        false,
+        AgingPolicy::Batched,
+        8,
+        60_000,
+    );
+    let first_tool_content = messages[3].content.as_deref().unwrap_or_default();
+    assert!(
+        first_tool_content.contains("\"aged\":true"),
+        "stride=8 should batch-age the first 8 reads"
+    );
+    let snapshot_after_batch: Vec<Option<String>> =
+        messages.iter().map(|m| m.content.clone()).collect();
+    // Next turn (eligible = 9) must keep the already-aged prefix 100% unchanged!
+    let (a2, t2) = make_read_pair(AGED_READ_KEEP_RECENT + 9);
+    messages.push(a2);
+    messages.push(t2);
+    age_old_observations_with_policy(
+        &mut messages,
+        &[],
+        1,
+        false,
+        AgingPolicy::Batched,
+        8,
+        60_000,
+    );
+    for (i, expected) in snapshot_after_batch.iter().enumerate() {
+        assert_eq!(
+            &messages[i].content, expected,
+            "batched aging re-mutated already-aged prefix at eligible=9, msg={i}"
+        );
+    }
+
+    // OnPressure: low budget usage -> zero aging; high budget usage (>=60%) -> ages.
+    let mut low_msgs = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("u".into()),
+    ];
+    for i in 0..(AGED_READ_KEEP_RECENT + 5) {
+        let (a, t) = make_read_pair(i);
+        low_msgs.push(a);
+        low_msgs.push(t);
+    }
+    let before_low = low_msgs[3].content.clone();
+    age_old_observations_with_policy(
+        &mut low_msgs,
+        &[],
+        1,
+        false,
+        AgingPolicy::OnPressure,
+        8,
+        500_000,
+    );
+    assert_eq!(
+        low_msgs[3].content, before_low,
+        "low pressure must not mutate history"
+    );
+    age_old_observations_with_policy(
+        &mut low_msgs,
+        &[],
+        1,
+        false,
+        AgingPolicy::OnPressure,
+        8,
+        1_000,
+    );
+    assert!(
+        low_msgs[3]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("\"aged\":true"),
+        "high pressure must trigger batch aging"
+    );
+}
+
+#[tokio::test]
+async fn gap_p2_compaction_v2_counts_tool_calls_and_preserves_original_user_task() {
+    let tools = ToolRegistry::new().specs();
+    let big_arg_msg = ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+        id: "call-1".into(),
+        name: "write_file".into(),
+        arguments: serde_json::json!({
+            "path": "big.py",
+            "content": "x = 1\n".repeat(400),
+        }),
+    }]);
+    let msgs = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("ORIGINAL_TASK_ANCHOR".into()),
+        big_arg_msg,
+    ];
+    let v1_tokens = estimate_tokens(&msgs);
+    let v2_tokens = estimate_tokens_with_tools(&msgs, &tools);
+    assert!(
+        v2_tokens > v1_tokens + 500,
+        "v2 estimate ({v2_tokens}) must count tool_calls args + tool schemas vs v1 ({v1_tokens})"
+    );
+
+    // Compaction v2 keeps messages[0] + messages[1] and injects summary with role="user".
+    let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text(
+        "1. 目标：修复 bug\n2. 已读：a.py".into(),
+    )]);
+    let agent = Agent::new(
+        provider,
+        ToolRegistry::new(),
+        Policy::new("."),
+        AgentConfig {
+            compaction_v2: true,
+            keep_recent: 2,
+            token_budget: 2_000,
+            ..Default::default()
+        },
+    );
+    let mut history = vec![
+        ChatMessage::system("SYSTEM_ANCHOR".into()),
+        ChatMessage::user("ORIGINAL_USER_REQUIREMENT".into()),
+        ChatMessage::assistant_text("step 1".into()),
+        ChatMessage::user("follow 1".into()),
+        ChatMessage::assistant_text("step 2".into()),
+        ChatMessage::user("follow 2".into()),
+        ChatMessage::assistant_text("recent a".into()),
+        ChatMessage::user("recent u".into()),
+    ];
+    let summary = agent
+        .maybe_compact_with_tools(&mut history, &[], &[], "sess-v2", true)
+        .await
+        .unwrap();
+    assert!(summary.is_some());
+    assert_eq!(history[0].role, "system");
+    assert_eq!(history[0].content.as_deref(), Some("SYSTEM_ANCHOR"));
+    assert_eq!(history[1].role, "user");
+    assert_eq!(
+        history[1].content.as_deref(),
+        Some("ORIGINAL_USER_REQUIREMENT")
+    );
+    assert_eq!(
+        history[2].role, "user",
+        "v2 compaction summary must be injected as user role, not mid-history system"
+    );
+    assert!(history[2]
+        .content
+        .as_deref()
+        .unwrap_or_default()
+        .contains("上下文交接摘要"));
+
+    // Oversized messages[1] (> token_budget / 3) falls back safely to keep_first=1.
+    let giant_user = ChatMessage::user("大文本".repeat(2_000));
+    let giant_history = vec![
+        ChatMessage::system("sys".into()),
+        giant_user,
+        ChatMessage::assistant_text("a1".into()),
+        ChatMessage::user("u2".into()),
+        ChatMessage::assistant_text("a2".into()),
+        ChatMessage::user("u3".into()),
+        ChatMessage::assistant_text("a3".into()),
+    ];
+    let (keep_first, _) = compaction_split_v2(&giant_history, 2, 1_000).unwrap();
+    assert_eq!(
+        keep_first, 1,
+        "oversized original prompt (> budget/3) must fall back to keep_first=1"
+    );
+}
+
+#[tokio::test]
+async fn gap_p2_max_tool_result_chars_and_dedup_reads_work_and_invalidate_on_edit() {
+    let workspace = std::env::temp_dir().join(format!("owo-gap-dedup-{}", uuid::Uuid::new_v4()));
+    let cas_dir = workspace.join(".cas");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("doc.txt"),
+        format!("UNIQUE_HEADER\n{}", "hello world\n".repeat(200)),
+    )
+    .unwrap();
+
+    let provider = RecordingScriptedProvider::new(vec![
+        // 1st read: spills to CAS because max_tool_result_chars=500 < ~2400 chars
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "r1".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "doc.txt", "offset": 1, "limit": 200}),
+        }]),
+        // 2nd identical read (unchanged file): deduplicated pointer!
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "r2".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "doc.txt", "offset": 1, "limit": 200}),
+        }]),
+        // Edit file so sha256 changes (unique match!)
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "e1".into(),
+            name: "edit_file".into(),
+            arguments: serde_json::json!({"path": "doc.txt", "old_string": "UNIQUE_HEADER", "new_string": "HELLO_CHANGED"}),
+        }]),
+        // 3rd read after edit: fresh full content (not deduplicated)
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "r3".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "doc.txt", "offset": 1, "limit": 200}),
+        }]),
+        // 4th identical read with force=true: bypasses dedup!
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "r4".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "doc.txt", "offset": 1, "limit": 200, "force": true}),
+        }]),
+        ModelOutput::Text("done".into()),
+    ]);
+
+    let agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(),
+        Policy::new(&workspace),
+        AgentConfig {
+            verification_mode: VerificationMode::Off,
+            max_tool_result_chars: 500,
+            dedup_reads: true,
+            ..Default::default()
+        },
+    )
+    .with_artifact_store(Arc::new(crate::CasStore::new(cas_dir).unwrap()));
+
+    let mut session = Session::new(&workspace, "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "inspect doc.txt",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text.as_deref(), Some("done"));
+
+    let reqs = provider.requests();
+    let final_msgs = &reqs.last().unwrap().messages;
+    let tool_msg = |id: &str| -> String {
+        final_msgs
+            .iter()
+            .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some(id))
+            .and_then(|m| m.content.clone())
+            .unwrap_or_default()
+    };
+
+    let r1 = tool_msg("r1");
+    assert!(
+        r1.contains("\"artifact\"") && r1.contains("\"ref\""),
+        "r1 should spill to CAS under max_tool_result_chars=500: {r1}"
+    );
+    let r2 = tool_msg("r2");
+    assert!(
+        r2.contains("\"deduplicated\":true") && r2.contains("文件内容未变化"),
+        "r2 should be deduplicated: {r2}"
+    );
+    let r3 = tool_msg("r3");
+    assert!(
+        !r3.contains("\"deduplicated\":true") && r3.contains("HELLO_CHANGED"),
+        "r3 after file edit must return fresh content: {r3}"
+    );
+    let r4 = tool_msg("r4");
+    assert!(
+        !r4.contains("\"deduplicated\":true") && r4.contains("HELLO_CHANGED"),
+        "r4 with force=true must bypass dedup: {r4}"
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[tokio::test]
+async fn ablation_p0_nudge_soft_default_legacy_and_opt_in_soft_prompts() {
+    let make_calls = || {
+        vec![
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t1".into(),
+                name: "list_dir".into(),
+                arguments: serde_json::json!({"path": "."}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t2".into(),
+                name: "list_dir".into(),
+                arguments: serde_json::json!({"path": "."}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t3".into(),
+                name: "list_dir".into(),
+                arguments: serde_json::json!({"path": "."}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t4".into(),
+                name: "list_dir".into(),
+                arguments: serde_json::json!({"path": "."}),
+            }]),
+            ModelOutput::Text("done".into()),
+        ]
+    };
+
+    for (nudge_soft, want_s1, want_s2) in [
+        (false, NO_PROGRESS_STAGE1_PROMPT, NO_PROGRESS_STAGE2_PROMPT),
+        (
+            true,
+            NO_PROGRESS_STAGE1_SOFT_PROMPT,
+            NO_PROGRESS_STAGE2_SOFT_PROMPT,
+        ),
+    ] {
+        let ws = tempfile::tempdir().unwrap();
+        let provider = RecordingScriptedProvider::new(make_calls());
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 2,
+                max_repeated_tool_calls: 10,
+                nudge_soft,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "investigate",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            progress_messages(&outcome.events),
+            vec![
+                "no_progress_nudge stage=1 model_calls=2 threshold=2".to_string(),
+                "no_progress_nudge stage=2 model_calls=4 threshold=4 grace=2".to_string(),
+            ],
+            "wire progress format must stay unchanged (nudge_soft={nudge_soft})"
+        );
+        let reqs = provider.requests();
+        let s1_msgs: Vec<_> = reqs[2]
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.content.as_deref() == Some(want_s1))
+            .collect();
+        assert_eq!(
+            s1_msgs.len(),
+            1,
+            "stage 1 prompt mismatch (nudge_soft={nudge_soft})"
+        );
+        let s2_msgs: Vec<_> = reqs[4]
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" && m.content.as_deref() == Some(want_s2))
+            .collect();
+        assert_eq!(
+            s2_msgs.len(),
+            1,
+            "stage 2 prompt mismatch (nudge_soft={nudge_soft})"
+        );
+    }
+
+    assert!(!NO_PROGRESS_STAGE1_SOFT_PROMPT.contains("你当前掌握的信息已经足够"));
+    assert!(!NO_PROGRESS_STAGE2_SOFT_PROMPT.contains("下一条回复必须立即调用写入工具"));
+    assert!(!NO_PROGRESS_STAGE2_SOFT_PROMPT.contains("请不要再做任何额外的搜索"));
+}
+
+#[tokio::test]
+async fn ablation_p0_skip_blocked_and_exit_127_turns() {
+    struct FakeExitCommandTool;
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for FakeExitCommandTool {
+        fn spec(&self) -> crate::tools::ToolSpec {
+            crate::tools::ToolSpec {
+                name: "run_command".into(),
+                description: "fake command returning configured exit_code".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "exit_code": {"type": "integer"}
+                    },
+                    "required": ["command"]
+                }),
+                effect: None,
+            }
+        }
+        async fn run(
+            &self,
+            _ctx: &mut crate::tools::ToolContext<'_>,
+            args: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let cmd = args["command"].as_str().unwrap_or_default();
+            let code = args["exit_code"].as_i64().unwrap_or(0);
+            Ok(serde_json::json!({"command": cmd, "exit_code": code}))
+        }
+    }
+
+    // Turn 1: `rm -rf /tmp/x` (denied by Policy command_guard -> permission denied)
+    // Turn 2: `unzip a.zip` (returns exit_code=127)
+    // Turn 3: `diff a b` (returns exit_code=1 -> normal non-zero exit, MUST count!)
+    let script_blocked_and_127 = || {
+        vec![
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "c1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "rm -rf /etc/forbidden"}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "c2".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "unzip foo.zip", "exit_code": 127}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "c3".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "diff a b", "exit_code": 1}),
+            }]),
+            ModelOutput::Text("done".into()),
+        ]
+    };
+
+    // Default (`no_progress_skip_blocked: false`): Turn 1 + Turn 2 hit threshold=2 -> stage=1 fires.
+    {
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(FakeExitCommandTool);
+        let provider = RecordingScriptedProvider::new(script_blocked_and_127());
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_skip_blocked: false,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "probe",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            progress_messages(&outcome.events),
+            vec!["no_progress_nudge stage=1 model_calls=2 threshold=2".to_string()]
+        );
+    }
+
+    // Opt-in (`no_progress_skip_blocked: true`): Turn 1 (permission denied) & Turn 2 (exit 127)
+    // are skipped; only Turn 3 (exit 1) counts -> model_calls=1 < threshold=2 -> 0 nudges!
+    {
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(FakeExitCommandTool);
+        let provider = RecordingScriptedProvider::new(script_blocked_and_127());
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_skip_blocked: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "probe",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert!(
+            progress_messages(&outcome.events).is_empty(),
+            "blocked & exit-127 turns must not consume no_progress budget: {:?}",
+            progress_messages(&outcome.events)
+        );
+    }
+
+    // Opt-in (`no_progress_skip_blocked: true`): mixed turn (normal exit 1 + exit 127) +
+    // another normal exit 1 MUST still count and trigger stage=1 at threshold=2.
+    {
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(FakeExitCommandTool);
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::ToolCalls(vec![
+                crate::gateway::ToolCall {
+                    id: "m1".into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({"command": "unzip foo.zip", "exit_code": 127}),
+                },
+                crate::gateway::ToolCall {
+                    id: "m2".into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({"command": "grep foo bar", "exit_code": 1}),
+                },
+            ]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "m3".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "pytest", "exit_code": 1}),
+            }]),
+            ModelOutput::Text("done".into()),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_skip_blocked: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "probe",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            progress_messages(&outcome.events),
+            vec!["no_progress_nudge stage=1 model_calls=2 threshold=2".to_string()],
+            "mixed turn and normal non-zero exit must still increment counter"
+        );
+    }
+
+    // Opt-in (`no_progress_skip_blocked: true`): schema validation failures and PreToolUse hook
+    // blocks (`guard_error.is_some()`) MUST still count toward no_progress_model_calls.
+    {
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(FakeExitCommandTool);
+        let provider = RecordingScriptedProvider::new(vec![
+            // Turn 1: schema rejection (missing required `command` field -> guard_error = Some)
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "g1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({}),
+            }]),
+            // Turn 2: PreToolUse hook block (guard_error = Some("hook 阻断：..."))
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "g2".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "echo hi", "exit_code": 0}),
+            }]),
+            ModelOutput::Text("done".into()),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_skip_blocked: true,
+                ..Default::default()
+            },
+        );
+        agent.set_hooks(crate::hooks::HookManager::from_configs(&[blocking_hook(
+            "pre_tool_use",
+            Some("run_command"),
+            "blocked by test hook",
+        )]));
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "probe",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            progress_messages(&outcome.events),
+            vec!["no_progress_nudge stage=1 model_calls=2 threshold=2".to_string()],
+            "schema rejection and PreToolUse hook block must NOT be skipped"
+        );
+    }
+
+    // Opt-in (`no_progress_skip_blocked: true`): runtime sandbox / command-guard Err IS skipped,
+    // while unknown-tool guard_error IS still counted.
+    {
+        struct SandboxErrorCommandTool;
+        #[async_trait::async_trait]
+        impl crate::tools::Tool for SandboxErrorCommandTool {
+            fn spec(&self) -> crate::tools::ToolSpec {
+                crate::tools::ToolSpec {
+                    name: "run_command".into(),
+                    description: "returns runtime sandbox refusal".into(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "properties": {"command": {"type": "string"}},
+                        "required": ["command"]
+                    }),
+                    effect: None,
+                }
+            }
+            async fn run(
+                &self,
+                _ctx: &mut crate::tools::ToolContext<'_>,
+                args: serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                let cmd = args["command"].as_str().unwrap_or_default();
+                Err(format!("沙箱拒绝执行（{cmd}）：denied"))
+            }
+        }
+
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(SandboxErrorCommandTool);
+        let provider = RecordingScriptedProvider::new(vec![
+            // Turn 1: runtime sandbox refusal -> SKIPPED
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "s1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "echo sandboxed"}),
+            }]),
+            // Turn 2: unknown tool (guard_error = Some) -> COUNTS (1)
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "s2".into(),
+                name: "nonexistent_tool".into(),
+                arguments: serde_json::json!({}),
+            }]),
+            // Turn 3: unknown tool again -> COUNTS (2 -> stage=1)
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "s3".into(),
+                name: "nonexistent_tool_2".into(),
+                arguments: serde_json::json!({}),
+            }]),
+            ModelOutput::Text("done".into()),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                no_progress_turns: 2,
+                no_progress_grace_turns: 8,
+                no_progress_skip_blocked: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "probe",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            progress_messages(&outcome.events),
+            vec!["no_progress_nudge stage=1 model_calls=2 threshold=2".to_string()],
+            "runtime sandbox refusal must be skipped while unknown tool guard_errors count"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ablation_p1_prompt_rootfix_only_active_with_prompt_v2() {
+    let ws = tempfile::tempdir().unwrap();
+
+    // Case 1: prompt_v2=false, prompt_rootfix=true -> legacy prompt unchanged, NO rootfix text.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                prompt_v2: false,
+                prompt_rootfix: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        assert_eq!(sys, build_system_prompt(None, ""));
+        assert!(!sys.contains("源头最小修正"));
+    }
+
+    // Case 2: prompt_v2=true, prompt_rootfix=false -> exact v2 prompt, NO rootfix text.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                prompt_v2: true,
+                prompt_rootfix: false,
+                verification_mode: VerificationMode::Off,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        assert_eq!(
+            sys,
+            build_system_prompt_v2(None, "", PromptVerificationGuidance::Off)
+        );
+        assert!(!sys.contains("源头最小修正"));
+    }
+
+    // Case 3: prompt_v2=true, prompt_rootfix=true -> includes rootfix clause.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                prompt_v2: true,
+                prompt_rootfix: true,
+                verification_mode: VerificationMode::Off,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        assert!(sys.contains("源头最小修正"));
+        assert!(sys.contains("保持既有迭代与异常契约"));
+    }
+}
+
+struct TestEnvVarGuard {
+    key: &'static str,
+    previous: Option<String>,
+}
+
+impl TestEnvVarGuard {
+    fn set(key: &'static str, value: Option<&str>) -> Self {
+        let previous = std::env::var(key).ok();
+        match value {
+            Some(val) => std::env::set_var(key, val),
+            None => std::env::remove_var(key),
+        }
+        Self { key, previous }
+    }
+}
+
+impl Drop for TestEnvVarGuard {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(val) => std::env::set_var(self.key, val),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+struct BudgetWrapupScriptedProvider {
+    steps: Mutex<VecDeque<Result<(ModelOutput, Option<TokenUsage>), String>>>,
+    seen_messages: Mutex<Vec<Vec<ChatMessage>>>,
+    cumulative_usage: Mutex<TokenUsage>,
+}
+
+impl BudgetWrapupScriptedProvider {
+    fn new(steps: Vec<Result<(ModelOutput, Option<TokenUsage>), String>>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(VecDeque::from(steps)),
+            seen_messages: Mutex::new(Vec::new()),
+            cumulative_usage: Mutex::new(TokenUsage::default()),
+        })
+    }
+
+    fn seen_messages(&self) -> Vec<Vec<ChatMessage>> {
+        self.seen_messages.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelProvider for BudgetWrapupScriptedProvider {
+    async fn complete(
+        &self,
+        _messages: &[ChatMessage],
+        _tools: &[crate::tools::ToolSpec],
+    ) -> Result<ModelOutput, String> {
+        unreachable!("turn loop uses complete_stream_with_reasoning_and_model_observed")
+    }
+
+    async fn complete_stream_with_reasoning_and_model_observed(
+        &self,
+        _model: Option<&str>,
+        messages: &[ChatMessage],
+        _tools: &[crate::tools::ToolSpec],
+        _on_chunk: &mut (dyn FnMut(StreamChunk) + Send),
+    ) -> Result<crate::gateway::ObservedModelOutput, String> {
+        self.seen_messages.lock().unwrap().push(messages.to_vec());
+        let next = self
+            .steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("BudgetWrapupScriptedProvider ran out of scripted steps");
+        match next {
+            Ok((output, usage)) => {
+                if let Some(ref u) = usage {
+                    self.cumulative_usage.lock().unwrap().add(u);
+                }
+                Ok(crate::gateway::ObservedModelOutput {
+                    output,
+                    metadata: ModelCallMetadata {
+                        usage,
+                        ..ModelCallMetadata::default()
+                    },
+                    reasoning_replay: None,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn usage_snapshot(&self) -> TokenUsage {
+        *self.cumulative_usage.lock().unwrap()
+    }
+}
+
+fn budget_wrapup_events(
+    events: &[TurnEvent],
+) -> Vec<(owo_agent_protocol::BudgetWrapupKind, Option<u8>, String)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::BudgetWrapup {
+                kind,
+                stage,
+                message,
+            } => Some((*kind, *stage, message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn budget_wrapup_progress_messages(events: &[TurnEvent]) -> Vec<String> {
+    budget_wrapup_events(events)
+        .into_iter()
+        .map(|(_, _, message)| message)
+        .collect()
+}
+
+#[test]
+fn budget_wrapup_agent_error_detection_and_fallback_formatting() {
+    assert!(super::is_usage_budget_agent_error(&AgentError::Gateway(
+        "模型用量预算已超限：累计 600000 tokens ≥ 上限 600000".into()
+    )));
+    assert!(super::is_usage_budget_agent_error(&AgentError::Gateway(
+        "模型网关全部失败：模型成本预算已超限：累计 $1.000000 ≥ 上限 $1.000000".into()
+    )));
+    assert!(!super::is_usage_budget_agent_error(&AgentError::Aborted));
+    assert!(!super::is_usage_budget_agent_error(&AgentError::Gateway(
+        "预算耗尽：phase=model elapsed_ms=1000（§9.2 DeadlineBudget）".into()
+    )));
+    assert!(!super::is_usage_budget_agent_error(&AgentError::Gateway(
+        "模型返回 429：rate limit".into()
+    )));
+
+    let messages = vec![
+        ChatMessage::user("write report".into()),
+        ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+            id: "c1".into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({"path": "report.md"}),
+        }]),
+    ];
+    let fallback = super::format_budget_exhausted_fallback(
+        &messages,
+        1,
+        "模型用量预算已超限：累计 600000 tokens ≥ 上限 600000",
+    );
+    assert!(fallback.contains(BUDGET_EXHAUSTED_MARKER), "{fallback}");
+    assert!(fallback.contains("模型用量预算已超限"), "{fallback}");
+    assert!(fallback.contains("write_file"), "{fallback}");
+    assert!(fallback.contains("report.md"), "{fallback}");
+}
+
+#[tokio::test]
+async fn budget_wrapup_turn_off_preserves_exact_budget_error_and_no_reminders() {
+    let _env_lock = super::config::AGENT_ENV_LOCK.lock().await;
+    let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", Some("1000"));
+    let _off_env = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP", Some("off"));
+
+    let config = AgentConfig::default().with_env_overrides();
+    assert!(
+        !config.budget_wrapup,
+        "OWO_AGENT_BUDGET_WRAPUP=off must disable budget_wrapup"
+    );
+
+    let ws = tempfile::tempdir().unwrap();
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::empty();
+    registry.register(ProbeTool {
+        label: "probe_a",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state,
+    });
+    let budget_err = "模型用量预算已超限：累计 1000 tokens ≥ 上限 1000";
+    let provider = BudgetWrapupScriptedProvider::new(vec![
+        Ok((
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "call-1".into(),
+                name: "probe_a".into(),
+                arguments: serde_json::json!({"path": "a.txt"}),
+            }]),
+            Some(TokenUsage {
+                prompt_tokens: 700,
+                completion_tokens: 100,
+                total_tokens: 800,
+            }),
+        )),
+        Err(budget_err.to_string()),
+    ]);
+    let agent = Agent::new(provider.clone(), registry, Policy::new(ws.path()), config);
+    let mut session = Session::new(ws.path(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let mut observed_events = Vec::new();
+    let result = agent
+        .run_turn(
+            &mut session,
+            "do work",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |ev| observed_events.push(ev.clone()),
+        )
+        .await;
+
+    let err = result.expect_err("when budget_wrapup is OFF, budget error must remain Err");
+    match err {
+        AgentError::Gateway(msg) => assert_eq!(msg, budget_err),
+        other => panic!("expected AgentError::Gateway, got {other:?}"),
+    }
+    assert!(
+        !observed_events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::Final { .. })),
+        "OFF mode must not emit TurnEvent::Final on budget error"
+    );
+    assert!(
+        !observed_events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::Compaction { .. })),
+        "OFF mode must not emit TurnEvent::Compaction"
+    );
+    assert!(
+        budget_wrapup_events(&observed_events).is_empty(),
+        "OFF mode must not emit any TurnEvent::BudgetWrapup events"
+    );
+    let seen = provider.seen_messages();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        seen[1].iter().map(|m| m.role.as_str()).collect::<Vec<_>>(),
+        vec!["system", "user", "assistant", "tool"],
+        "OFF mode must send exact legacy message sequence without injected reminders"
+    );
+    assert!(
+        !seen[1].iter().any(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("Budget Wrap-up"))
+        }),
+        "OFF mode must not inject any budget wrap-up reminders"
+    );
+}
+
+#[tokio::test]
+async fn budget_wrapup_turn_on_budget_error_synthesizes_visible_fallback_without_extra_call() {
+    let _env_lock = super::config::AGENT_ENV_LOCK.lock().await;
+    {
+        let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", Some("1000"));
+
+        let ws = tempfile::tempdir().unwrap();
+        let state = ProbeState::new();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "probe_a",
+            delay_ms: 0,
+            class: EffectClass::Read,
+            host_verified: true,
+            state,
+        });
+        let wrapped_budget_err =
+            "模型网关全部失败：模型用量预算已超限：累计 1050 tokens ≥ 上限 1000";
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                    id: "call-1".into(),
+                    name: "probe_a".into(),
+                    arguments: serde_json::json!({"path": "deliverable.md"}),
+                }]),
+                Some(TokenUsage {
+                    prompt_tokens: 400,
+                    completion_tokens: 100,
+                    total_tokens: 500,
+                }),
+            )),
+            Err(wrapped_budget_err.to_string()),
+        ]);
+        let _unset_flag = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP", None);
+        let _unset_ratios = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP_RATIOS", None);
+        let agent = Agent::new(
+            provider.clone(),
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig::default().with_env_overrides(),
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let mut observed_events = Vec::new();
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "produce deliverable",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |ev| observed_events.push(ev.clone()),
+            )
+            .await
+            .expect("when budget_wrapup is ON, budget exhaustion must finish with fallback reply");
+
+        let reply = outcome
+            .final_text
+            .as_deref()
+            .expect("fallback reply must be present");
+        assert!(reply.contains(BUDGET_EXHAUSTED_MARKER), "{reply}");
+        assert!(reply.contains("probe_a"), "{reply}");
+        assert!(reply.contains("deliverable.md"), "{reply}");
+        assert!(!outcome.reached_model_turn_limit);
+        assert_eq!(
+            outcome.completion_status,
+            owo_agent_protocol::CompletionStatusV1::Unverified
+        );
+        assert_eq!(
+            provider.seen_messages().len(),
+            2,
+            "must not make any extra model call after budget exhaustion"
+        );
+        assert!(
+            outcome
+                .phase_timings
+                .iter()
+                .any(|timing| timing.target == "budget_exhausted"),
+            "phase_timings should record budget_exhausted stop reason"
+        );
+        let expected_exhausted =
+            vec!["budget_wrapup_exhausted used_tokens=500 cap_tokens=1000".to_string()];
+        assert_eq!(
+            budget_wrapup_progress_messages(&outcome.events),
+            expected_exhausted
+        );
+        assert_eq!(
+            budget_wrapup_progress_messages(&observed_events),
+            expected_exhausted
+        );
+        assert_eq!(
+            budget_wrapup_events(&outcome.events),
+            vec![(
+                owo_agent_protocol::BudgetWrapupKind::Exhausted,
+                None,
+                expected_exhausted[0].clone(),
+            )]
+        );
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|ev| matches!(ev, TurnEvent::Compaction { .. })),
+            "budget_wrapup_exhausted must not be recorded as TurnEvent::Compaction"
+        );
+        let exhausted_idx = outcome
+            .events
+            .iter()
+            .position(|ev| matches!(ev, TurnEvent::BudgetWrapup { kind: owo_agent_protocol::BudgetWrapupKind::Exhausted, stage: None, message } if message == &expected_exhausted[0]))
+            .expect("budget_wrapup_exhausted event must be emitted");
+        let final_idx = outcome
+            .events
+            .iter()
+            .position(|ev| matches!(ev, TurnEvent::Final { .. }))
+            .expect("TurnEvent::Final must be emitted");
+        assert!(
+            exhausted_idx < final_idx,
+            "budget_wrapup_exhausted progress event must precede TurnEvent::Final"
+        );
+        let final_events: Vec<&str> = outcome
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                TurnEvent::Final { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(final_events, vec![reply]);
+        assert_eq!(
+            session.messages.last().and_then(|m| m.content.as_deref()),
+            Some(reply)
+        );
+    }
+
+    // When token cap env is unset (e.g. cost budget exhaustion), cap_tokens must be reported as 0.
+    {
+        let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", None);
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "probe_a",
+            delay_ms: 0,
+            class: EffectClass::Read,
+            host_verified: true,
+            state: ProbeState::new(),
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                    id: "call-1".into(),
+                    name: "probe_a".into(),
+                    arguments: serde_json::json!({"path": "deliverable.md"}),
+                }]),
+                Some(TokenUsage {
+                    prompt_tokens: 400,
+                    completion_tokens: 100,
+                    total_tokens: 500,
+                }),
+            )),
+            Err("模型成本预算已超限：累计 $1.000000 ≥ 上限 $1.000000".to_string()),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                budget_wrapup: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "cost capped task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .expect("cost budget exhaustion must finish with fallback reply when wrapup is ON");
+        assert_eq!(
+            budget_wrapup_progress_messages(&outcome.events),
+            vec!["budget_wrapup_exhausted used_tokens=500 cap_tokens=0".to_string()]
+        );
+    }
+}
+
+#[tokio::test]
+async fn budget_wrapup_turn_on_injects_stage1_and_stage2_once_and_skips_stage1_on_jump() {
+    let _env_lock = super::config::AGENT_ENV_LOCK.lock().await;
+
+    let make_tool_call = |id: &str| {
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: id.into(),
+            name: "probe_a".into(),
+            arguments: serde_json::json!({"path": format!("{id}.txt")}),
+        }])
+    };
+    let count_reminders = |msgs: &[ChatMessage], needle: &str| {
+        msgs.iter()
+            .filter(|m| {
+                m.role == "user" && m.content.as_deref().is_some_and(|c| c.contains(needle))
+            })
+            .count()
+    };
+
+    // Case 1: default ratios (0.60, 0.80): crosses 60% (620/1000) -> Stage 1 once;
+    // stays at 720/1000 -> no repeat; crosses 80% (820/1000) -> Stage 2 once;
+    // stays at 860/1000 -> no repeat.
+    {
+        let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", Some("1000"));
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "probe_a",
+            delay_ms: 0,
+            class: EffectClass::Read,
+            host_verified: true,
+            state: ProbeState::new(),
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                make_tool_call("c1"),
+                Some(TokenUsage {
+                    prompt_tokens: 560,
+                    completion_tokens: 60,
+                    total_tokens: 620,
+                }),
+            )),
+            Ok((
+                make_tool_call("c2"),
+                Some(TokenUsage {
+                    prompt_tokens: 80,
+                    completion_tokens: 20,
+                    total_tokens: 100,
+                }),
+            )),
+            Ok((
+                make_tool_call("c3"),
+                Some(TokenUsage {
+                    prompt_tokens: 80,
+                    completion_tokens: 20,
+                    total_tokens: 100,
+                }),
+            )),
+            Ok((
+                make_tool_call("c4"),
+                Some(TokenUsage {
+                    prompt_tokens: 30,
+                    completion_tokens: 10,
+                    total_tokens: 40,
+                }),
+            )),
+            Ok((ModelOutput::Text("finished cleanly".into()), None)),
+        ]);
+        let _unset_flag = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP", None);
+        let _unset_ratios = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP_RATIOS", None);
+        let agent = Agent::new(
+            provider.clone(),
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig::default().with_env_overrides(),
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let mut observed_events = Vec::new();
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "multi-step task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |ev| observed_events.push(ev.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("finished cleanly"));
+
+        let seen = provider.seen_messages();
+        assert_eq!(seen.len(), 5);
+        assert_eq!(count_reminders(&seen[0], "Budget Wrap-up Stage 1"), 0);
+        assert_eq!(count_reminders(&seen[1], "Budget Wrap-up Stage 1"), 1);
+        assert!(seen[1].iter().any(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("620/1000") && c.contains("临时文件"))
+        }));
+        assert_eq!(
+            count_reminders(&seen[2], "Budget Wrap-up Stage 1"),
+            1,
+            "Stage 1 must not be re-injected at 72%"
+        );
+        assert_eq!(count_reminders(&seen[2], "Budget Wrap-up Stage 2"), 0);
+        assert_eq!(count_reminders(&seen[3], "Budget Wrap-up Stage 2"), 1);
+        assert!(seen[3].iter().any(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("820/1000") && c.contains("临时文件"))
+        }));
+        assert_eq!(
+            count_reminders(&seen[4], "Budget Wrap-up Stage 2"),
+            1,
+            "Stage 2 must not be re-injected at 86%"
+        );
+        let expected_progress = vec![
+            "budget_wrapup_nudge stage=1 ratio=0.60 used_tokens=620 cap_tokens=1000 pct=62"
+                .to_string(),
+            "budget_wrapup_nudge stage=2 ratio=0.80 used_tokens=820 cap_tokens=1000 pct=82"
+                .to_string(),
+        ];
+        assert_eq!(
+            budget_wrapup_progress_messages(&outcome.events),
+            expected_progress
+        );
+        assert_eq!(
+            budget_wrapup_progress_messages(&observed_events),
+            expected_progress
+        );
+        assert_eq!(
+            budget_wrapup_events(&outcome.events),
+            vec![
+                (
+                    owo_agent_protocol::BudgetWrapupKind::Nudge,
+                    Some(1),
+                    expected_progress[0].clone(),
+                ),
+                (
+                    owo_agent_protocol::BudgetWrapupKind::Nudge,
+                    Some(2),
+                    expected_progress[1].clone(),
+                ),
+            ]
+        );
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|ev| matches!(ev, TurnEvent::Compaction { .. })),
+            "budget_wrapup nudges must not be recorded as TurnEvent::Compaction"
+        );
+    }
+
+    // Case 2: jumps from 0% straight to 92% (920/1000) -> ONLY Stage 2 is sent (Stage 1 skipped).
+    {
+        let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", Some("1000"));
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "probe_a",
+            delay_ms: 0,
+            class: EffectClass::Read,
+            host_verified: true,
+            state: ProbeState::new(),
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                make_tool_call("j1"),
+                Some(TokenUsage {
+                    prompt_tokens: 900,
+                    completion_tokens: 20,
+                    total_tokens: 920,
+                }),
+            )),
+            Ok((ModelOutput::Text("wrapped up".into()), None)),
+        ]);
+        let _unset_flag = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP", None);
+        let _unset_ratios = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP_RATIOS", None);
+        let agent = Agent::new(
+            provider.clone(),
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig::default().with_env_overrides(),
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "jump task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("wrapped up"));
+
+        let seen = provider.seen_messages();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(count_reminders(&seen[1], "Budget Wrap-up Stage 1"), 0);
+        assert_eq!(count_reminders(&seen[1], "Budget Wrap-up Stage 2"), 1);
+        assert_eq!(
+            budget_wrapup_progress_messages(&outcome.events),
+            vec![
+                "budget_wrapup_nudge stage=2 ratio=0.80 used_tokens=920 cap_tokens=1000 pct=92"
+                    .to_string()
+            ]
+        );
+    }
+
+    // Case 3: ON but OWO_USAGE_TOKEN_BUDGET unset -> complete no-op (no reminders or progress events).
+    {
+        let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", None);
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "probe_a",
+            delay_ms: 0,
+            class: EffectClass::Read,
+            host_verified: true,
+            state: ProbeState::new(),
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                make_tool_call("n1"),
+                Some(TokenUsage {
+                    prompt_tokens: 900_000,
+                    completion_tokens: 50_000,
+                    total_tokens: 950_000,
+                }),
+            )),
+            Ok((ModelOutput::Text("no cap".into()), None)),
+        ]);
+        let _unset_flag = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP", None);
+        let _unset_ratios = TestEnvVarGuard::set("OWO_AGENT_BUDGET_WRAPUP_RATIOS", None);
+        let agent = Agent::new(
+            provider.clone(),
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig::default().with_env_overrides(),
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "uncapped task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let seen = provider.seen_messages();
+        assert_eq!(count_reminders(&seen[1], "Budget Wrap-up"), 0);
+        assert!(
+            budget_wrapup_progress_messages(&outcome.events).is_empty(),
+            "uncapped task must not emit budget_wrapup progress events"
+        );
+    }
+
+    // Case 4: custom ratios override (0.75, 0.90) -> 700/1000 stays quiet; 760 -> ratio=0.75; 920 -> ratio=0.90.
+    {
+        let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", Some("1000"));
+        let ws = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "probe_a",
+            delay_ms: 0,
+            class: EffectClass::Read,
+            host_verified: true,
+            state: ProbeState::new(),
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                make_tool_call("o1"),
+                Some(TokenUsage {
+                    prompt_tokens: 650,
+                    completion_tokens: 50,
+                    total_tokens: 700,
+                }),
+            )),
+            Ok((
+                make_tool_call("o2"),
+                Some(TokenUsage {
+                    prompt_tokens: 50,
+                    completion_tokens: 10,
+                    total_tokens: 60,
+                }),
+            )),
+            Ok((
+                make_tool_call("o3"),
+                Some(TokenUsage {
+                    prompt_tokens: 140,
+                    completion_tokens: 20,
+                    total_tokens: 160,
+                }),
+            )),
+            Ok((ModelOutput::Text("override done".into()), None)),
+        ]);
+        let agent = Agent::new(
+            provider.clone(),
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                budget_wrapup: true,
+                budget_wrapup_ratios: (0.75, 0.9),
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "code harness override task",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let seen = provider.seen_messages();
+        assert_eq!(seen.len(), 4);
+        assert_eq!(count_reminders(&seen[1], "Budget Wrap-up"), 0);
+        assert_eq!(count_reminders(&seen[2], "Budget Wrap-up Stage 1"), 1);
+        assert_eq!(count_reminders(&seen[3], "Budget Wrap-up Stage 2"), 1);
+        assert_eq!(
+            budget_wrapup_progress_messages(&outcome.events),
+            vec![
+                "budget_wrapup_nudge stage=1 ratio=0.75 used_tokens=760 cap_tokens=1000 pct=76"
+                    .to_string(),
+                "budget_wrapup_nudge stage=2 ratio=0.90 used_tokens=920 cap_tokens=1000 pct=92"
+                    .to_string(),
+            ]
+        );
+    }
+}

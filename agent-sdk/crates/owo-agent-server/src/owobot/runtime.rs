@@ -28,12 +28,18 @@ pub(super) struct Running {
     pub(super) workspace: PathBuf,
     pub(super) worker_proof: AuthToken,
     pub(super) model: ModelSelection,
-    pub(super) delivery: delivery::Store,
+    pub(super) model_catalog: std::collections::HashMap<String, ModelSelection>,
+    pub(super) delivery: Option<delivery::Store>,
     child: Child,
     stdin: ChildStdin,
 }
 
 impl Running {
+    pub(super) fn model_for(&self, id: Option<&str>) -> &ModelSelection {
+        id.and_then(|id| self.model_catalog.get(id))
+            .unwrap_or(&self.model)
+    }
+
     pub(super) fn is_alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
@@ -113,7 +119,7 @@ pub(super) async fn start(
     client: &Client,
     home: &Path,
     data_root: &Path,
-    workspace: &Path,
+    workspace: Option<&Path>,
     delivery_gate: Arc<Mutex<()>>,
 ) -> GatewayResult<Running> {
     tokio::time::timeout(
@@ -128,23 +134,34 @@ async fn launch(
     client: &Client,
     home: &Path,
     data_root: &Path,
-    workspace: &Path,
+    workspace: Option<&Path>,
     delivery_gate: Arc<Mutex<()>>,
 ) -> GatewayResult<Running> {
-    let workspace = workspace
-        .canonicalize()
-        .map_err(|_| GatewayError::Unavailable("OwOBot 无法打开当前项目目录"))?;
-    if !workspace.is_dir() {
-        return Err(GatewayError::Unavailable("OwOBot 项目目录不存在"));
-    }
+    let chat_only = workspace.is_none();
+    let (state_home, workspace) = match workspace {
+        Some(workspace) => {
+            let project_key = project_key(utf8_path(workspace)?);
+            (
+                data_root.join("owobot").join(project_key),
+                workspace.to_owned(),
+            )
+        }
+        None => {
+            let state_home = data_root.join("owobot").join("chat");
+            let cwd = state_home.join("cwd");
+            tokio::fs::create_dir_all(&cwd)
+                .await
+                .map_err(storage_error)?;
+            let cwd = tokio::fs::canonicalize(cwd).await.map_err(storage_error)?;
+            (state_home, cwd)
+        }
+    };
     let workspace_text = utf8_path(&workspace)?;
-    let project_key = format!("{:x}", Sha256::digest(workspace_text.as_bytes()));
-    let state_home = data_root.join("owobot").join(project_key);
     let bot_home = state_home.join("home");
     tokio::fs::create_dir_all(&bot_home)
         .await
         .map_err(storage_error)?;
-    write_config(&state_home, data_root, &workspace).await?;
+    write_config(&state_home, data_root, &workspace, chat_only).await?;
 
     let mut seed = [0_u8; 32];
     seed[..16].copy_from_slice(Uuid::new_v4().as_bytes());
@@ -158,6 +175,7 @@ async fn launch(
         .env_clear()
         .envs(process_environment())
         .env("OWOBOT_MANAGED", "1")
+        .env("OWOBOT_CHAT", if chat_only { "1" } else { "0" })
         .env("OWOBOT_WORKER_PROOF", worker_proof.token())
         .env("OMB_LOOPBACK_TRUST", "service")
         .env("OMB_CLI_OWNER_STDIN", "1")
@@ -217,10 +235,16 @@ async fn launch(
             .json(&json!({"code": opened.code, "label": "OwO Daemon"})),
     )
     .await?;
-    let (group, members) = prepare_group(client, &base_url, &session.token, workspace_text).await?;
-    let delivery =
-        delivery::Store::new(&state_home, workspace.clone(), group.clone(), delivery_gate)
-            .map_err(|_| GatewayError::Unavailable("OwOBot 交付存储无法打开"))?;
+    let (group, members) =
+        prepare_group(client, &base_url, &session.token, workspace_text, chat_only).await?;
+    let delivery = if chat_only {
+        None
+    } else {
+        Some(
+            delivery::Store::new(&state_home, workspace.clone(), group.clone(), delivery_gate)
+                .map_err(|_| GatewayError::Unavailable("OwOBot 交付存储无法打开"))?,
+        )
+    };
     Ok(Running {
         base_url,
         session: session.token,
@@ -229,6 +253,7 @@ async fn launch(
         workspace,
         worker_proof,
         model: ModelSelection::default(),
+        model_catalog: std::collections::HashMap::new(),
         delivery,
         child,
         stdin,
@@ -253,6 +278,10 @@ fn process_environment() -> impl Iterator<Item = (std::ffi::OsString, std::ffi::
         .filter_map(|key| std::env::var_os(key).map(|value| (std::ffi::OsString::from(key), value)))
 }
 
+pub(super) fn project_key(workspace: &str) -> String {
+    format!("{:x}", Sha256::digest(workspace.as_bytes()))
+}
+
 fn utf8_path(path: &Path) -> GatewayResult<&str> {
     path.to_str()
         .filter(|text| !text.is_empty() && !text.contains(['"', '\r', '\n']))
@@ -263,11 +292,17 @@ fn storage_error(_: std::io::Error) -> GatewayError {
     GatewayError::Unavailable("无法保存 OwOBot 项目数据")
 }
 
-async fn write_config(state_home: &Path, data_root: &Path, workspace: &Path) -> GatewayResult<()> {
+async fn write_config(
+    state_home: &Path,
+    data_root: &Path,
+    workspace: &Path,
+    chat_only: bool,
+) -> GatewayResult<()> {
     let agent = std::env::current_exe().map_err(storage_error)?;
     let data_root: PathBuf = data_root.canonicalize().map_err(storage_error)?;
+    let mode = if chat_only { " --owobot-chat" } else { "" };
     let cli = format!(
-        "\"{}\" acp --owobot-worker --workspace \"{}\" --data-dir \"{}\"",
+        "\"{}\" acp --owobot-worker{mode} --workspace \"{}\" --data-dir \"{}\"",
         utf8_path(&agent)?,
         utf8_path(workspace)?,
         utf8_path(&data_root)?,
@@ -287,6 +322,7 @@ async fn prepare_group(
     base_url: &str,
     session: &str,
     workspace: &str,
+    chat_only: bool,
 ) -> GatewayResult<(String, [String; 3])> {
     let snapshot: Snapshot = answer(
         client
@@ -294,10 +330,15 @@ async fn prepare_group(
             .bearer_auth(session),
     )
     .await?;
+    let group_name = if chat_only {
+        "OwOBot 聊天"
+    } else {
+        GROUP_NAME
+    };
     let group = snapshot
         .groups
         .iter()
-        .find(|group| group.name == GROUP_NAME);
+        .find(|group| group.name == group_name);
     let mut members = Vec::with_capacity(3);
     for role in WorkerRole::ALL {
         let name = role.name();
@@ -318,7 +359,7 @@ async fn prepare_group(
                 .bearer_auth(session)
                 .json(&json!({
                     "name": name,
-                    "soul": role.instructions(),
+                    "soul": if chat_only { "" } else { role.instructions() },
                     "cwd": workspace,
                     "computer": "none",
                     "approvalMode":"ask",
@@ -351,7 +392,7 @@ async fn prepare_group(
             .post(format!("{base_url}/api/groups"))
             .bearer_auth(session)
             .json(&json!({
-                "name":GROUP_NAME,
+                "name":group_name,
                 "memberIds":members,
                 "setup":{"bulletin":"使用 @ 点名指定成员。", "defaultResponder":{"kind":"member","botId":members[0]}}
             })),

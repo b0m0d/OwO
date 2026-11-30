@@ -58,3 +58,27 @@ test('file opening respects task write boundaries',async t=>{
   const f=await setup(t);await fs.writeFile(path.join(f.root,'private.txt'),'private');f.plan.tasks[0].write_paths.push('private.txt');
   await assert.rejects(f.service.act({teamId:'team-test',action:'open',relativePath:'private.txt'}));
 });
+
+test("preview reads the current planned version with an independent size bound", async t=>{
+  const f=await setup(t);
+  const input={teamId:"team-test", action:"preview", relativePath:"outputs/poem.txt"};
+  const meta=(await f.service.describe(input.teamId)).files[0];
+  assert.equal(meta.mime,"text/plain"); assert.ok(meta.canPreview && meta.artifactId);
+  assert.equal((await f.service.act(input)).content,"An actual poem");
+  await fs.writeFile(path.join(f.root,input.relativePath),"revised");
+  assert.equal((await f.service.act(input)).content,"revised");
+  await fs.writeFile(path.join(f.root,input.relativePath),Buffer.alloc(262145));
+  await assert.rejects(f.service.act(input),/256 KiB/);
+  await assert.rejects(f.service.act({...input,relativePath:"outputs/missing.txt"}));
+});
+
+test("corrupt office and PDF outputs fail without opening an external program",async t=>{
+  const f=await setup(t);
+  for (const name of ["broken.docx","broken.pdf","tool.cmd"]) {
+    const relativePath="outputs/"+name;
+    await fs.writeFile(path.join(f.root,relativePath),"not a supported document");
+    f.plan.tasks[0].write_paths.push(relativePath);
+    await assert.rejects(f.service.act({teamId:"team-test", action:"preview",relativePath}));
+  }
+  assert.deepEqual(f.opened,[]);
+});

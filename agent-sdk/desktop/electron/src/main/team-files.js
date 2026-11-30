@@ -1,5 +1,6 @@
 "use strict";
 const fs=require('node:fs/promises'),path=require('node:path');
+const preview = require('./file-preview.js');
 const OPENABLE=new Set(['.txt','.md','.pdf','.doc','.docx','.xls','.xlsx','.ppt','.pptx','.html','.htm','.csv','.json','.png','.jpg','.jpeg','.webp','.gif','.svg','.mp3','.mp4','.wav']);
 function relativePath(value) {
   if(typeof value!=='string'||!value||value.length>2000||/[\0:]/.test(value)||/^[\\/]/.test(value))throw Error('文件路径无效');
@@ -31,6 +32,12 @@ function createTeamFiles({get,open,reveal}) {
     const leads=(artifacts.artifacts||[]).filter(a=>['lead','planner'].includes(a.kind)&&String(a.artifact_id).startsWith(teamId+':')).sort((a,b)=>b.version-a.version);
     let plan=null,planError='';
     if(leads.length)try {const content=await get('/artifacts/'+encodeURIComponent(leads[0].artifact_id)+'/content');plan=JSON.parse(content.content);}catch {planError='任务计划暂时无法读取，已显示可核对的变更文件。';}
+    const owners = new Map();
+    for (const task of plan?.tasks || []) {
+      for (const item of planFiles({tasks:[task]})) {
+        try { owners.set(relativePath(item), task.task_id || task.id || task.step_id || null); } catch {}
+      }
+    }
     const candidates=[...planFiles(plan),...(changes.changed_files||[]),...(changes.records||[]).flatMap(r=>r.changed_files||[])];
     const names=new Set();for(const value of candidates.slice(0,1000))try {names.add(relativePath(value));}catch {}
     const files=[];
@@ -41,14 +48,18 @@ function createTeamFiles({get,open,reveal}) {
         const canonical=await fs.realpath(target);
         if(!inside(root,canonical)||!allowed.some(scope=>inside(scope,canonical)))continue;
         const stat=await fs.stat(canonical);if(!stat.isFile())continue;
-        files.push({relativePath:relative,name:path.basename(canonical),size:stat.size,modifiedAt:stat.mtime.toISOString(),available:true,canOpen:OPENABLE.has(path.extname(canonical).toLowerCase())});
+        const descriptor = preview.format(canonical);
+        files.push({artifactId: teamId + ":" + relative, teamId, stepId: owners.get(relative) || null,
+          createdAt: stat.birthtimeMs > 0 ? stat.birthtime.toISOString() : null,
+          ...descriptor, canPreview: owners.has(relative) && descriptor.viewer !== "unsupported",
+          relativePath:relative,name:path.basename(canonical),size:stat.size,modifiedAt:stat.mtime.toISOString(),available:true,canOpen:OPENABLE.has(path.extname(canonical).toLowerCase())});
       }catch(error) {if(error.code==='ENOENT')files.push({relativePath:relative,name:path.basename(target),available:false,canOpen:false});else throw error;}
     }
     const title=plan?.brief?.goal||(plan?.tasks||[]).flatMap(t=>t.requirement_quotes||[])[0]||'任务成果';
     return {teamId,status:team.status,title:String(title).slice(0,240),root,allowedPaths:allowed,files,notice:planError};
   }
   async function act({teamId,relativePath:relative,action}) {
-    if(!['open','reveal','folder'].includes(action))throw Error('文件操作无效');
+    if(!['open','reveal','folder','preview'].includes(action))throw Error('文件操作无效');
     const current=await describe(teamId);
     if(action==='folder') {const error=await open(current.root);if(error)throw Error(error);return {ok:true};}
     const requested=relativePath(relative);
@@ -57,6 +68,12 @@ function createTeamFiles({get,open,reveal}) {
     const canonical=await fs.realpath(path.resolve(current.root,requested));
     if(!inside(current.root,canonical)||!current.allowedPaths.some(scope=>inside(scope,canonical)))throw Error('文件已移出任务目录');
     const stat=await fs.stat(canonical);if(!stat.isFile())throw Error('文件已不存在');
+    if (action === 'preview') {
+      if (!file.canPreview) throw Error('只能预览此任务计划登记的文件');
+      const identity = await fs.stat(canonical, {bigint:true});
+      if (await fs.realpath(canonical) !== canonical) throw Error('文件位置已变更，请刷新');
+      return preview.readPreview(canonical, identity);
+    }
     if(action==='reveal') {reveal(canonical);return {ok:true};}
     if(!file.canOpen||!OPENABLE.has(path.extname(canonical).toLowerCase()))throw Error('这类文件请在文件夹中查看');
     const error=await open(canonical);if(error)throw Error(error);

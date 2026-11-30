@@ -4,131 +4,164 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../panels/owobot.panel.js", import.meta.url), "utf8");
+const local = { id: "local", label: "Local model", connection: {
+  model: "local", base_url: "http://127.0.0.1:8000/v1", api_format: "openai",
+} };
+const custom = { id: "custom", label: "Custom model", connection: {
+  model: "custom", base_url: "https://example.invalid/v1", api_format: "openai",
+  api_key_env: "OWO_CUSTOM_MODEL_SECRET_0123456789abcdef0123456789abcdef",
+} };
 
-async function mountWith(connection) {
-  const window = {};
-  const document = {
-    createElement(type) {
-      return {
-        type,
-        setAttribute() {},
-        addEventListener() {},
-        className: "",
-        isConnected: true,
-      };
-    },
-  };
-  let request;
+function harness({ home = local.id, entries = [local, custom], error, session = new Map() } = {}) {
+  class Element {
+    constructor(tag) { this.tag = tag; }
+    children = [];
+    handlers = {};
+    dataset = {};
+    isConnected = true;
+    setAttribute() {}
+    addEventListener(type, handler) { this.handlers[type] = handler; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) {
+      for (const child of this.children) child.isConnected = false;
+      this.children = children;
+    }
+    get firstElementChild() { return this.children[0]; }
+    find(tag, match = () => true) {
+      if (this.tag === tag && match(this)) return this;
+      for (const child of this.children) {
+        const found = child.find(tag, match);
+        if (found) return found;
+      }
+    }
+  }
+  const window = { sessionStorage: { getItem: key => session.get(key), setItem: (key,value) => session.set(key,value) } };
   runInNewContext(source, {
     window,
-    document,
+    document: { createElement: tag => new Element(tag) },
     URL,
     location: { origin: "http://127.0.0.1:43123" },
   });
-  const host = {
-    isConnected: true,
-    replaceChildren(...children) { this.children = children; },
-    appendChild(child) { this.children = [...(this.children || []), child]; },
-  };
-  await window.OwoPanels.owobot.mount(host, {
-    selectedModel: () => "deepseek-flash",
-    selectedModelConnection: () => connection,
-    post: async (_path, body) => {
-      request = body;
-      return { url: "/owobot/", groupId: "group-1" };
-    },
-  });
-  return request;
-}
-
-test("旧自定义模型记录没有安全凭据引用时回退到桌面默认连接", async () => {
-  const request = await mountWith({ model: "deepseek-flash", base_url: "https://api.deepseek.com/", api_format: "openai" });
-  assert.equal(request.model, "deepseek-flash");
-  assert.equal(request.connection, null);
-});
-
-test("有安全凭据引用的自定义模型仍传递连接", async () => {
-  const request = await mountWith({
-    model: "deepseek-flash",
-    base_url: "https://api.deepseek.com/",
-    api_format: "openai",
-    api_key_env: "OWO_CUSTOM_MODEL_SECRET_0123456789abcdef0123456789abcdef",
-  });
-  assert.equal(request.connection.api_key_env, "OWO_CUSTOM_MODEL_SECRET_0123456789abcdef0123456789abcdef");
-});
-
-async function mountWithRefusal(connection) {
-  const window = {};
-  const document = {
-    createElement(type) {
-      return {
-        type,
-        setAttribute() {},
-        addEventListener() {},
-        append() {},
-        remove() {},
-        className: "",
-        textContent: "",
-        isConnected: true,
-      };
-    },
-  };
+  const host = new Element("main");
+  const panel = window.OwoPanels.owobot;
+  const changes = [];
   const requests = [];
-  runInNewContext(source, {
-    window,
-    document,
-    URL,
-    location: { origin: "http://127.0.0.1:43123" },
-  });
-  const host = {
-    isConnected: true,
-    replaceChildren(...children) { this.children = children; },
-    appendChild(child) { this.children = [...(this.children || []), child]; },
-  };
-  await window.OwoPanels.owobot.mount(host, {
-    selectedModel: () => "cn:deepseek-v4.1-flash",
-    selectedModelConnection: () => connection,
-    post: async (_path, body) => {
-      requests.push(body);
-      if (requests.length === 1) throw new Error("OwOBot 模型连接不可用，请检查桌面端模型设置");
-      return { url: "/owobot/", groupId: "group-1" };
+  let settings = false;
+  const helpers = {
+    snapshot: () => ({ workspace: "D:/a-previous-agent-project" }),
+    owobotModels: () => ({ home, entries }),
+    setHomeModel: model => { home = model; changes.push(model); },
+    openModelSettings: () => { settings = true; },
+    post: async (path, body) => {
+      requests.push([path, body]);
+      if (error) throw Error(error);
+      return { url: "/owobot/", groupId: "group-1", models: [local.id, custom.id] };
     },
-  });
-  return { requests, host };
+  };
+  return {
+    host, panel, requests, changes,
+    settingsOpened: () => settings,
+    checked: () => host.find("input", input => input.checked)?.value,
+    choose(id) {
+      const radio = host.find("input", input => input.value === id);
+      radio.checked = true;
+      radio.handlers.change();
+    },
+    mount: () => panel.mount(host, helpers),
+    async submit() {
+      host.find("form").handlers.submit({ preventDefault() {} });
+      await new Promise(resolve => setImmediate(resolve));
+    },
+  };
 }
 
-test("模型连接被核心拒绝时退回核心默认模型打开，并给出恢复提示", async () => {
-  const connection = {
-    model: "cn:deepseek-v4.1-flash",
-    base_url: "https://tokenfuture.si/v1",
-    api_format: "openai",
-    api_key_env: "OWO_CUSTOM_MODEL_SECRET_0123456789abcdef0123456789abcdef",
-  };
-  const { requests, host } = await mountWithRefusal(connection);
-  assert.equal(requests.length, 2, "先带模型连接请求，被拒后重试一次");
-  assert.equal(requests[0].connection.api_key_env, connection.api_key_env);
-  assert.equal(requests[1].connection, undefined, "回退请求不再带失效的连接");
-  assert.equal(requests[1].model, undefined, "回退请求也不带只对自定义连接有效的模型名");
-  assert.equal(host.children.length, 2, "提示条 + 工作台 iframe");
-  assert.equal(host.children[0].className, "owobot-panel-note");
-  assert.equal(host.children[1].className, "owobot-panel-frame");
+test("normal entry preselects the home model and publishes a credential-free catalog to the Bot editor", async () => {
+  const h = harness();
+  await h.mount();
+  assert.equal(h.checked(), local.id);
+  assert.equal(h.requests.length, 0);
+  await h.submit();
+  assert.equal(h.requests[0][0], "/owobot/open");
+  const request = h.requests[0][1];
+  assert.equal(request.workspace, undefined);
+  assert.equal(new URL(h.host.find("iframe").src).searchParams.get("mode"), "chat");
+  assert.equal(request.model, local.id);
+  assert.deepEqual(request.connection, local.connection, "keyless loopback keeps the correct endpoint");
+  assert.equal(request.model_catalog[1].connection.api_key_env, custom.connection.api_key_env);
+  assert.deepEqual(JSON.parse(h.host.find("iframe").dataset.owoModels), {
+    home: local.id, entries: [local, custom].map(({ id, label }) => ({ id, label })),
+  });
+  assert.deepEqual(h.changes, []);
+  await h.mount();
+  assert.equal(h.host.find("form"), undefined);
+  assert.equal(h.requests.length, 2);
 });
 
-test("非模型连接的失败不重试，直接报错", async () => {
-  const window = {};
-  const document = {
-    createElement(type) {
-      return { type, setAttribute() {}, addEventListener() {}, append() {}, remove() {}, className: "", textContent: "", isConnected: true };
-    },
-  };
-  let attempts = 0;
-  runInNewContext(source, { window, document, URL, location: { origin: "http://127.0.0.1:43123" } });
-  const host = { isConnected: true, replaceChildren(...children) { this.children = children; }, appendChild() {} };
-  await window.OwoPanels.owobot.mount(host, {
-    selectedModel: () => "deepseek-flash",
-    selectedModelConnection: () => null,
-    post: async () => { attempts += 1; throw new Error("OwOBot 需要一个存在的项目目录"); },
-  });
-  assert.equal(attempts, 1, "项目目录类错误不该被当成模型连接问题重试");
-  assert.equal(host.children[0].className, "owobot-panel-error");
+test("setup survives a reload in one window and reappears in a fresh desktop session", async () => {
+  const session = new Map();
+  const first = harness({session});
+  await first.mount();
+  await first.submit();
+  const reload = harness({session});
+  await reload.mount();
+  assert.equal(reload.host.find("form"), undefined);
+  assert.equal(reload.requests.length, 1);
+  const fresh = harness();
+  await fresh.mount();
+  assert.equal(fresh.checked(), local.id);
+  assert.equal(fresh.requests.length, 0);
 });
+
+test("choosing another model updates the home selection after the workbench opens", async () => {
+  const h = harness();
+  await h.mount();
+  h.choose(custom.id);
+  await h.submit();
+  assert.equal(h.requests[0][1].model, custom.id);
+  assert.deepEqual(h.changes, [custom.id]);
+});
+
+test("missing models open a setup action without posting a startup request", async () => {
+  const h = harness({ home: "", entries: [] });
+  await h.mount();
+  assert.equal(h.host.find("input"), undefined);
+  assert.equal(h.requests.length, 0);
+  h.host.find("button", button => button.textContent === "配置模型").handlers.click();
+  assert.equal(h.settingsOpened(), true);
+});
+
+test("a refused inherited model returns to the chooser with another configured model preselected", async () => {
+  const h = harness({ home: custom.id, error: "OwOBot 模型连接不可用，请检查桌面端模型设置" });
+  h.panel.open({ thread: "saved-task", workspace: "D:/example" });
+  await h.mount();
+  assert.equal(h.requests[0][1].workspace, "D:/example");
+  assert.equal(h.checked(), local.id);
+  assert.match(h.host.find("p", p => p.className === "owobot-launch-error").textContent, /模型连接不可用/);
+  assert.deepEqual(h.changes, []);
+});
+
+test("a valid deep link restores the selected thread using the home model", async () => {
+  const h = harness();
+  h.panel.open({ thread: "saved-task", workspace: "D:/example" });
+  await h.mount();
+  assert.equal(h.host.find("input"), undefined);
+  assert.equal(h.requests[0][1].workspace, "D:/example");
+  const link = new URL(h.host.find("iframe").src);
+  assert.equal(link.searchParams.get("thread"), "saved-task");
+  assert.equal(link.searchParams.has("mode"), false);
+});
+
+for (const [error, hint] of [
+  ["OwOBot 需要一个存在的项目目录", /存在的项目目录/],
+  ["当前安装缺少 OwOBot 运行组件", /使用带有 OwOBot 运行组件的版本/],
+]) {
+  test("real startup errors show a recovery action: " + error, async () => {
+    const h = harness({ error });
+    await h.mount();
+    await h.submit();
+    assert.equal(h.requests.length, 1);
+    assert.match(h.host.find("p").textContent, hint);
+    h.host.find("button", button => button.textContent === "选择模型").handlers.click();
+    assert.equal(h.checked(), local.id);
+  });
+}

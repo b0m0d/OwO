@@ -343,6 +343,7 @@
           );
           syncDetail();
           refreshTasksOnly();
+          void H.taskCenter?.refresh();
         })
         .catch(function (e) {
           show("ws-act-result", "err", explainError(e, "重试节点 " + stepId));
@@ -1793,6 +1794,7 @@
         artifactCount: state.artifactCount,
         interrupted: state.interrupted,
         active: state.active,
+        retryTarget: retryTarget,
       });
       var badge =
         '<span class="owo-ws-badge st-' + esc(s.statusKey) + '">' + esc(s.statusLabel) + "</span>" +
@@ -1814,9 +1816,10 @@
         })
         .join("");
       var line = "";
+      var location = retryTarget ? ' id="ws-d-retry-target" tabindex="-1"' : "";
       if (s.failedStep) {
         var head =
-          "当前失败步骤：<b>" + esc(s.failedStep.role) + "</b>（" + esc(s.failedStep.task_id) +
+          (retryTarget ? "待处理的失败步骤：" : "当前失败步骤：") + "<b>" + esc(s.failedStep.role) + "</b>（" + esc(s.failedStep.task_id) +
           " · 已尝试 " + s.failedStep.attempts + " 次）";
         var err = s.failedStep.error
           ? '<span class="owo-ws-node-err owo-ws-ellip" title="' + esc(s.failedStep.error) + '">' +
@@ -1824,17 +1827,25 @@
           : "";
         if (s.canRetry) {
           line =
-            '<div class="owo-ws-sumline">' + head + err +
+            '<div class="owo-ws-sumline"' + location + ">" + head + err +
             '<button type="button" class="owo-ws-mini owo-ws-retry" data-ws-retry="' + esc(s.failedStep.task_id) +
             '" aria-label="重试此节点 ' + esc(s.failedStep.role) + '">重试此节点</button></div>';
         } else {
-          line = '<div class="owo-ws-sumline">' + head + err + '<span class="hint">团队已终态，重试不可用</span></div>';
+          line = '<div class="owo-ws-sumline"' + location + ">" + head + err + '<span class="hint">当前状态无法重试</span></div>';
         }
+      } else if (retryTarget) {
+        line = '<div class="owo-ws-sumline hint" role="status"' + location + '>这次失败记录已处理，或当前无法定位到原步骤。</div>';
       } else {
         line = '<div class="owo-ws-sumline hint">当前无失败步骤' + (s.counts.total ? "" : "（任务图尚未生成）") + "</div>";
       }
-      box.innerHTML = '<div class="owo-ws-sumline owo-ws-sum-head">' + badge + "</div>" +
+      var html = '<div class="owo-ws-sumline owo-ws-sum-head">' + badge + "</div>" +
         '<div class="owo-ws-statgrid">' + cells + "</div>" + line;
+      if (box.summaryMarkup === html) return;
+      var active = win.document?.activeElement;
+      var redisplay = retryTarget && box.contains(active) && active?.closest("#ws-d-retry-target");
+      box.innerHTML = html;
+      box.summaryMarkup = html;
+      if (redisplay) focusRetryTarget(false);
     }
 
     function paintStatusLive() {
@@ -2409,6 +2420,15 @@
 
     // ---------- 详情数据 ----------
     var detailSeq = 0; // 每次进入/重载详情递增；用于丢弃陈旧响应
+    var retryTarget = null;
+
+    function focusRetryTarget(scroll = true) {
+      var row = el("#ws-d-retry-target");
+      if (!row || row.closest("[hidden]")) return;
+      var button = row.querySelector("[data-ws-retry]:enabled");
+      if (scroll) row.scrollIntoView({ block: "nearest" });
+      (button || row).focus({ preventScroll: true });
+    }
 
     function loadDetail(teamId) {
       state.current = teamId;
@@ -2426,7 +2446,7 @@
       if (idEl) idEl.textContent = teamId;
       var errBox = el("#ws-d-error");
       if (errBox) errBox.innerHTML = "";
-      H.get("/teams/" + encodeURIComponent(teamId))
+      return H.get("/teams/" + encodeURIComponent(teamId))
         .then(function (d) {
           if (seq !== detailSeq || state.current !== teamId || state.view !== "detail") return; // 已切走
           state.team = d.team || null;
@@ -2470,6 +2490,7 @@
           tail.forEach(addAudit);
           populateSelects();
           paintDetailLive();
+          if (retryTarget) focusRetryTarget();
           paintStrategy();
           paintWorkspace();
           loadWorkspace();
@@ -4025,9 +4046,11 @@
       applyGating(); // 以当前已知状态初始化按钮可用性（数据到达后再刷新）
     }
 
-    function openTeam(id) {
+    function openTeam(id, options) {
       if(rootEl)rootEl.scrollTop=0;
       if (!id || typeof id !== "string") return; // 防 /teams/undefined
+      retryTarget = options?.focus === "step_retry" ? { id: options.targetId || "", attempts: options.attempts } : null;
+      if (retryTarget) detailTabsByTeam[id] = "activity";
       stopLive();
       state.view = "detail";
       state.current = id;
@@ -4072,7 +4095,7 @@
       state.workspaceBusy = false;
       state.templateInfo = null;
       stopProgressTimer();
-      renderView();
+      return renderView();
     }
 
     // ---------- 视图调度 ----------
@@ -4105,7 +4128,8 @@
         } else if (state.view === "detail" && state.current) {
           main.innerHTML = renderDetail();
           bindDetail();
-          loadDetail(state.current);
+          markLiveRegions();
+          return loadDetail(state.current);
         } else {
           // detail 但没有 current：回退列表，防止渲染 /teams/undefined 页面
           if (state.view === "detail") state.view = "list";
@@ -4457,7 +4481,14 @@
       nav: nav,
       mount: mount,
       refresh: refresh,
-      dispose: function () { if (inputAssets) inputAssets.dispose(); inputAssets = null; stopLive("已离开团队页面"); rootEl = null; },
+      dispose: function () {
+        if (inputAssets) inputAssets.dispose();
+        inputAssets = null;
+        detailSeq += 1;
+        retryTarget = null;
+        stopLive("已离开团队页面");
+        rootEl = null;
+      },
       open: openTeam, // 六期：Project Launcher 创建成功后直达团队详情
       _test: TEST_API,
     };

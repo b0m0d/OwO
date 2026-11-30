@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import "../core/completion-record.js";
+import "../core/turn-sse.js";
 
 const api = globalThis.OwoCompletionRecord;
 
@@ -39,4 +42,37 @@ test("expanded receipt details stay bounded while preserving the total count", (
   assert.match(result.compact, /回执 12 项/);
   assert.match(result.details[0][1], /等 12 项/);
   assert.equal((result.details[0][1].match(/receipt-/g) || []).length, 8);
+});
+
+test("turn duration uses only recorded milliseconds", () => {
+  assert.equal(api.formatTurnDuration(400), "不到 1 秒");
+  assert.equal(api.formatTurnDuration(228900), "3 分钟 48 秒");
+  assert.equal(api.formatTurnDuration(3720000), "1 小时 2 分钟");
+  for (const missing of [null, undefined, Infinity, -1, "5000"]) {
+    assert.equal(api.formatTurnDuration(missing), "");
+  }
+});
+
+test("historical duration is rendered only on the matching final reply", async () => {
+  const domain = readFileSync(new URL("../app-domain.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const source = domain.match(/async function restoreHistoricalTurnDuration\(id, node, text, facts\) \{[\s\S]*?\n\}/)[0];
+  const rendered = [];
+  const receipt = { duration_ms: 228000 };
+  const node = { isConnected: true };
+  const restore = runInNewContext(source + "\nrestoreHistoricalTurnDuration;", {
+    window: { OwoCompletionRecord: api, OwoTurnSse: globalThis.OwoTurnSse },
+    state: { sessionId: "visible-session" },
+    api: async path => {
+      assert.equal(path, "/session/old-session/turn/events?turn_id=turn-one&after_seq=10&limit=16");
+      return { events: [{ turn_id: "turn-one", seq: 25, payload: { type: "final", text: "留存的回答" } }] };
+    },
+    attachTurnDuration: (target, stats) => rendered.push({ target, stats }),
+    followScroll: () => rendered.push("scroll"),
+  });
+  const facts = { outcome: "completed", turnId: "turn-one", stats: receipt,
+    terminal: { seq: 26, payload: { type: "turn_stats" } } };
+  await restore("old-session", node, "其他回合", facts);
+  await restore("old-session", { isConnected: false }, "留存的回答", facts);
+  await restore("old-session", node, "留存的回答", facts);
+  assert.deepEqual(rendered, [{ target: node, stats: receipt }]);
 });

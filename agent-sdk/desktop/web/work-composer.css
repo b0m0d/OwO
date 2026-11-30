@@ -1,0 +1,210 @@
+/* Styles for the writing surface and its controls take priority over the legacy shell. */
+@layer work-composer {
+  #chatForm.work-composer {
+    --writing-fill: var(--refine-panel);
+    --writing-edge-opacity: 12%;
+    --writing-focus-opacity: 16%;
+    --writing-radius: 23px;
+    box-sizing: border-box;
+    padding: 0 !important;
+    gap: 0 !important;
+    min-height: 0 !important;
+    border: 0 !important;
+    border-radius: var(--writing-radius) !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  body.dark-theme #chatForm.work-composer {
+    --writing-edge-opacity: 9%;
+    --writing-focus-opacity: 14%;
+  }
+  .work-composer .composer-writing-surface {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 12px 12px 11px 16px;
+    background: var(--writing-fill);
+    border: 1px solid color-mix(in srgb, var(--workbench-ink) var(--writing-edge-opacity), var(--writing-fill));
+    border-radius: var(--writing-radius);
+    box-shadow: 0 8px 18px -14px rgb(0 0 0 / 22%);
+  }
+  .work-composer .composer-writing-surface:focus-within {
+    border-color: color-mix(in srgb, var(--workbench-ink) var(--writing-focus-opacity), var(--writing-fill));
+  }
+  .work-composer #prompt {
+    box-sizing: border-box;
+    flex: 1 0 auto !important;
+    width: 100%;
+    min-height: clamp(60px, 12vh, 86px) !important;
+    max-height: min(230px, 36vh) !important;
+    padding: 0 !important;
+    color: var(--workbench-ink) !important;
+    font: 400 15px/24px var(--font-ui) !important;
+  }
+  .work-composer #prompt::placeholder {
+    color: var(--workbench-muted) !important;
+    opacity: 1;
+  }
+  .work-composer .prompt-toolbar {
+    min-height: 32px !important;
+    align-items: center;
+  }
+  .work-composer .prompt-toolbar :is(#attachmentBtn, #promptPolishBtn, #micBtn) {
+    display: inline-grid !important;
+    place-items: center;
+    width: 28px !important;
+    min-width: 28px !important;
+    height: 28px !important;
+    min-height: 28px !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    color: var(--workbench-secondary) !important;
+  }
+  .work-composer .prompt-toolbar :is(#attachmentBtn, #promptPolishBtn, #micBtn):where(:hover:not(:disabled)) {
+    background: var(--refine-hover) !important;
+    color: var(--workbench-ink) !important;
+  }
+  .work-composer .prompt-toolbar #promptPolishBtn:is([data-enhance="on"], [data-enhance="clarify"], [data-enhance="preview"]) {
+    color: var(--refine-primary) !important;
+    background: var(--refine-primary-soft) !important;
+  }
+  .work-composer .prompt-toolbar #micBtn.recording {
+    color: var(--red, #c2392f) !important;
+    background: color-mix(in srgb, currentColor 12%, transparent) !important;
+  }
+  .work-composer #modelChip {
+    max-width: min(272px, 46vw) !important;
+    gap: 4px !important;
+    padding: 0 3px !important;
+    color: var(--workbench-ink) !important;
+  }
+  .work-composer #modelChipText {
+    max-width: 100% !important;
+    font: 400 var(--workbench-control-size)/var(--workbench-control-line) var(--font-ui) !important;
+  }
+  .work-composer #composerModelGlyph {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    color: var(--workbench-secondary);
+  }
+  .work-composer #composerModelGlyph svg { color: inherit !important; }
+  .work-composer #sendBtn {
+    width: 32px !important;
+    min-width: 32px !important;
+    height: 32px !important;
+  }
+  .work-composer #sendBtn svg { width: 16px; height: 16px; }
+
+  body.agent-mode .work-composer #composerContextTray {
+    position: static !important;
+    display: flex !important;
+    align-items: center;
+    box-sizing: border-box;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 60px !important;
+    height: auto !important;
+    flex: none;
+    gap: 4px !important;
+    margin: -20px 0 0 !important;
+    padding: 20px 12px 0 !important;
+    overflow-x: auto !important;
+    scrollbar-width: none;
+    border: 0 !important;
+    border-radius: 0 0 23px 23px !important;
+    box-shadow: none !important;
+    background: color-mix(in srgb, var(--workbench-ink) 5%, var(--writing-fill)) !important;
+  }
+  .work-composer #composerContextTray :is(#composerProjectBtn, #accessChip, #trayFilesBtn, [data-workbench-panel], #trayDeviceBtn) {
+    display: inline-flex !important;
+    align-self: center !important;
+    align-items: center !important;
+    flex: 0 1 auto;
+    gap: 5px !important;
+    min-width: 0 !important;
+    height: 28px !important;
+    padding: 0 6px !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 6px !important;
+    color: var(--approval-ink, var(--workbench-secondary)) !important;
+    font: 400 var(--workbench-control-size)/var(--workbench-control-line) var(--font-ui) !important;
+    white-space: nowrap;
+  }
+  .work-composer #composerContextTray #accessChip[data-mode="full"] { --approval-ink: var(--red, #c2392f); }
+  .work-composer #composerContextTray #accessChip[data-mode="auto"] { --approval-ink: var(--state-warning); }
+  .work-composer #composerContextTray :is(#composerProjectName, #accessChipText) {
+    font: inherit !important;
+    color: inherit !important;
+  }
+  .work-composer #accessChipText { display: inline !important; }
+  .work-composer #composerProjectName { max-width: 14ch; }
+  .work-composer #composerContextTray :is(#composerProjectBtn, #accessChip, #trayFilesBtn, [data-workbench-panel], #trayDeviceBtn):is(:hover, [aria-expanded="true"]):not(:disabled, [aria-disabled="true"]) {
+    background: var(--refine-hover) !important;
+    color: var(--approval-ink, var(--workbench-ink)) !important;
+  }
+  .work-composer #composerContextTray button:is(:disabled, [aria-disabled="true"]) {
+    opacity: .55;
+    cursor: not-allowed;
+  }
+  #composerContextTray :is(#composerProjectBtn, #accessChip) { order: -1; }
+  .work-composer #composerContextTray :is(#trayFilesBtn, [data-workbench-panel], #trayDeviceBtn) {
+    order: 1;
+    justify-content: center !important;
+    width: 28px !important;
+    min-width: 28px !important;
+    padding: 0 !important;
+  }
+  .work-composer #composerContextTray :is(#trayFilesBtn, [data-workbench-panel], #trayDeviceBtn) :is(span, .context-tray-chevron) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .work-composer .prompt-toolbar :is(#attachmentBtn, #promptPolishBtn, #micBtn) > svg {
+    width: 16px !important;
+    height: 16px !important;
+    color: inherit !important;
+  }
+  .work-composer #composerContextTray button > svg {
+    flex: none;
+    width: 15px !important;
+    height: 15px !important;
+    color: inherit !important;
+  }
+  .work-composer :is(#composerProjectBtn, #accessChip) > svg:last-child,
+  .work-composer #modelChip .composer-model-chevron {
+    width: 10px !important;
+    height: 10px !important;
+    color: inherit !important;
+  }
+  .work-composer #modelChip .composer-model-chevron { color: var(--workbench-muted) !important; }
+  .work-composer :is(#attachmentBtn, #promptPolishBtn, #micBtn, #composerContextTray, .composer-model-chevron) :is(path, rect, circle, line) {
+    stroke-width: var(--workbench-icon-stroke);
+    vector-effect: non-scaling-stroke;
+  }
+  .work-composer :is(.prompt-toolbar, #composerContextTray) button:focus-visible {
+    outline: 1px solid var(--workbench-muted) !important;
+    outline-offset: 2px !important;
+  }
+  @media (min-width: 1000px) {
+    body.empty-conversation #chatForm.work-composer {
+      width: min(800px, calc(100% - 48px)) !important;
+      max-width: 800px !important;
+    }
+  }
+  @media (max-width: 650px) {
+    .work-composer .composer-writing-surface { padding: 10px 8px 8px 12px; }
+    .work-composer #composerProjectName { max-width: 9ch; }
+  }
+}

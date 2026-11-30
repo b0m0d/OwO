@@ -12,6 +12,7 @@ const keySource = /function workspacePathKey\(workspace\) \{[\s\S]*?\n\}/.exec(d
 const adoptSource = /function adoptSessionWorkspace\(workspace\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
 const restoreSource = /async function restoreLastSession\(\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
 const titleSource = /function owoSessionHasAutoTitle\(session\) \{[\s\S]*?\n\}/.exec(domain)?.[0];
+const rememberedSource = /function rememberedModeSession\(mode, sessions = [^\n]*\n[\s\S]*?\n\}/.exec(domain)?.[0];
 
 test("opening a session adopts its workspace into the current-workspace chip", () => {
   assert.ok(keySource && adoptSource);
@@ -46,93 +47,53 @@ test("opening a session adopts its workspace into the current-workspace chip", (
   assert.equal(persisted, "D:\\牛来");
 });
 
-test("startup restore stays inside the current workspace", async () => {
-  assert.ok(keySource && restoreSource);
-  const sessions = [
-    { id: "niu", workspace: "D:\\牛来", archived: false, title: "牛来任务" },
-    { id: "owo", workspace: "D:\\OwO", archived: false, title: "OwO 任务" },
-  ];
+async function restoreNavigation({ mode = "agent", workspace = "D:/OwO", sessions, storage }) {
   let selected = null;
   const context = {
-    state: { sessionId: null },
+    state: { sessionId: null, sessionMeta: new Map() },
     api: async () => sessions,
-    $: (id) => (id === "workspace" ? { value: "D:\\OwO" } : null),
-    localStorage: { getItem: () => "niu", removeItem: () => {} },
-    selectSession: async (id) => { selected = id; },
-    Promise,
+    $: id => id === "workspace" ? { value: workspace } : null,
+    currentSessionMode: () => mode,
+    window: { OwoSessionMode: { normalize: value => value || "agent" } },
+    localStorage: { getItem: key => storage[key] ?? null },
+    selectSession: async (id, _force, options) => { selected = { id, mode: options.mode }; },
   };
   const restore = runInNewContext(
-    keySource + "\n" + titleSource + "\n" + restoreSource + "\nrestoreLastSession;",
-    context
+    [keySource, titleSource, rememberedSource, restoreSource, "restoreLastSession;"].join("\n"), context
   );
   await restore();
-  assert.equal(selected, "owo");
+  return selected && [selected.id, selected.mode];
+}
+
+const examples = [
+  { id: "niu", mode: "agent", workspace: "D:/niu", title: "牛来任务" },
+  { id: "owo", mode: "agent", workspace: "D:/OwO", title: "OwO 任务" },
+  { id: "chat", mode: "chat", workspace: "", title: "一次对话" },
+  { id: "empty", mode: "agent", workspace: "D:/OwO", title: "会话 084d869b" },
+  { id: "archived", mode: "agent", workspace: "D:/OwO", title: "已归档", archived: true },
+];
+
+test("startup restores a mode's explicitly selected session even when Chat has no project", async () => {
+  const storage = { "owo.lastSession.chat": "chat", "owo.lastSession.agent": "niu" };
+  assert.deepEqual(await restoreNavigation({ mode: "chat", workspace: "", sessions: examples, storage }), ["chat", "chat"]);
+  assert.deepEqual(await restoreNavigation({ sessions: examples, storage }), ["niu", "agent"]);
 });
 
-test("startup restore keeps the home view when the workspace has no sessions", async () => {
-  assert.ok(keySource && restoreSource);
-  let selected = null;
-  const context = {
-    state: { sessionId: null },
-    api: async () => [{ id: "niu", workspace: "D:\\牛来", archived: false, title: "牛来任务" }],
-    $: (id) => (id === "workspace" ? { value: "D:\\OwO" } : null),
-    localStorage: { getItem: () => "niu", removeItem: () => {} },
-    selectSession: async (id) => { selected = id; },
-    Promise,
-  };
-  const restore = runInNewContext(
-    keySource + "\n" + titleSource + "\n" + restoreSource + "\nrestoreLastSession;",
-    context
-  );
-  await restore();
-  assert.equal(selected, null);
+test("startup never imports history from the other mode or guesses a project", async () => {
+  for (const storage of [
+    {},
+    { "owo.lastSession": "niu" },
+    { "owo.lastSession": "empty" },
+    { "owo.lastSession.agent": "chat" },
+    { "owo.lastSession.agent": "archived" },
+    { "owo.lastSession.agent": "", "owo.lastSession": "owo" },
+  ]) {
+    assert.equal(await restoreNavigation({ sessions: examples, storage }), null);
+  }
+  assert.deepEqual(await restoreNavigation({ sessions: examples, storage: { "owo.lastSession": "owo" } }), ["owo", "agent"]);
 });
 
-test("startup restore stays empty when no workspace is set", async () => {
-  assert.ok(keySource && restoreSource);
-  let selected = null;
-  const context = {
-    state: { sessionId: null },
-    api: async () => [{ id: "niu", workspace: "D:\\牛来", archived: false, title: "牛来任务" }],
-    $: (id) => (id === "workspace" ? { value: "" } : null),
-    localStorage: { getItem: () => "niu", removeItem: () => {} },
-    selectSession: async (id) => { selected = id; },
-    Promise,
-  };
-  const restore = runInNewContext(
-    keySource + "\n" + titleSource + "\n" + restoreSource + "\nrestoreLastSession;",
-    context
-  );
-  await restore();
-  assert.equal(selected, null, "没有显式工作区时不得用历史会话的 D:\\牛来 作为默认目录");
-});
-
-test("startup restore skips empty sessions with placeholder titles", async () => {
-  assert.ok(keySource && titleSource && restoreSource);
-  const sessions = [
-    { id: "empty", workspace: "D:\\OwO", archived: false, title: "会话 084d869b" },
-    { id: "real", workspace: "D:\\OwO", archived: false, title: "分析项目结构" },
-  ];
-  let selected = null;
-  const context = {
-    state: { sessionId: null },
-    api: async () => sessions,
-    $: (id) => (id === "workspace" ? { value: "D:\\OwO" } : null),
-    localStorage: { getItem: () => "empty", removeItem: () => {} },
-    selectSession: async (id) => { selected = id; },
-    Promise,
-  };
-  const restore = runInNewContext(
-    keySource + "\n" + titleSource + "\n" + restoreSource + "\nrestoreLastSession;",
-    context
-  );
-  await restore();
-  assert.equal(selected, "real");
-});
-
-test("selected session keeps the chip and header on that session's workspace", () => {
-  // 会话自带工作区：切会话后芯片与标题都要跟着这条会话走，而不是沿用上一个。
-  assert.match(domain, /state\.sessionWorkspace = String\(\(detail && detail\.workspace\) \|\| ""\)\.trim\(\)/);
-  assert.match(domain, /state\.sessionWorkspace = String\(\(detail && detail\.workspace\) \|\| ""\)\.trim\(\);[\s\S]{0,300}syncProjectChip\(\)/);
-  assert.match(app, /const value = state\.sessionId && state\.sessionWorkspace/);
+test("selected task shows its own workspace and ordinary Chat hides the project", () => {
+  assert.match(domain, /state\.sessionWorkspace = String\(detail\.workspace \|\| ""\)\.trim\(\);/);
+  assert.match(app, /const value = chat \? "" : \(state\.sessionId && state\.sessionWorkspace/);
 });

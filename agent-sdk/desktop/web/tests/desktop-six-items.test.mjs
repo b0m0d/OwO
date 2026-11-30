@@ -31,6 +31,14 @@ test("legacy keys are removed only after a successful migration response",async(
  r.owo.customModels.migrate=async()=>({models:[{id:"legacy",hasKey:true}],migratedIds:["legacy"]});
  await r.OwoCustomModels.init();assert.equal(values.has("owo.model-keys"),false);assert.equal(values.has("owo.custom-models"),false);
 });
+test("model save failures translate desktop credential errors independently of connection test results", () => {
+ const {OwoCustomModels: store} = runtime(["core/custom-model-store.js"]);
+ const wrapped = new Error("Error invoking remote method 'models:upsert': Error: credentials/unlock_failed");
+ assert.match(store.saveErrorMessage(wrapped), /退出 OwO 后重新打开.*填写密钥/);
+ assert.match(store.saveErrorMessage(new Error("credentials/encryption_failed")), /系统加密存储/);
+ assert.equal(store.saveErrorMessage(new Error("credentials/core_not_ready")), "");
+});
+
 test("background replay sends no requests; resume drains cursors and stops at host end",async()=>{
  const r=runtime(["core/turn-sse.js","core/turn-recovery.js"],{setTimeout,clearTimeout,AbortController,URLSearchParams});
  let visible=false,calls=0,ended=false;const seq=[];
@@ -52,10 +60,14 @@ test("evidence distinguishes schema validity from absent behavioral receipts",()
  assert.match(r.OwoPanels.evidence._test.validationText(null),/未返回/);
 });
 
-test("project home excludes archived sessions and compares canonical Windows paths",()=>{
- const r=runtime(["panels/home.panel.js"]),filter=r.OwoPanels.home._test.projectSessions;
- const value=filter([{id:"yes",workspace:"D:\\Project\\",archived:false},{id:"other",workspace:"E:/Other"},{id:"archived",workspace:"d:/project",archived:true}],"d:/project");
- assert.deepEqual(Array.from(value,m=>m.id),["yes"]);
+test("task center project filter compares canonical Windows paths and keeps unassigned tasks visible",()=>{
+ const r=runtime(["core/task-workbench.js"]),w=r.OwoTaskWorkbench;
+ assert.equal(w.projectKey("D:\\Project\\"),w.projectKey("d:/project"));
+ const center=w.buildCenter({sessions:[{id:"yes",title:"A",mode:"agent",workspace:"D:\\Project\\",active_turn_id:"t"},{id:"other",title:"B",mode:"agent",workspace:"E:/Other",active_turn_id:"t2"}],
+  inbox:[{item_id:"i",kind:"step_retry",team_id:"team",status:"open"}],knownProjects:["d:/project/","D:\\Project"]});
+ assert.deepEqual(Array.from(w.filterCenter(center,w.projectKey("d:/project")).running,m=>m.id),["yes"]);
+ assert.deepEqual(Array.from(w.filterCenter(center,w.UNASSIGNED).todo,m=>m.id),["team"]);
+ assert.equal(center.projects.filter(p=>p.key===w.projectKey("d:/project")).length,1);
 });
 test("secure model routing sends a reference and never a renderer key",()=>{
  const context=runtime(["core/model-routing.js"],{URL});
@@ -64,11 +76,13 @@ test("secure model routing sends a reference and never a renderer key",()=>{
 });
 test("stop waits for host confirmation and only submits the displayed turn identity",async()=>{
  const source=read("app.js"),start=source.indexOf("async function abortTurn()"),end=source.indexOf("\n// ---------- 运行状态",start),entry={turnId:"wanted"};
- let resolve,removed=false;const calls=[];
+ let resolve;const calls=[],held=[];
  const pending=new Promise(r=>resolve=r),state={sessionId:"s",activeTurns:new Map([["s",entry]])};
- const c={state,currentTurn:()=>state.activeTurns.get("s"),api:async(path,options)=>{calls.push([path,JSON.parse(options.body)]);return pending;},encodeURIComponent,updateComposerRunning(){},setRunPhase(){},showToast(){},friendlyError:e=>e.message,window:{OwoStatusBar:{repaint(){}}}};
+ const c={state,currentTurn:()=>state.activeTurns.get("s"),api:async(path,options)=>{calls.push([path,JSON.parse(options.body)]);return pending;},encodeURIComponent,updateComposerRunning(){},setRunPhase(){},showToast(){},friendlyError:e=>e.message,
+  settleFollowup:(...args)=>held.push(args),window:{OwoStatusBar:{repaint(){}}}};
  runInNewContext(source.slice(start,end)+"\nthis.stop=abortTurn;",c);
  const wait=c.stop();assert.equal(entry.stopping,true);assert.equal(state.activeTurns.has("s"),true);
  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[["/session/s/abort",{turn_id:"wanted"}]]);
  resolve({state:"abort_requested"});await wait;assert.equal(state.activeTurns.has("s"),true);
+ assert.deepEqual(held,[["s","wanted",false]]);
 });

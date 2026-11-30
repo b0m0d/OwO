@@ -59,3 +59,21 @@ test("native workspace picker delegates to the same session workspace selection"
   assert.equal(result.workspace, "project-b");
   assert.equal(selected, "project-b");
 });
+
+test("collaboration folder chooser returns a path without changing the active workspace", async () => {
+  let handler;
+  const contents = {};
+  const calls = [];
+  const context = {
+    mainWindow: { webContents: contents },
+    ipcMain: { handle: (_, callback) => { handler = callback; } },
+    pickDirectory: async title => { calls.push(title); return "D:/explicit-collaboration"; },
+    setWorkspaceTarget: () => assert.fail("collaboration must not set the global workspace"),
+  };
+  const start = source.indexOf('ipcMain.handle("workspace:pick-collaboration"');
+  const end = source.indexOf("\n});", start) + 4;
+  vm.runInNewContext(source.slice(start, end), context);
+  assert.equal(await handler({ sender: {} }), null);
+  assert.equal(await handler({ sender: contents }), "D:/explicit-collaboration");
+  assert.deepEqual(calls, ["选择本次协作的工作区"]);
+});

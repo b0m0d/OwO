@@ -105,7 +105,7 @@
         '    <div class="owo-wf-brief-head">',
         '      <div><p class="owo-wf-eyebrow">工作流 · 一句话编排</p><h3 id="owoWfBriefTitle">说一句，生成一张可拖拽的团队画布</h3>',
         '      <p class="hint">模型会把目标拆成角色、依赖、工具与交付契约；生成后可增删角色、连接依赖和修改参数。采纳保存当前配置，不会自动执行。</p></div>',
-        '      <span class="owo-wf-flow-badge">对话 → 画布 → 团队</span>',
+        '      <button type="button" class="owo-wf-flow-studio">打开流程画布</button>',
         '    </div>',
         '    <div class="owo-wf-brief-input">',
         '      <textarea class="owo-wf-desc" rows="2" placeholder="例如：把一段素材做成可发布的竖屏短片，最后要人工验收"></textarea>',
@@ -859,6 +859,9 @@
       if (!root) return;
       rootEl = root;
       root.innerHTML = nav();
+      root.querySelector(".owo-wf-flow-studio")?.addEventListener("click", function () {
+        helpers?.openPanel?.("flow-studio");
+      });
       if (win.OwoInputAssets) inputAssets = win.OwoInputAssets.mountPanel(inputAssets, root.querySelector("[data-task-inputs]"), H);
       root.querySelector(".owo-wf-new").addEventListener("click", function () {
         revisionTracker.open(null, 0);

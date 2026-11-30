@@ -15,6 +15,20 @@ test("主进程不再创建 OwOBot 窗口，也不注册 owobot:open handler", (
   assert.doesNotMatch(main, /surface=owobot|"surface", "owobot"/);
 });
 
+test("Core receives the OwOBot runtime path for packaged and source launches", () => {
+  const match = /const extraEnv = \{ OWO_DESKTOP_INSTANCE_ID: instanceId \};[\s\S]+?(?=\s*const proc = spawn\(exe,)/.exec(main);
+  assert.ok(match);
+  const readEnv = new Function("app", "process", "path", "instanceId", match[0] + "\nreturn extraEnv;");
+  const path = { join: (...parts) => parts.join("/") };
+  const app = { isPackaged: false, getAppPath: () => "/source/electron" };
+  const process = { resourcesPath: "/resources", env: {} };
+  assert.equal(readEnv(app, process, path, "test").OWOBOT_HOME, "/source/electron/binaries/owobot");
+  process.env.OWOBOT_HOME = "/custom";
+  assert.equal(readEnv(app, process, path, "test").OWOBOT_HOME, undefined);
+  app.isPackaged = true;
+  assert.equal(readEnv(app, process, path, "test").OWOBOT_HOME, "/resources/owobot");
+});
+
 test("preload 不再暴露独立窗口桥，页面与浏览器行为一致", () => {
   assert.doesNotMatch(preload, /openOwobot|onOwobotTask|owobot:/);
 });

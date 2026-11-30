@@ -14,18 +14,18 @@ test("顶层只提供对话 / Work 两个模式，且切换控件在页面主区
   const buttons = html.match(/data-mode-switch="/g) || [];
   assert.equal(buttons.length, 2, "模式只能有对话与 Work 两个选项");
   assert.match(html, /data-mode-switch="chat" aria-selected="true">对话</);
-  assert.match(html, /data-mode-switch="agent" aria-selected="false">工作区</);
+  assert.match(html, /data-mode-switch="agent" aria-selected="false" tabindex="-1">工作区</);
   assert.match(mode, /label: "对话"/);
   assert.match(mode, /label: "Work"/);
   assert.match(app, /function refreshModeSwitch\(mode\)/);
-  assert.match(app, /setSessionMode\(button\.dataset\.modeSwitch\)/);
+  assert.match(app, /switchSessionMode\(button\.dataset\.modeSwitch\)/);
   assert.match(css, /\.mode-switch \{/);
 });
 
-test("侧栏顶部入口改成「新对话」，并直接新建会话而不是打开任务面板", () => {
+test("侧栏顶部入口打开当前模式的空白输入页", () => {
   assert.match(html, /id="sidebarNewChat" class="primary workbench-create-task"[\s\S]{0,600}<span>新建对话<\/span>/);
   assert.doesNotMatch(html, /id="sidebarNewChat"[^>]*data-workbench-panel/);
-  assert.match(app, /\$\("sidebarNewChat"\)\?\.addEventListener\("click", startNewConversation\)/);
+  assert.match(app, /for \(const id of \["railNewChat", "newChatTop", "sidebarNewChat", "newSession"\]\) \{\s*\$\(id\)\?\.addEventListener\("click", startNewConversation\)/);
 });
 
 test("侧栏保持 10-30 的单列结构：品牌头 + 工作区 + 新建对话 + 工作入口 + 会话列表", () => {
@@ -38,7 +38,7 @@ test("侧栏保持 10-30 的单列结构：品牌头 + 工作区 + 新建对话 
   assert.match(html, /id="sidebarWorkspaceBtn"/);
   assert.match(html, /id="sidebarNewChat"[\s\S]{0,600}<span>新建对话<\/span>[\s\S]{0,160}<kbd class="sidebar-kbd" aria-hidden="true">Ctrl N<\/kbd>/);
   assert.match(html, /<nav class="workbench-shortcuts" aria-label="主要工作入口">/);
-  for (const panel of ["home", "owobot", "automations", "custom-workflows"]) {
+  for (const panel of ["task-center", "owobot", "automations", "custom-workflows"]) {
     assert.match(html, new RegExp('data-workbench-panel="' + panel + '"'));
   }
   assert.match(html, /id="sidebarHome"/);
@@ -47,8 +47,10 @@ test("侧栏保持 10-30 的单列结构：品牌头 + 工作区 + 新建对话 
   assert.match(html, /<span class="codex-sessions-head">最近对话<\/span>/);
   assert.match(html, /<ul id="sessionList" class="list codex-sessions"><\/ul>/);
   assert.match(html, /id="codexSettingsEntry" class="codex-footer-btn"/);
-  assert.match(app, /\$\("sidebarHome"\)\?\.addEventListener\("click", showHomeView\)/);
-  assert.match(app, /\$\("sidebarNewChat"\)\?\.addEventListener\("click", startNewConversation\)/);
+  const homeClick = app.split('$("sidebarHome")?.addEventListener("click", () => {')[1].split('\n});')[0];
+  assert.match(homeClick, /contains\("settings-open"\)[\s\S]*setSettingsPageVisible\(false\);[\s\S]*return;/);
+  assert.match(homeClick, /showHomeView\(\{ preserveSelection: true \}\)/);
+  assert.match(app, /for \(const id of \["railNewChat", "newChatTop", "sidebarNewChat", "newSession"\]\) \{\s*\$\(id\)\?\.addEventListener\("click", startNewConversation\)/);
   assert.match(domain, /#sidebar .codex-sidebar \[data-workbench-panel\]/);
 });
 
@@ -77,8 +79,8 @@ test("模式切换驱动两套空状态与两套建议", () => {
   assert.match(app, /workStarters\.classList\.toggle\("hidden", chat\)/);
   assert.match(app, /title: "今天想聊点什么？"/);
   assert.match(app, /title: "今天要一起完成什么？"/);
-  assert.match(app, /提问、解释、查资料。对话模式不会读写本机文件，也不会执行命令。/);
-  assert.match(app, /if \(typeof syncChatStarters === "function"\) syncChatStarters\(mode\);/);
+  assert.match(app, /提问、讨论或查资料。/);
+  assert.match(app, /function refreshComposerModeChip\(\)[\s\S]*?syncChatStarters\(mode\);/);
 });
 
 test("默认进入对话模式，刷新后不用先选工作区", () => {
@@ -93,66 +95,34 @@ test("默认进入对话模式，刷新后不用先选工作区", () => {
 });
 
 test("对话不选工作区也能开始，Work 仍先要求目录", () => {
-  assert.match(domain, /if \(!workspace && mode !== "chat"\) \{/);
+  assert.match(domain, /if \(!workspace && mode === "agent"\) \{/);
   assert.match(domain, /const chatMode = typeof currentSessionMode === "function" && currentSessionMode\(\) === "chat";/);
   assert.match(domain, /!chatMode\) \{[\s\S]{0,160}?openWorkspaceMenu/);
   assert.match(app, /const displayName = name \|\| \(chat \? "对话" : "未选择项目"\);/);
   assert.match(app, /const needsWorkspace = !value && !state\.sessionId && !chat;/);
-  assert.match(app, /对话不使用本地工作区（可点击选择）/);
+  assert.match(domain, /const workspace = mode === "chat" \? "" :/);
 });
 
-test("侧栏把默认 chat 分组标成对话，且不提供建 Work 会话的加号", () => {
-  assert.match(domain, /groups\.set\(key, \{ workspace, roots: \[\], preseeded: false, chatOnly: true \}\)/);
-  assert.match(domain, /const chatGroup = !group\.preseeded && group\.chatOnly === true/);
-  assert.match(domain, /chatGroup \? "对话" : \(owoProjectAlias\(group\.workspace\) \|\| workspaceLabel\(group\.workspace\)\)/);
-  assert.match(domain, /if \(group\.workspace && !chatGroup\) \{/);
-  assert.match(domain, /对话会话（不使用本地工作区）/);
+test("对话侧栏平铺对话，工作区按项目分组", () => {
+  assert.match(domain, /window\.OwoSessionMode\.normalize\(session\.mode\) === mode/);
+  assert.match(domain, /const workspaces = chat \? \[\] :/);
+  assert.match(domain, /if \(chat\) \{[\s\S]{0,220}renderSession\(session, 0, ""\)/);
+  assert.match(app, /const heading = chat \? "最近对话" : "最近任务"/);
+  assert.match(domain, /chat \? '<span class="session-kind-icon" data-kind="chat"/);
 });
 
-test("无工作区对话切 Work 时明确告知仍在隔离目录", () => {
-  assert.match(app, /target === "chat"[\s\S]*?已切换到对话模式/);
-  assert.match(app, /else if \(!\$\("workspace"\)\.value\.trim\(\)\)/);
-  assert.match(app, /已切换到 Work 模式（隔离目录）/);
-  assert.match(app, /文件工具只会在对话隔离目录内运行/);
-  assert.match(app, /需要项目文件请新建会话并选择工作区/);
-});
-
-test("运行中切模式只影响下一回合，并明确当前回合仍用旧工具面", () => {
-  assert.match(app, /const running = Boolean\(currentTurn\(\)\);/);
-  assert.match(app, /已切换到对话模式（下一回合生效）/);
-  assert.match(app, /当前回合仍按原模式执行，可能继续读写本地文件/);
-  assert.match(app, /已切换到 Work 模式（隔离目录，下一回合生效）/);
-  assert.match(app, /当前回合仍按对话模式执行，不会读写本地文件。/);
-});
-
-test("切换模式同步项目入口，对话不残留「未选择项目」", () => {
+test("切换模式同步入口、项目控件和后台运行提示", () => {
   const match = /function refreshComposerModeChip\(\) \{[\s\S]*?\n\}/.exec(app);
-  assert.ok(match, "refreshComposerModeChip 必须在场");
+  assert.ok(match);
   const calls = [];
-  const elements = {
-    mediaBtn: { classList: { toggle: () => {} }, setAttribute: () => {}, title: "" },
-    prompt: { placeholder: "" },
-    modeChipText: { textContent: "" },
-    modeChip: { classList: { toggle: () => {} } },
-    modeNotice: { textContent: "", hidden: false },
-  };
-  const context = {
-    $: (id) => elements[id] || null,
+  const refresh = runInNewContext(match[0] + "\nrefreshComposerModeChip;", {
+    $: () => null,
     currentSessionMode: () => "chat",
+    refreshModeSwitch: mode => calls.push(mode),
     syncChatStarters: () => calls.push("starters"),
     syncProjectChip: () => calls.push("project"),
-    document: { querySelectorAll: () => [] },
-    window: {
-      OwoSessionMode: {
-        label: () => "对话",
-        notice: () => "对话模式不读写本机文件",
-      },
-    },
-  };
-  const refresh = runInNewContext(match[0] + "\nrefreshComposerModeChip;", context);
+    refreshModeActivity: () => calls.push("activity"),
+  });
   refresh();
-  // 项目 chip 必须跟空状态一起刷新；先 starters 后 project，保证项目入口是最终文案。
-  assert.equal(calls.join(","), "starters,project");
-  assert.equal(elements.modeChipText.textContent, "对话");
-  assert.match(elements.prompt.placeholder, /问点什么/);
+  assert.deepEqual(calls, ["chat", "starters", "project", "activity"]);
 });

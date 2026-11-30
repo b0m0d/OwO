@@ -120,7 +120,7 @@ test("taskCounts：成功/失败归类；空任务 → null", () => {
   assert.equal(T.taskCounts(null), null);
 });
 
-test("templateOptions/projectOptions：去重 + 动态组队桶 + 派生项目键", () => {
+test("project choices use real directories and merge runs on the same folder", () => {
   const teams = [
     team("t1", "succeeded", { template_id: "code-change-v1" }),
     team("t2", "failed", { template_id: "code-change-v1" }),
@@ -133,24 +133,27 @@ test("templateOptions/projectOptions：去重 + 动态组队桶 + 派生项目�
     ["__owo_dynamic__", "code-change-v1"]
   );
   assert.equal(tpls.find((o) => o.value === "__owo_dynamic__").label, "动态组队（无模板）");
-  const projs = T.projectOptions(teams);
-  assert.deepEqual(
-    projs.map((o) => o.value).sort(),
-    ["proj-t1", "proj-t2", "proj-t3", "proj-t4"]
-  );
+  const projs = T.projectOptions(teams, {
+    "proj-t1": { root: "D:/项目/示例" },
+    "proj-t2": { root: "D:/项目/示例" },
+    "proj-t3": null,
+  });
+  assert.deepEqual(projs.map(o => o.value).sort(), ["D:/项目/示例", "__owo_no_folder__"]);
+  assert.ok(projs.some(o => o.label === "示例 · D:/项目/示例"));
   assert.equal(T.projectKeyOf({ team_id: "t9", project_space_id: null }), "proj-t9");
 });
 
 test("matchesFilters：四维过滤（状态归一/模板含动态桶/项目/搜索）", () => {
-  const t = team("team-a", "Succeeded", { template_id: "code-change-v1" });
+  const t = team("team-a", "Succeeded", { template_id: "code-change-v1", objective: "诊断构建流程" });
+  T.state.workspaces["proj-team-a"] = { root: "D:/样例项目" };
   assert.ok(T.matchesFilters(t, {}));
   assert.ok(T.matchesFilters(t, { status: "succeeded" }));
   assert.ok(!T.matchesFilters(t, { status: "failed" }));
   assert.ok(T.matchesFilters(t, { template: "code-change-v1" }));
   assert.ok(!T.matchesFilters(t, { template: "research-brief-v1" }));
-  assert.ok(T.matchesFilters(t, { project: "proj-team-a" }));
-  assert.ok(!T.matchesFilters(t, { project: "proj-other" }));
-  assert.ok(T.matchesFilters(t, { q: "TEAM-A" }));
+  assert.ok(T.matchesFilters(t, { project: "D:/样例项目" }));
+  assert.ok(!T.matchesFilters(t, { project: "D:/其他" }));
+  assert.ok(T.matchesFilters(t, { q: "样例项目" }));
   assert.ok(!T.matchesFilters(t, { q: "zzz" }));
   assert.ok(!T.matchesFilters(null, {}));
 });
@@ -356,7 +359,7 @@ test("项目历史搜索输入防抖：只为最终命中行补充详情", async
   resetState();
   T.state.teams = [
     team("team-1", "Succeeded", { project_space_id: "project-1" }),
-    team("team-2", "Failed", { project_space_id: "project-2" }),
+    team("team-2", "Failed", { project_space_id: "project-2", objective: "整理回归结果" }),
   ];
   const elements = {
     "#ph-list": { innerHTML: "" },
@@ -375,7 +378,7 @@ test("项目历史搜索输入防抖：只为最终命中行补充详情", async
     },
   });
 
-  ["t", "team-", "team-2"].forEach((value) => {
+  ["整", "整理", "整理回归结果"].forEach((value) => {
     T.onFilterChange({ target: { id: "ph-f-q", value } });
   });
   assert.deepEqual(calls, [], "本地过滤即时更新，输入过程中不应请求补充数据");
@@ -544,6 +547,10 @@ test("Only the exact completion audit event can recover a completed goal", () =>
 });
 
 
-test("Search matches the visible fallback role title even without an objective", () => {
-  assert.ok(T.matchesFilters(team("role-title","failed",{members:[{role:"构建检查"}]}),{q:"构建检查"}));
+test("untitled legacy runs hide role names and internal identifiers in visible labels", () => {
+  const run = team("team-test-1", "failed", { members: [{ role: "runner" }] });
+  const html = T.rowHtml(run, { workspace: null });
+  assert.match(html, /未命名团队任务/);
+  assert.match(html, /无项目目录/);
+  assert.doesNotMatch(html, />[^<]*(?:runner|team-test-1|proj-team)/);
 });

@@ -116,8 +116,13 @@ fn denied_command_never_executes_and_leaves_workspace_untouched() {
 
     // 反向对照（保证上面的断言不是空转）：同一条命令体**不经沙箱**执行时确实会写文件。
     // 必须用裸进程做对照——沙箱本身会拒绝绝对路径写入（首次写这个测试时正是踩到这点）。
-    let control = std::process::Command::new("cmd")
-        .args(["/C", &body])
+    let (shell, shell_flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    let control = std::process::Command::new(shell)
+        .args([shell_flag, &body])
         .current_dir(&workspace)
         .output();
     match control {

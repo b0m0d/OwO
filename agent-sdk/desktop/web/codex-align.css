@@ -478,40 +478,6 @@ body #chatForm#chatForm #modelChip:disabled { opacity: .75 !important; }
 /* =====================================================================
    第四轮：模型弹窗层级 / 首页最近任务 / 居中节奏承接
    ===================================================================== */
-/* 模型弹窗：380 宽、550 高、列表内部滚动；行高紧凑、分组清晰 */
-.composer-menu.composer-menu-model {
-  width: min(380px, calc(100vw - 24px)) !important;
-  max-width: min(380px, calc(100vw - 24px)) !important;
-  max-height: min(550px, calc(100vh - 48px)) !important;
-  padding: 8px !important;
-}
-.composer-menu-model .composer-model-list { max-height: none !important; }
-.composer-menu-model .composer-menu-group { padding: 6px 8px 2px !important; font-size: 10.5px !important; letter-spacing: .06em !important; }
-.composer-menu-model .composer-menu-item { min-height: 32px !important; font-size: 13px !important; border-radius: 7px !important; }
-/* 当前模型：主色浅底 + 加重 + 主色勾，与 hover 明确区分 */
-.composer-menu-model .composer-menu-item.active,
-.composer-menu-model .composer-menu-item.active:hover {
-  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, transparent)) !important;
-  color: var(--text) !important; font-weight: 600 !important;
-}
-.composer-menu-model .composer-menu-check { color: var(--accent-text, var(--accent)) !important; }
-.composer-menu-model .model-free-badge {
-  margin-left: 6px !important; padding: 1px 6px !important; border: 0 !important; border-radius: 999px !important;
-  background: var(--surface-2, var(--wh-hover)) !important; color: var(--text-3) !important;
-  font-size: 10px !important; font-weight: 500 !important;
-}
-/* 媒体能力信息：次级文字，与模型列表发丝分隔，不再拥挤 */
-.composer-menu-model .composer-model-list > .composer-model-scope {
-  margin: 4px 0 0 !important; padding: 6px 8px 2px !important; border-top: 1px solid var(--align-line-soft) !important;
-  color: var(--text-3) !important; font-size: 11px !important;
-}
-/* 思考强度独立成组 */
-.composer-menu-model .composer-model-effort { margin-top: 6px !important; padding: 8px 6px 2px !important; border-top: 1px solid var(--align-line-soft) !important; }
-.composer-menu-model .composer-effort-title { font-size: 11px !important; font-weight: 600 !important; color: var(--text-2) !important; }
-.composer-menu-model .composer-effort-segment { height: 28px !important; min-height: 28px !important; font-size: 12px !important; }
-.composer-menu-model .composer-effort-desc { font-size: 11px !important; color: var(--text-3) !important; }
-.composer-menu-model .composer-menu-foot { padding-top: 6px !important; }
-
 /* 首页最近任务：轻量文字列表，真实会话数据；无会话隐藏，不做大卡片 */
 .home-recent { order: 5; width: min(var(--align-composer-w), calc(100% - 64px)); margin: 40px auto auto; display: flex; flex-direction: column; gap: 2px; }
 .home-recent[hidden], body:not(.empty-conversation) .home-recent { display: none !important; }
