@@ -29,6 +29,7 @@ test("托盘菜单只剩显示桌面与退出", () => {
   assert.ok(block, "找不到 refreshTrayMenu");
   assert.match(block, /label: "显示桌面"/);
   assert.match(block, /label: "退出"/);
+  assert.match(main, /tray\.on\("click", showWorkspace\)/);
   assert.doesNotMatch(block, /显示 \/ 隐藏桌宠|打开配置目录|开机自启|label: stateText/);
   // 状态仍保留在 tooltip，不占菜单项。
   assert.match(block, /setToolTip\(`OwO Agent · \$\{stateText\}`\)/);

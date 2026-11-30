@@ -1568,16 +1568,7 @@ function createTray() {
   }
   tray = new Tray(nativeImage.createFromPath(iconFile));
   refreshTrayMenu();
-  tray.on("click", () => toggleWindow());
-}
-
-function toggleWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isVisible()) {
-    mainWindow.hide();
-  } else {
-    raiseMainWindow();
-  }
+  tray.on("click", showWorkspace);
 }
 
   // 只在用户打开/唤起工作台时把它带到前面；不设置 always-on-top，
