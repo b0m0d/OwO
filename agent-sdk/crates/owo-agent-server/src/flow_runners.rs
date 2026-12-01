@@ -106,6 +106,57 @@ fn truncate_detail(raw: &str) -> String {
     text
 }
 
+/// 按平台返回 Python 解释器候选顺序：
+/// Windows 优先 `python`（避免命中 Microsoft Store 的 `python3.exe` 占位 stub），
+/// 非 Windows（Linux/macOS）优先 `python3` 并回退 `python`。
+fn python_candidates() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["python", "python3"]
+    }
+    #[cfg(not(windows))]
+    {
+        &["python3", "python"]
+    }
+}
+
+fn spawn_python_with_candidates(
+    candidates: &[&str],
+    script_path: &std::path::Path,
+    dir: &std::path::Path,
+) -> Result<tokio::process::Child, String> {
+    let mut last_error: Option<std::io::Error> = None;
+    for candidate in candidates {
+        match tokio::process::Command::new(candidate)
+            .arg("-I")
+            .arg(script_path)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(child) => return Ok(child),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                last_error = Some(error);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "启动 {candidate} 失败（{error}）：代码节点需要本机 python 可用"
+                ));
+            }
+        }
+    }
+    let tried = candidates.join("/");
+    let detail = last_error
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "未配置可用解释器".to_string());
+    Err(format!(
+        "启动 python 失败（已尝试 {tried}：{detail}）：代码节点需要本机 python 可用"
+    ))
+}
+
 impl FlowExecutor for ServerFlowRunner {
     fn execute(&mut self, node: &FlowNode, inputs: &PortValues) -> Result<PortValues, String> {
         match node.kind {
@@ -319,23 +370,8 @@ impl ServerFlowRunner {
         let timeout = Duration::from_secs(timeout_secs);
         let output = self.handle.block_on(async {
             use tokio::io::AsyncWriteExt;
-            let mut child = match tokio::process::Command::new("python")
-                .arg("-I")
-                .arg(&script_path)
-                .current_dir(&dir)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-            {
-                Ok(child) => child,
-                Err(error) => {
-                    return Err(format!(
-                        "启动 python 失败（{error}）：代码节点需要本机 python 可用"
-                    ))
-                }
-            };
+            let mut child =
+                spawn_python_with_candidates(python_candidates(), &script_path, &dir)?;
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(&payload_bytes).await;
                 let _ = stdin.shutdown().await;
@@ -571,8 +607,39 @@ print(json.dumps({ "outputs": { "count": { "type": "json", "json": { "n": len(bo
         })
         .await
         .expect("spawn_blocking panicked")
-        .expect_err("非 JSON stdout 应失败");
-        assert!(error.contains("stdout"), "非 JSON 输出要可读报错：{error}");
+        .expect_err("缺 python 或非 JSON stdout 均应失败");
+        assert!(
+            error.contains("stdout") || error.contains("启动 python 失败"),
+            "缺 python 或非 JSON 输出均要可读报错：{error}"
+        );
+    }
+
+    #[test]
+    fn python_candidates_order_matches_platform() {
+        #[cfg(windows)]
+        assert_eq!(python_candidates(), &["python", "python3"]);
+        #[cfg(not(windows))]
+        assert_eq!(python_candidates(), &["python3", "python"]);
+    }
+
+    #[tokio::test]
+    async fn code_node_missing_python_candidates_reports_tried_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("noop.py");
+        std::fs::write(&script, "print('{}')").unwrap();
+        let error = spawn_python_with_candidates(
+            &[
+                "definitely-missing-python-owo-1",
+                "definitely-missing-python-owo-2",
+            ],
+            &script,
+            temp.path(),
+        )
+        .expect_err("全部候选缺失时应返回错误");
+        assert!(error.contains("启动 python 失败"), "实际：{error}");
+        assert!(error.contains("definitely-missing-python-owo-1"), "实际：{error}");
+        assert!(error.contains("definitely-missing-python-owo-2"), "实际：{error}");
+        assert!(error.contains("代码节点需要本机 python 可用"), "实际：{error}");
     }
 
     #[tokio::test]

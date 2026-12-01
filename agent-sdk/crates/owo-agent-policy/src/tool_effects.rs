@@ -80,10 +80,11 @@ fn builtin_dimensions(tool: &str) -> Option<&'static [ToolDimension]> {
     Some(match tool {
         "read_file" | "write_file" | "edit_file" | "multi_edit" | "apply_patch" | "list_dir"
         | "search_files" | "grep" | "find_symbol" | "read_artifact" | "read_image"
-        | "delete_file" | "move_file" | "git_status" | "git_diff" | "git_log" => &[Filesystem],
+        | "delete_file" | "move_file" | "git_status" | "git_diff" | "git_log"
+        | "playbook_next" | "playbook_record" => &[Filesystem],
         // Arbitrary command text is not confined merely by its working directory.
         // Without a verified capability broker it can both write and connect.
-        "run_command" => &[Command, Filesystem, Network],
+        "run_command" | "playbook_check" | "playbook_run" => &[Command, Filesystem, Network],
         "shell_output" | "kill_shell" => &[Command],
         "web_fetch" | "web_search" | "http_get" | "http_post" | "fetch_url" | "download_file"
         | "browser_snapshot" | "browser_navigate" | "browser_search" | "browser_click"
