@@ -2,6 +2,25 @@ use crate::tools::ToolApprovalGrant;
 pub(super) const MAX_TOOL_RESULT_CHARS: usize = 50_000;
 pub(super) const DEFAULT_AGING_BATCH_STRIDE: usize = 8;
 pub(crate) const DEFAULT_BOUNDED_TOOL_CALL_CAP: usize = 64;
+/// Default Tier 1 recent tool-result turns kept verbatim when `OWO_AGENT_CONTEXT_TRIM=on`.
+pub const DEFAULT_TRIM_KEEP_RECENT: usize = 4;
+/// Default Tier 2 age threshold (tool-result turns) after which old results collapse to a one-line stub.
+pub const DEFAULT_TRIM_STUB_AFTER: usize = 10;
+/// Default Tier 1 max inline chars for head+tail trimmed tool results.
+pub const DEFAULT_TRIM_MAX_CHARS: usize = 3_000;
+/// Default auto-compaction trigger ratio as a fraction of `token_budget` / `OWO_MODEL_CONTEXT_WINDOW`
+/// (`OWO_AGENT_AUTO_COMPACT_PCT`, default `0.85`; set `off`/`0`/`false` to disable).
+pub const DEFAULT_AUTO_COMPACT_PCT: f64 = 0.85;
+/// Default repeat-guard nudge threshold (`OWO_AGENT_REPEAT_GUARD_NUDGE`, default `4`).
+pub const DEFAULT_REPEAT_GUARD_NUDGE: usize = 4;
+/// Default repeat-guard hard-stop threshold (`OWO_AGENT_REPEAT_GUARD_STOP`, default `6`).
+pub const DEFAULT_REPEAT_GUARD_STOP: usize = 6;
+/// Default repeat-guard sliding window size (`OWO_AGENT_REPEAT_GUARD_WINDOW`, default `8`).
+pub const DEFAULT_REPEAT_GUARD_WINDOW: usize = 8;
+/// Default max length-salvage continuation attempts (`OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS`, default `2`).
+pub const DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS: usize = 2;
+/// Default max generic completion-gate firings per turn (`OWO_AGENT_COMPLETION_GATE_MAX_FIRES`, default `1`).
+pub const DEFAULT_COMPLETION_GATE_MAX_FIRES: usize = 1;
 /// Default Stage 1 / Stage 2 budget wrap-up thresholds as fractions of `OWO_USAGE_TOKEN_BUDGET`
 /// (`0.60` / `0.80`; override via `OWO_AGENT_BUDGET_WRAPUP_RATIOS`, e.g. `"0.75,0.9"` for code-task harnesses).
 pub const DEFAULT_BUDGET_WRAPUP_RATIOS: (f64, f64) = (0.60, 0.80);
@@ -20,6 +39,27 @@ pub enum BudgetWrapupStage {
 impl BudgetWrapupStage {
     pub fn as_u8(self) -> u8 {
         self as u8
+    }
+}
+
+/// Parse `OWO_AGENT_AUTO_COMPACT_PCT`:
+/// - `off` / `false` / `no` / `0` -> `Some(None)` (disable percentage trigger, use exact legacy `> token_budget`);
+/// - finite float in `(0.0, 1.0]` -> `Some(Some(pct))`;
+/// - invalid/empty -> `None` (ignore and preserve default/previous value).
+pub fn parse_auto_compact_pct(raw: &str) -> Option<Option<f64>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "off" | "false" | "no" | "0" => return Some(None),
+        _ => {}
+    }
+    let parsed = trimmed.parse::<f64>().ok()?;
+    if parsed.is_finite() && parsed > 0.0 && parsed <= 1.0 {
+        Some(Some(parsed))
+    } else {
+        None
     }
 }
 
@@ -335,6 +375,54 @@ pub struct AgentConfig {
     /// code-task harnesses can override e.g. `"0.75,0.9"`): two strictly increasing fractions
     /// in `(0, 1)` for Stage 1 and Stage 2 budget wrap-up reminders.
     pub budget_wrapup_ratios: (f64, f64),
+    /// Opt-in tiered trimming of old tool results integrated with `aging_policy`
+    /// (`OWO_AGENT_CONTEXT_TRIM=on|off|1|0|true|false|yes|no`, default `false`).
+    /// When OFF, observation aging is identical to the legacy sliding/batched/on_pressure path.
+    pub context_trim: bool,
+    /// Number of most recent tool-result turns kept verbatim under `OWO_AGENT_CONTEXT_TRIM=on`
+    /// (`OWO_AGENT_TRIM_KEEP_RECENT`, positive integer, default `4`).
+    pub trim_keep_recent: usize,
+    /// Age threshold (in tool-result turns) after which old results collapse into a one-line stub
+    /// under `OWO_AGENT_CONTEXT_TRIM=on` (`OWO_AGENT_TRIM_STUB_AFTER`, positive integer, default `10`).
+    pub trim_stub_after: usize,
+    /// Max inline character budget for Tier 1 head+tail trimmed tool results
+    /// (`OWO_AGENT_TRIM_MAX_CHARS`, positive integer, default `3000`, clamped to `>= 256`).
+    pub trim_max_chars: usize,
+    /// Auto-compaction trigger ratio as a fraction of `token_budget` / `OWO_MODEL_CONTEXT_WINDOW`
+    /// (`OWO_AGENT_AUTO_COMPACT_PCT=(0.0, 1.0]|off|0|false|no`, default `Some(0.85)`).
+    /// When `None` (`off`), triggers only at legacy `> token_budget` without post-compaction fallback.
+    pub auto_compact_pct: Option<f64>,
+    /// Repeated identical tool-call guard (`OWO_AGENT_REPEAT_GUARD=on|off|1|0|true|false|yes|no`,
+    /// default `true`): nudges on repeated identical `(tool, canonical args)` calls and forces a
+    /// final answer with tools disabled at the hard stop limit.
+    pub repeat_guard: bool,
+    /// Repeat count threshold for injecting a Chinese nudge (`OWO_AGENT_REPEAT_GUARD_NUDGE`,
+    /// positive integer, default `4`).
+    pub repeat_guard_nudge: usize,
+    /// Repeat count hard limit for stopping tool execution and forcing a final answer
+    /// (`OWO_AGENT_REPEAT_GUARD_STOP`, positive integer, default `6`, effective `>= nudge + 1`).
+    pub repeat_guard_stop: usize,
+    /// Sliding window size of recent tool calls inspected by repeat guard
+    /// (`OWO_AGENT_REPEAT_GUARD_WINDOW`, positive integer, default `8`, effective `>= stop`).
+    pub repeat_guard_window: usize,
+    /// Gateway truncated output (`finish_reason=length`) salvage switch mirrored from env
+    /// (`OWO_AGENT_LENGTH_SALVAGE=on|off|1|0|true|false|yes|no`, default `true`).
+    pub length_salvage: bool,
+    /// Max bounded continuation attempts when `finish_reason=length` cuts off text or partial tool args
+    /// (`OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS=0..=5`, default `2`).
+    pub length_salvage_max_continuations: usize,
+    /// Opt-in generic code self-test completion gate
+    /// (`OWO_AGENT_COMPLETION_GATE=on|off|1|0|true|false|yes|no`, default `false`).
+    /// When ON, requires at least one check/test/build command after the last code-file edit before ending.
+    pub completion_gate: bool,
+    /// Max completion-gate firings per turn (`OWO_AGENT_COMPLETION_GATE_MAX_FIRES=1..=3`, default `1`).
+    pub completion_gate_max_fires: usize,
+    /// Optional comma-separated extra check/test/build command patterns appended to the built-in generic list
+    /// (`OWO_AGENT_COMPLETION_GATE_COMMANDS`, default empty).
+    pub completion_gate_commands: Vec<String>,
+    /// Opt-in atomic edit rollback + fresh line-numbered context on failed edits
+    /// (`OWO_AGENT_EDIT_FRESH_CONTEXT=on|off|1|0|true|false|yes|no`, default `false`).
+    pub edit_fresh_context: bool,
 }
 
 impl AgentConfig {
@@ -452,6 +540,57 @@ impl AgentConfig {
         {
             self.budget_wrapup_ratios = ratios;
         }
+        if let Some(value) = env_bool("OWO_AGENT_CONTEXT_TRIM") {
+            self.context_trim = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_TRIM_KEEP_RECENT") {
+            self.trim_keep_recent = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_TRIM_STUB_AFTER") {
+            self.trim_stub_after = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_TRIM_MAX_CHARS") {
+            self.trim_max_chars = value.max(256);
+        }
+        if let Some(pct_opt) = env_value("OWO_AGENT_AUTO_COMPACT_PCT")
+            .and_then(|raw| parse_auto_compact_pct(&raw))
+        {
+            self.auto_compact_pct = pct_opt;
+        }
+        if let Some(value) = env_bool("OWO_AGENT_REPEAT_GUARD") {
+            self.repeat_guard = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_REPEAT_GUARD_NUDGE") {
+            self.repeat_guard_nudge = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_REPEAT_GUARD_STOP") {
+            self.repeat_guard_stop = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_REPEAT_GUARD_WINDOW") {
+            self.repeat_guard_window = value;
+        }
+        if let Some(value) = env_bool("OWO_AGENT_LENGTH_SALVAGE") {
+            self.length_salvage = value;
+        }
+        if let Some(value) = env_usize_allow_zero("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS") {
+            self.length_salvage_max_continuations = value.min(5);
+        }
+        if let Some(value) = env_bool("OWO_AGENT_COMPLETION_GATE") {
+            self.completion_gate = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_COMPLETION_GATE_MAX_FIRES") {
+            self.completion_gate_max_fires = value.clamp(1, 3);
+        }
+        if let Some(value) = env_value("OWO_AGENT_COMPLETION_GATE_COMMANDS") {
+            self.completion_gate_commands = value
+                .split(',')
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect();
+        }
+        if let Some(value) = env_bool("OWO_AGENT_EDIT_FRESH_CONTEXT") {
+            self.edit_fresh_context = value;
+        }
         self
     }
 }
@@ -535,12 +674,27 @@ impl Default for AgentConfig {
             prompt_rootfix: false,
             budget_wrapup: true,
             budget_wrapup_ratios: DEFAULT_BUDGET_WRAPUP_RATIOS,
+            context_trim: false,
+            trim_keep_recent: DEFAULT_TRIM_KEEP_RECENT,
+            trim_stub_after: DEFAULT_TRIM_STUB_AFTER,
+            trim_max_chars: DEFAULT_TRIM_MAX_CHARS,
+            auto_compact_pct: Some(DEFAULT_AUTO_COMPACT_PCT),
+            repeat_guard: true,
+            repeat_guard_nudge: DEFAULT_REPEAT_GUARD_NUDGE,
+            repeat_guard_stop: DEFAULT_REPEAT_GUARD_STOP,
+            repeat_guard_window: DEFAULT_REPEAT_GUARD_WINDOW,
+            length_salvage: true,
+            length_salvage_max_continuations: DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS,
+            completion_gate: false,
+            completion_gate_max_fires: DEFAULT_COMPLETION_GATE_MAX_FIRES,
+            completion_gate_commands: Vec::new(),
+            edit_fresh_context: false,
         }
     }
 }
 
 #[cfg(test)]
-pub(super) static AGENT_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static AGENT_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod env_limit_tests {
@@ -1066,6 +1220,118 @@ mod env_limit_tests {
             format_budget_wrapup_exhausted_progress(42_000, None),
             "budget_wrapup_exhausted used_tokens=42000 cap_tokens=0"
         );
+    }
+
+    #[test]
+    fn trim_and_auto_compact_config_defaults_and_env_overrides() {
+        use super::{
+            parse_auto_compact_pct, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_TRIM_KEEP_RECENT,
+            DEFAULT_TRIM_MAX_CHARS, DEFAULT_TRIM_STUB_AFTER,
+        };
+
+        let _guard = AGENT_ENV_LOCK.blocking_lock();
+
+        let defaults = AgentConfig::default();
+        assert!(!defaults.context_trim);
+        assert_eq!(defaults.trim_keep_recent, DEFAULT_TRIM_KEEP_RECENT);
+        assert_eq!(defaults.trim_stub_after, DEFAULT_TRIM_STUB_AFTER);
+        assert_eq!(defaults.trim_max_chars, DEFAULT_TRIM_MAX_CHARS);
+        assert_eq!(defaults.auto_compact_pct, Some(DEFAULT_AUTO_COMPACT_PCT));
+
+        assert_eq!(parse_auto_compact_pct("0.85"), Some(Some(0.85)));
+        assert_eq!(parse_auto_compact_pct("1.0"), Some(Some(1.0)));
+        assert_eq!(parse_auto_compact_pct("off"), Some(None));
+        assert_eq!(parse_auto_compact_pct("0"), Some(None));
+        assert_eq!(parse_auto_compact_pct("false"), Some(None));
+        assert_eq!(parse_auto_compact_pct("1.5"), None);
+        assert_eq!(parse_auto_compact_pct("-0.2"), None);
+        assert_eq!(parse_auto_compact_pct("bogus"), None);
+
+        {
+            let _g1 = EnvVarGuard::set("OWO_AGENT_CONTEXT_TRIM", Some("on"));
+            let _g2 = EnvVarGuard::set("OWO_AGENT_TRIM_KEEP_RECENT", Some("3"));
+            let _g3 = EnvVarGuard::set("OWO_AGENT_TRIM_STUB_AFTER", Some("8"));
+            let _g4 = EnvVarGuard::set("OWO_AGENT_TRIM_MAX_CHARS", Some("1200"));
+            let _g5 = EnvVarGuard::set("OWO_AGENT_AUTO_COMPACT_PCT", Some("0.75"));
+            let cfg = AgentConfig::default().with_env_overrides();
+            assert!(cfg.context_trim);
+            assert_eq!(cfg.trim_keep_recent, 3);
+            assert_eq!(cfg.trim_stub_after, 8);
+            assert_eq!(cfg.trim_max_chars, 1200);
+            assert_eq!(cfg.auto_compact_pct, Some(0.75));
+        }
+
+        {
+            let _g1 = EnvVarGuard::set("OWO_AGENT_CONTEXT_TRIM", Some("off"));
+            let _g2 = EnvVarGuard::set("OWO_AGENT_AUTO_COMPACT_PCT", Some("off"));
+            let _g3 = EnvVarGuard::set("OWO_AGENT_TRIM_MAX_CHARS", Some("100"));
+            let cfg = AgentConfig {
+                context_trim: true,
+                ..Default::default()
+            }
+            .with_env_overrides();
+            assert!(!cfg.context_trim);
+            assert_eq!(cfg.auto_compact_pct, None);
+            assert_eq!(cfg.trim_max_chars, 256, "trim_max_chars clamps at >= 256");
+        }
+    }
+
+    #[test]
+    fn repeat_guard_length_salvage_completion_gate_edit_atomic_config_env_overrides() {
+        let _guard = AGENT_ENV_LOCK.blocking_lock();
+
+        let defaults = AgentConfig::default();
+        assert!(defaults.repeat_guard);
+        assert_eq!(defaults.repeat_guard_nudge, 4);
+        assert_eq!(defaults.repeat_guard_stop, 6);
+        assert_eq!(defaults.repeat_guard_window, 8);
+        assert!(defaults.length_salvage);
+        assert_eq!(defaults.length_salvage_max_continuations, 2);
+        assert!(!defaults.completion_gate);
+        assert_eq!(defaults.completion_gate_max_fires, 1);
+        assert!(defaults.completion_gate_commands.is_empty());
+        assert!(!defaults.edit_fresh_context);
+
+        {
+            let _g1 = EnvVarGuard::set("OWO_AGENT_REPEAT_GUARD", Some("off"));
+            let _g2 = EnvVarGuard::set("OWO_AGENT_REPEAT_GUARD_NUDGE", Some("2"));
+            let _g3 = EnvVarGuard::set("OWO_AGENT_REPEAT_GUARD_STOP", Some("5"));
+            let _g4 = EnvVarGuard::set("OWO_AGENT_REPEAT_GUARD_WINDOW", Some("10"));
+            let _g5 = EnvVarGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("off"));
+            let _g6 = EnvVarGuard::set("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS", Some("3"));
+            let _g7 = EnvVarGuard::set("OWO_AGENT_COMPLETION_GATE", Some("on"));
+            let _g8 = EnvVarGuard::set("OWO_AGENT_COMPLETION_GATE_MAX_FIRES", Some("2"));
+            let _g9 = EnvVarGuard::set(
+                "OWO_AGENT_COMPLETION_GATE_COMMANDS",
+                Some("just test, ./scripts/verify.sh "),
+            );
+            let _g10 = EnvVarGuard::set("OWO_AGENT_EDIT_FRESH_CONTEXT", Some("on"));
+            let cfg = AgentConfig::default().with_env_overrides();
+            assert!(!cfg.repeat_guard);
+            assert_eq!(cfg.repeat_guard_nudge, 2);
+            assert_eq!(cfg.repeat_guard_stop, 5);
+            assert_eq!(cfg.repeat_guard_window, 10);
+            assert!(!cfg.length_salvage);
+            assert_eq!(cfg.length_salvage_max_continuations, 3);
+            assert!(cfg.completion_gate);
+            assert_eq!(cfg.completion_gate_max_fires, 2);
+            assert_eq!(
+                cfg.completion_gate_commands,
+                vec!["just test", "./scripts/verify.sh"]
+            );
+            assert!(cfg.edit_fresh_context);
+        }
+
+        // Clamping & invalid values
+        {
+            let _g1 = EnvVarGuard::set("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS", Some("99"));
+            let _g2 = EnvVarGuard::set("OWO_AGENT_COMPLETION_GATE_MAX_FIRES", Some("10"));
+            let _g3 = EnvVarGuard::set("OWO_AGENT_REPEAT_GUARD_NUDGE", Some("0"));
+            let cfg = AgentConfig::default().with_env_overrides();
+            assert_eq!(cfg.length_salvage_max_continuations, 5);
+            assert_eq!(cfg.completion_gate_max_fires, 3);
+            assert_eq!(cfg.repeat_guard_nudge, 4);
+        }
     }
 }
 

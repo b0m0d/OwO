@@ -7,9 +7,51 @@ use std::time::Duration;
 const DEFAULT_MODEL_OUTPUT_TOKENS: u64 = 32_000;
 const MAX_MODEL_OUTPUT_TOKENS: u64 = 1_000_000;
 
-/// 内部哨兵：流式结束时 `finish_reason=length` 且只有思考、没有正文/工具调用。
-/// 调用方据此自动提升预算并降低思考档后重试一次；不对外暴露。
-const REASONING_ONLY_LENGTH: &str = "__owo_reasoning_only_length__";
+/// Stable user-facing error when output hits `max_tokens` (`finish_reason=length`) and cannot be salvaged.
+const LENGTH_LIMIT_ERROR: &str = "模型输出达到 max_tokens 上限（finish_reason=length），请提高 OWO_MODEL_MAX_OUTPUT_TOKENS 或缩小单次任务";
+
+/// Short Chinese continuation note when `finish_reason=length` truncated a tool call's arguments.
+const LENGTH_SALVAGE_TOOL_RETRY_NOTE: &str =
+    "（系统提示）你上一条回复因超出输出上限被截断，部分工具调用参数不完整并已丢弃。请更精简地重新发出该工具调用（减少单次参数体积或拆分为更小步骤）。";
+
+/// Short Chinese continuation note when `finish_reason=length` truncated a text-only response.
+const LENGTH_SALVAGE_TEXT_CONTINUE_NOTE: &str =
+    "（系统提示）你上一条回复因达到输出上限被截断，请直接从被截断处继续输出剩余内容，不要重复已输出的部分。";
+
+/// Gateway switch for `finish_reason=length` salvage
+/// (`OWO_AGENT_LENGTH_SALVAGE=on|off|1|0|true|false|yes|no`, default `true`).
+pub(crate) fn length_salvage_enabled() -> bool {
+    std::env::var("OWO_AGENT_LENGTH_SALVAGE")
+        .ok()
+        .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Some(true),
+            "0" | "false" | "no" | "off" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
+/// Max bounded continuation attempts when `finish_reason=length` truncates text or leaves
+/// incomplete tool-call arguments (`OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS=0..=5`, default `2`).
+pub(crate) fn length_salvage_max_continuations() -> usize {
+    std::env::var("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .map(|n| n.min(5))
+        .unwrap_or(crate::agent::DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS)
+}
+
+enum StreamOnceOutcome {
+    Completed(ObservedModelOutput),
+    ReasoningOnlyLength,
+    LengthTruncatedToolCalls {
+        usage: Option<TokenUsage>,
+    },
+    LengthTruncatedText {
+        partial_text: String,
+        usage: Option<TokenUsage>,
+    },
+}
 
 /// 单条 SSE 行（未处理缓冲区）上限：异常端点可以不发换行地无界推送，
 /// 超出即显式失败，避免把内存吃满。
@@ -884,32 +926,131 @@ impl OpenAiCompatibleProvider {
             return Err(reason);
         }
         // 真实模型实测：glm-5.x「始终思考」，复杂任务会把整个输出预算烧在思考上
-        // （finish_reason=length 且正文为空），整轮直接失败。这里检测"仅思考触顶"并
-        // 自动重试一次：输出预算翻倍（封顶 MAX），同时把推理档位降到模型最低档，
-        // 让模型有机会真正产出正文/工具调用。正文未产生，重试不会重复用户可见内容。
-        match self
-            .stream_once(model, messages, tools, on_chunk, None, false)
-            .await
-        {
-            Err(error) if error == REASONING_ONLY_LENGTH => {
-                let base = max_output_tokens_for_model(&self.effective_model(model));
-                let boosted = base.saturating_mul(2).min(MAX_MODEL_OUTPUT_TOKENS);
-                match self
-                    .stream_once(model, messages, tools, on_chunk, Some(boosted), true)
-                    .await
-                {
-                    Err(error) if error == REASONING_ONLY_LENGTH => Err(format!(
+        // （finish_reason=length 且正文为空），整轮直接失败。这里保留"仅思考触顶"
+        // 自动翻倍预算并降推理档重试一次的逻辑；并在 OWO_AGENT_LENGTH_SALVAGE=on 时，
+        // 抢救完整工具调用或对截断输出做有界续写。
+        let salvage_on = length_salvage_enabled();
+        let max_continuations = if salvage_on {
+            length_salvage_max_continuations()
+        } else {
+            0
+        };
+        let mut working_messages: Option<Vec<ChatMessage>> = None;
+        let mut accumulated_text = String::new();
+        let mut accumulated_usage: Option<TokenUsage> = None;
+        let mut continuations = 0usize;
+        let mut reasoning_boosted = false;
+        let mut max_tokens_override: Option<u64> = None;
+        let mut force_low_reasoning = false;
+
+        loop {
+            let req_messages = working_messages.as_deref().unwrap_or(messages);
+            match self
+                .stream_once(
+                    model,
+                    req_messages,
+                    tools,
+                    on_chunk,
+                    max_tokens_override,
+                    force_low_reasoning,
+                    salvage_on,
+                )
+                .await?
+            {
+                StreamOnceOutcome::Completed(mut observed) => {
+                    if let Some(prev_usage) = accumulated_usage {
+                        let mut total = prev_usage;
+                        if let Some(cur) = observed.metadata.usage {
+                            total.add(&cur);
+                        }
+                        observed.metadata.usage = Some(total);
+                    }
+                    if !accumulated_text.is_empty() {
+                        if let ModelOutput::Text(rest) = observed.output {
+                            accumulated_text.push_str(&rest);
+                            observed.output = ModelOutput::Text(accumulated_text);
+                        }
+                    }
+                    return Ok(observed);
+                }
+                StreamOnceOutcome::ReasoningOnlyLength => {
+                    if !reasoning_boosted {
+                        reasoning_boosted = true;
+                        let base = max_output_tokens_for_model(&self.effective_model(model));
+                        let boosted = base.saturating_mul(2).min(MAX_MODEL_OUTPUT_TOKENS);
+                        max_tokens_override = Some(boosted);
+                        force_low_reasoning = true;
+                        continue;
+                    }
+                    let boosted = max_tokens_override.unwrap_or_else(|| {
+                        max_output_tokens_for_model(&self.effective_model(model))
+                            .saturating_mul(2)
+                            .min(MAX_MODEL_OUTPUT_TOKENS)
+                    });
+                    return Err(format!(
                         "模型输出达到 max_tokens 上限（finish_reason=length，仅思考、无正文/工具调用）；已自动把输出预算提升到 {boosted} 并降低推理档位后仍失败，请提高 OWO_MODEL_MAX_OUTPUT_TOKENS 或缩小单次任务"
-                    )),
-                    other => other,
+                    ));
+                }
+                StreamOnceOutcome::LengthTruncatedToolCalls { usage } => {
+                    if let Some(u) = usage {
+                        accumulated_usage
+                            .get_or_insert_with(TokenUsage::default)
+                            .add(&u);
+                    }
+                    if !salvage_on || continuations >= max_continuations {
+                        return Err(LENGTH_LIMIT_ERROR.to_string());
+                    }
+                    if let Some(reason) = self.usage_budget_check() {
+                        return Err(reason);
+                    }
+                    continuations += 1;
+                    tracing::info!(
+                        target: "owo_gateway",
+                        continuation = continuations,
+                        max_continuations,
+                        "length_salvage: retrying truncated incomplete tool call"
+                    );
+                    let msgs = working_messages.get_or_insert_with(|| messages.to_vec());
+                    msgs.push(ChatMessage::user(LENGTH_SALVAGE_TOOL_RETRY_NOTE.to_string()));
+                }
+                StreamOnceOutcome::LengthTruncatedText {
+                    partial_text,
+                    usage,
+                } => {
+                    if let Some(u) = usage {
+                        accumulated_usage
+                            .get_or_insert_with(TokenUsage::default)
+                            .add(&u);
+                    }
+                    if !salvage_on || continuations >= max_continuations {
+                        return Err(LENGTH_LIMIT_ERROR.to_string());
+                    }
+                    if let Some(reason) = self.usage_budget_check() {
+                        return Err(reason);
+                    }
+                    continuations += 1;
+                    tracing::info!(
+                        target: "owo_gateway",
+                        continuation = continuations,
+                        max_continuations,
+                        partial_chars = partial_text.chars().count(),
+                        "length_salvage: continuing truncated text output"
+                    );
+                    accumulated_text.push_str(&partial_text);
+                    let msgs = working_messages.get_or_insert_with(|| messages.to_vec());
+                    msgs.push(ChatMessage::assistant_text(partial_text));
+                    msgs.push(ChatMessage::user(
+                        LENGTH_SALVAGE_TEXT_CONTINUE_NOTE.to_string(),
+                    ));
                 }
             }
-            other => other,
         }
     }
 
-    /// 单次流式请求（含 finish_reason 检查）。仅思考触顶返回内部哨兵错误，
-    /// 由调用方决定是否提升预算重试；正文/工具调用触顶仍按原错误返回。
+    /// 单次流式请求（含 finish_reason 检查）。仅思考触顶返回 `ReasoningOnlyLength`，
+    /// 由调用方提升预算重试；当 `salvage_on=true` 时，完整工具调用直接抢救返回，
+    /// 截断的半截工具参数或截断文本返回给外层做有界续写。
+    #[allow(clippy::too_many_arguments)]
     async fn stream_once(
         &self,
         model: Option<&str>,
@@ -918,7 +1059,8 @@ impl OpenAiCompatibleProvider {
         on_chunk: &mut (dyn FnMut(StreamChunk) + Send),
         max_tokens_override: Option<u64>,
         force_low_reasoning: bool,
-    ) -> Result<ObservedModelOutput, String> {
+        salvage_on: bool,
+    ) -> Result<StreamOnceOutcome, String> {
         // Resolve once: a concurrent settings update cannot retarget admitted images.
         let admitted_model = self.effective_model(model);
         super::input_capabilities::ensure_image_input(
@@ -1048,9 +1190,45 @@ impl OpenAiCompatibleProvider {
             let has_content = !state.content.trim().is_empty();
             let has_tool_calls = !state.tool_call_accumulators.is_empty();
             if !has_content && !has_tool_calls {
-                return Err(REASONING_ONLY_LENGTH.to_string());
+                return Ok(StreamOnceOutcome::ReasoningOnlyLength);
             }
-            return Err("模型输出达到 max_tokens 上限（finish_reason=length），请提高 OWO_MODEL_MAX_OUTPUT_TOKENS 或缩小单次任务".to_string());
+            if salvage_on {
+                state.validate_resource_bounds()?;
+                if has_tool_calls {
+                    if let Some(complete_calls) =
+                        try_build_complete_tool_calls(&state.tool_call_accumulators)
+                    {
+                        if let Ok(validated) = validate_tool_calls(complete_calls, tools) {
+                            tracing::info!(
+                                target: "owo_gateway",
+                                tool_count = validated.len(),
+                                "length_salvage: recovered complete tool calls despite finish_reason=length"
+                            );
+                            return Ok(StreamOnceOutcome::Completed(ObservedModelOutput {
+                                reasoning_replay: ReasoningReplay::for_model(
+                                    &admitted_model,
+                                    state.reasoning,
+                                ),
+                                output: ModelOutput::ToolCalls(validated),
+                                metadata: ModelCallMetadata {
+                                    request_id: state.request_id,
+                                    model: state.response_model.or(request_model),
+                                    usage: request_usage,
+                                    latency_ms: None,
+                                },
+                            }));
+                        }
+                    }
+                    return Ok(StreamOnceOutcome::LengthTruncatedToolCalls {
+                        usage: request_usage,
+                    });
+                }
+                return Ok(StreamOnceOutcome::LengthTruncatedText {
+                    partial_text: state.content,
+                    usage: request_usage,
+                });
+            }
+            return Err(LENGTH_LIMIT_ERROR.to_string());
         }
         if !state.saw_done
             && !matches!(
@@ -1068,7 +1246,7 @@ impl OpenAiCompatibleProvider {
         } else {
             ModelOutput::Text(state.content)
         };
-        Ok(ObservedModelOutput {
+        Ok(StreamOnceOutcome::Completed(ObservedModelOutput {
             reasoning_replay: ReasoningReplay::for_model(&admitted_model, state.reasoning),
             output,
             metadata: ModelCallMetadata {
@@ -1077,7 +1255,7 @@ impl OpenAiCompatibleProvider {
                 usage: request_usage,
                 latency_ms: None,
             },
-        })
+        }))
     }
 }
 
@@ -1417,6 +1595,270 @@ mod stream_wait_contract_tests {
             None
         );
     }
+
+    struct ProviderEnvGuard {
+        key: &'static str,
+        prev: Option<String>,
+    }
+
+    impl ProviderEnvGuard {
+        fn set(key: &'static str, val: Option<&str>) -> Self {
+            let prev = std::env::var(key).ok();
+            match val {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for ProviderEnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn read_file_tool_spec() -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "read_file".into(),
+            description: "read".into(),
+            input_schema: json!({"type": "object"}),
+            effect: None,
+        }]
+    }
+
+    async fn spawn_sse_sequence_server(
+        bodies: Vec<String>,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<Vec<String>>,
+    ) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for body in bodies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 32 * 1024];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                captured.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            captured
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn length_salvage_complete_tool_calls_executes_normally() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("on"));
+
+        let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_ok\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"src/lib.rs\\\"}\"}}]},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (addr, handle) = spawn_sse_sequence_server(vec![sse]).await;
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let observed = provider
+            .stream_completion_observed(
+                None,
+                &[ChatMessage::user("check file".into())],
+                &read_file_tool_spec(),
+                &mut |_| {},
+            )
+            .await
+            .expect("complete tool call JSON must be salvaged when finish_reason=length");
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 1, "complete tool call needs no continuation");
+        match observed.output {
+            ModelOutput::ToolCalls(calls) => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].id, "call_ok");
+                assert_eq!(calls[0].name, "read_file");
+                assert_eq!(calls[0].arguments["path"], "src/lib.rs");
+            }
+            other => panic!("expected salvaged ToolCalls, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn length_salvage_broken_tool_args_continues_and_succeeds() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("on"));
+        let _max = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS", Some("2"));
+
+        let broken_sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_cut\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"src/lib\"}}]},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let recovered_sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fixed\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"src/lib.rs\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (addr, handle) = spawn_sse_sequence_server(vec![broken_sse, recovered_sse]).await;
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let observed = provider
+            .stream_completion_observed(
+                None,
+                &[ChatMessage::user("check file".into())],
+                &read_file_tool_spec(),
+                &mut |_| {},
+            )
+            .await
+            .expect("broken tool call should recover on continuation");
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1].contains("参数不完整并已丢弃"),
+            "continuation request must include Chinese retry note"
+        );
+        match observed.output {
+            ModelOutput::ToolCalls(calls) => {
+                assert_eq!(calls[0].id, "call_fixed");
+                assert_eq!(calls[0].arguments["path"], "src/lib.rs");
+            }
+            other => panic!("expected recovered ToolCalls, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn length_salvage_broken_tool_args_fails_after_bound() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("on"));
+        let _max = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS", Some("2"));
+
+        let broken_sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_cut\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"cut\"}}]},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n".to_string();
+        // 1 initial + 2 continuations = 3 requests total, then fails with legacy error.
+        let (addr, handle) =
+            spawn_sse_sequence_server(vec![broken_sse.clone(), broken_sse.clone(), broken_sse])
+                .await;
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let err = provider
+            .stream_completion_observed(
+                None,
+                &[ChatMessage::user("check file".into())],
+                &read_file_tool_spec(),
+                &mut |_| {},
+            )
+            .await
+            .expect_err("must fail after exceeding continuation bound");
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 3, "1 initial + 2 continuations");
+        assert_eq!(err, LENGTH_LIMIT_ERROR);
+    }
+
+    #[tokio::test]
+    async fn length_salvage_text_truncation_continues_and_merges() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("on"));
+        let _max = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS", Some("2"));
+
+        let part1 = "data: {\"choices\":[{\"delta\":{\"content\":\"第一部分，\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let part2 = "data: {\"choices\":[{\"delta\":{\"content\":\"第二部分完成。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (addr, handle) = spawn_sse_sequence_server(vec![part1, part2]).await;
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let mut streamed = String::new();
+        let observed = provider
+            .stream_completion_observed(
+                None,
+                &[ChatMessage::user("write answer".into())],
+                &[],
+                &mut |chunk| {
+                    if let StreamChunk::Content(delta) = chunk {
+                        streamed.push_str(&delta);
+                    }
+                },
+            )
+            .await
+            .expect("truncated text should continue and merge");
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(matches!(observed.output, ModelOutput::Text(ref t) if t == "第一部分，第二部分完成。"));
+        assert_eq!(streamed, "第一部分，第二部分完成。");
+    }
+
+    #[tokio::test]
+    async fn length_salvage_off_matches_legacy_length_error_identically() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _off = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("off"));
+
+        let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_ok\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"src/lib.rs\\\"}\"}}]},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (addr, handle) = spawn_sse_sequence_server(vec![sse]).await;
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let err = provider
+            .stream_completion_observed(
+                None,
+                &[ChatMessage::user("check file".into())],
+                &read_file_tool_spec(),
+                &mut |_| {},
+            )
+            .await
+            .expect_err("OFF mode must fail on finish_reason=length identically to legacy");
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(err, LENGTH_LIMIT_ERROR);
+    }
+
+    #[tokio::test]
+    async fn length_salvage_preserves_reasoning_only_boost_path() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("on"));
+
+        let reasoning_only = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let boosted_ok = "data: {\"choices\":[{\"delta\":{\"content\":\"提升预算后回答\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (addr, handle) = spawn_sse_sequence_server(vec![reasoning_only, boosted_ok]).await;
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let observed = provider
+            .stream_completion_observed(
+                None,
+                &[ChatMessage::user("solve".into())],
+                &[],
+                &mut |_| {},
+            )
+            .await
+            .expect("reasoning-only boost must remain intact");
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(matches!(observed.output, ModelOutput::Text(ref t) if t == "提升预算后回答"));
+    }
 }
 
 impl OpenAiCompatibleProvider {
@@ -1520,14 +1962,44 @@ impl OpenAiCompatibleProvider {
         let message = payload
             .pointer("/choices/0/message")
             .ok_or_else(|| "响应缺少 choices[0].message".to_string())?;
-        // 非流式同样要拒绝截断输出：finish_reason=length 时 content/tool_calls 都可能是
-        // 半截内容，静默当最终答案会把"被截断的 JSON/补丁"带进后续流程。
+        // 非流式同样要拒绝截断输出：finish_reason=length 时，若开关开启且全部工具调用参数为完整 JSON，
+        // 则抢救执行这些工具调用；其余截断（纯文本或残缺参数）仍按原错误拒绝。
         if payload
             .pointer("/choices/0/finish_reason")
             .and_then(Value::as_str)
             == Some("length")
         {
-            return Err("模型输出达到 max_tokens 上限（finish_reason=length），请提高 OWO_MODEL_MAX_OUTPUT_TOKENS 或缩小单次任务".to_string());
+            if length_salvage_enabled() {
+                if let Ok(Some(tool_calls)) = parse_tool_calls_with_recovery(message, tools, false)
+                {
+                    tracing::info!(
+                        target: "owo_gateway",
+                        tool_count = tool_calls.len(),
+                        "length_salvage: recovered complete non-stream tool calls despite finish_reason=length"
+                    );
+                    let reasoning_replay = request_model.as_deref().and_then(|model| {
+                        ReasoningReplay::for_model(
+                            model,
+                            message
+                                .get("reasoning_content")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                        )
+                    });
+                    return Ok(ObservedModelOutput {
+                        reasoning_replay,
+                        output: ModelOutput::ToolCalls(tool_calls),
+                        metadata: ModelCallMetadata {
+                            request_id,
+                            model: response_model.or(request_model),
+                            usage,
+                            latency_ms: Some(started.elapsed().as_millis() as u64),
+                        },
+                    });
+                }
+            }
+            return Err(LENGTH_LIMIT_ERROR.to_string());
         }
         let content = message
             .get("content")

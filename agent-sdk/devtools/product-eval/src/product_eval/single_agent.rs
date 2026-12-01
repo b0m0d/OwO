@@ -917,7 +917,9 @@ impl CaseExecutor for SingleAgentExecutor {
                 | TurnEvent::ReasoningDelta { .. }
                 | TurnEvent::PlanUpdate { .. }
                 | TurnEvent::Compaction { .. }
-                | TurnEvent::BudgetWrapup { .. } => {}
+                | TurnEvent::BudgetWrapup { .. }
+                | TurnEvent::RepeatGuard { .. }
+                | TurnEvent::CompletionGate { .. } => {}
             }
         };
 

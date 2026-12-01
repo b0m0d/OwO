@@ -1673,6 +1673,7 @@ async fn chat_mode_skips_workspace_hooks() {
             matcher: None,
             command: marker_command,
             fail_mode: None,
+            source: None,
         },
     ]));
     let mut session = Session::new(std::env::temp_dir(), "test-model", None);
@@ -5533,4 +5534,1094 @@ async fn budget_wrapup_turn_on_injects_stage1_and_stage2_once_and_skips_stage1_o
             ]
         );
     }
+}
+
+#[test]
+fn trim_tiered_truncation_stubs_stale_reads_preserves_recent_errors_and_cas_and_is_kv_stable() {
+    let make_call = |id: &str, name: &str, args: serde_json::Value| {
+        ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args,
+        }])
+    };
+    let big_body = format!("HEAD_MARKER_{}_TAIL_MARKER", "x".repeat(4_000));
+    let cas_envelope = serde_json::json!({
+        "artifact": {
+            "ref": "sha256:casdeadbeef",
+            "mime": "text/plain",
+            "size_bytes": 90000,
+            "preview": format!("CAS_HEAD_{}_CAS_TAIL", "y".repeat(4_000))
+        }
+    })
+    .to_string();
+
+    let mut messages = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("task".into()),
+        // Turn 0 (very old -> Tier 2 age stub)
+        make_call("c0", "run_command", serde_json::json!({"command": "dump"})),
+        ChatMessage::tool("c0".into(), big_body.clone()),
+        // Turn 1 (read_file later edited in Turn 4 -> stale read Tier 2 stub)
+        make_call("c1", "read_file", serde_json::json!({"path": "src/a.py"})),
+        ChatMessage::tool(
+            "c1".into(),
+            serde_json::json!({"path": "src/a.py", "content": big_body, "sha256": "h1"}).to_string(),
+        ),
+        // Turn 2 (error result -> NEVER trimmed)
+        make_call("c2", "run_command", serde_json::json!({"command": "bad"})),
+        ChatMessage::tool("c2".into(), format!("工具错误：{}", "e".repeat(4_000))),
+        // Turn 3 (CAS result in Tier 1 band -> head+tail trimmed with CAS ref preserved)
+        make_call("c3", "run_command", serde_json::json!({"command": "xlsx"})),
+        ChatMessage::tool("c3".into(), cas_envelope),
+        // Turn 4 (recent -> edits src/a.py)
+        make_call("c4", "edit_file", serde_json::json!({"path": "src/a.py"})),
+        ChatMessage::tool("c4".into(), "{\"replaced\":1}".into()),
+        // Turn 5 (current assistant turn -> NEVER touched)
+        make_call("c5", "read_file", serde_json::json!({"path": "src/b.py"})),
+        ChatMessage::tool("c5".into(), big_body.clone()),
+    ];
+
+    let cfg = context_trim::TrimConfig {
+        keep_recent: 2,
+        stub_after: 5,
+        max_chars: 400,
+        policy: AgingPolicy::Sliding,
+        batch_stride: 4,
+        token_budget: 60_000,
+    };
+    let changed = context_trim::trim_old_tool_results(&mut messages, &[], cfg);
+    assert_eq!(changed, 3, "only c0, c1, c3 should be trimmed");
+
+    // c0: age-expired Tier 2 one-line stub
+    let c0 = messages[3].content.as_deref().unwrap();
+    assert!(c0.starts_with(context_trim::TIER2_STUB_MARKER), "{c0}");
+    assert!(c0.contains("run_command"), "{c0}");
+
+    // c1: stale read_file stubbed because src/a.py was edited in Turn 4
+    let c1 = messages[5].content.as_deref().unwrap();
+    assert!(c1.starts_with(context_trim::TIER2_STUB_MARKER), "{c1}");
+    assert!(c1.contains("src/a.py"), "{c1}");
+
+    // c2: error result untouched
+    let c2 = messages[7].content.as_deref().unwrap();
+    assert!(c2.starts_with("工具错误："), "{c2}");
+    assert_eq!(c2.chars().count(), "工具错误：".chars().count() + 4_000);
+
+    // c3: Tier 1 head+tail trimmed AND preserves CAS ref
+    let c3 = messages[9].content.as_deref().unwrap();
+    assert!(c3.contains("sha256:casdeadbeef"), "{c3}");
+    assert!(c3.contains("CAS_HEAD_"), "{c3}");
+    assert!(c3.contains("_CAS_TAIL"), "{c3}");
+    assert!(c3.contains(context_trim::TIER1_TRIM_MARKER), "{c3}");
+
+    // c5: current assistant turn verbatim
+    assert_eq!(messages[13].content.as_deref(), Some(big_body.as_str()));
+
+    // KV-cache stability: running trim again with same messages mutates ZERO entries.
+    let snapshot = messages.clone();
+    let changed_again = context_trim::trim_old_tool_results(&mut messages, &[], cfg);
+    assert_eq!(changed_again, 0, "trimmed entries must stay byte-stable across requests");
+    for (a, b) in snapshot.iter().zip(messages.iter()) {
+        assert_eq!(a.content, b.content);
+    }
+}
+
+#[test]
+fn trim_off_matches_legacy_aging_identically() {
+    let big = "line\n".repeat(1_500);
+    let mut legacy_msgs = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("task".into()),
+    ];
+    for idx in 0..14 {
+        let id = format!("r{idx}");
+        legacy_msgs.push(ChatMessage::assistant_tool_calls(vec![
+            crate::gateway::ToolCall {
+                id: id.clone(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "echo hi"}),
+            },
+        ]));
+        legacy_msgs.push(ChatMessage::tool(id, big.clone()));
+    }
+    let mut cfg_off_msgs = legacy_msgs.clone();
+
+    let cfg_off = AgentConfig {
+        context_trim: false,
+        ..Default::default()
+    };
+    age_old_observations_with_config(&mut cfg_off_msgs, &[], 1, &cfg_off);
+    age_old_observations_with_policy(
+        &mut legacy_msgs,
+        &[],
+        1,
+        cfg_off.age_command_outputs,
+        cfg_off.aging_policy,
+        cfg_off.aging_batch_stride,
+        cfg_off.token_budget,
+    );
+
+    assert_eq!(cfg_off_msgs.len(), legacy_msgs.len());
+    for (a, b) in cfg_off_msgs.iter().zip(legacy_msgs.iter()) {
+        assert_eq!(a.content, b.content, "OFF mode must match legacy aging byte-for-byte");
+    }
+}
+
+#[test]
+fn trim_integrates_with_batched_and_on_pressure_aging_policies() {
+    let big = "A".repeat(4_000);
+    let build_msgs = || {
+        let mut msgs = vec![ChatMessage::system("sys".into()), ChatMessage::user("u".into())];
+        for idx in 0..6 {
+            let id = format!("t{idx}");
+            msgs.push(ChatMessage::assistant_tool_calls(vec![
+                crate::gateway::ToolCall {
+                    id: id.clone(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({"command": format!("step {idx}")}),
+                },
+            ]));
+            msgs.push(ChatMessage::tool(id, big.clone()));
+        }
+        msgs
+    };
+
+    // OnPressure below 50% of budget -> 0 trimmed.
+    let mut low_pressure = build_msgs();
+    let changed_low = context_trim::trim_old_tool_results(
+        &mut low_pressure,
+        &[],
+        context_trim::TrimConfig {
+            keep_recent: 2,
+            stub_after: 10,
+            max_chars: 400,
+            policy: AgingPolicy::OnPressure,
+            batch_stride: 4,
+            token_budget: 500_000,
+        },
+    );
+    assert_eq!(changed_low, 0);
+
+    // OnPressure above 50% of budget -> trims older turns.
+    let mut high_pressure = build_msgs();
+    let changed_high = context_trim::trim_old_tool_results(
+        &mut high_pressure,
+        &[],
+        context_trim::TrimConfig {
+            keep_recent: 2,
+            stub_after: 10,
+            max_chars: 400,
+            policy: AgingPolicy::OnPressure,
+            batch_stride: 4,
+            token_budget: 2_000,
+        },
+    );
+    assert!(changed_high > 0);
+
+    // Batched with stride 4: total_turns=6, keep_recent=3 => raw_t1_cutoff=3 => quantized to 0.
+    let mut batched = build_msgs();
+    let changed_batched = context_trim::trim_old_tool_results(
+        &mut batched,
+        &[],
+        context_trim::TrimConfig {
+            keep_recent: 3,
+            stub_after: 10,
+            max_chars: 400,
+            policy: AgingPolicy::Batched,
+            batch_stride: 4,
+            token_budget: 60_000,
+        },
+    );
+    assert_eq!(changed_batched, 0, "Batched policy quantizes cutoff to stride multiples");
+}
+
+#[tokio::test]
+async fn auto_compact_triggers_at_configured_pct_and_falls_back_deterministically() {
+    struct FailingSummaryProvider;
+    #[async_trait::async_trait]
+    impl ModelProvider for FailingSummaryProvider {
+        async fn complete(
+            &self,
+            _messages: &[ChatMessage],
+            _tools: &[ToolSpec],
+        ) -> Result<ModelOutput, String> {
+            Err("summary model unavailable".into())
+        }
+        async fn complete_with_model(
+            &self,
+            _model: Option<&str>,
+            _messages: &[ChatMessage],
+            _tools: &[ToolSpec],
+        ) -> Result<ModelOutput, String> {
+            Err("summary model unavailable".into())
+        }
+    }
+
+    // Build a short history (too few messages for compaction_split) whose large tool result
+    // crosses 85% of token_budget=2000 (trigger=1700).
+    let mut messages = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("analyze".into()),
+        ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+            id: "c1".into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({"command": "dump"}),
+        }]),
+        ChatMessage::tool("c1".into(), "x".repeat(8_000)),
+        ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+            id: "c2".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "a.py"}),
+        }]),
+        ChatMessage::tool("c2".into(), "recent ok".into()),
+    ];
+    let before_tokens = estimate_tokens(&messages);
+    assert!(before_tokens >= 1_700 && before_tokens <= 2_500, "{before_tokens}");
+
+    let agent = Agent::new(
+        Arc::new(FailingSummaryProvider),
+        ToolRegistry::empty(),
+        Policy::new("."),
+        AgentConfig {
+            token_budget: 2_000,
+            keep_recent: 20,
+            auto_compact_pct: Some(0.85),
+            ..Default::default()
+        },
+    );
+    let summary = agent
+        .maybe_compact_with_tools(&mut messages, &[], &[], "sess-ac-1", false)
+        .await
+        .expect("deterministic fallback must succeed instead of failing");
+    assert!(summary.is_some(), "auto-compact fallback must fire at >= 85%");
+    assert!(
+        estimate_tokens(&messages) < before_tokens,
+        "deterministic trimming/dropping must reduce estimated tokens"
+    );
+
+    // Also test when summarising model returns a still-oversized summary -> fallback trims/drops.
+    let huge_summary_provider = RecordingScriptedProvider::new(vec![ModelOutput::Text(
+        "摘要".repeat(3_000),
+    )]);
+    let agent2 = Agent::new(
+        huge_summary_provider,
+        ToolRegistry::empty(),
+        Policy::new("."),
+        AgentConfig {
+            token_budget: 2_000,
+            keep_recent: 2,
+            auto_compact_pct: Some(0.85),
+            ..Default::default()
+        },
+    );
+    let mut long_msgs = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("u1".into()),
+        ChatMessage::assistant_text("a".repeat(3_600)),
+        ChatMessage::user("u2".into()),
+        ChatMessage::assistant_text("b".repeat(3_600)),
+        ChatMessage::user("u3".into()),
+        ChatMessage::assistant_text("a3".into()),
+        ChatMessage::user("u4".into()),
+        ChatMessage::assistant_text("recent tail".into()),
+    ];
+    let res = agent2
+        .maybe_compact_with_tools(&mut long_msgs, &[], &[], "sess-ac-2", false)
+        .await
+        .expect("post-compaction oversize fallback must succeed");
+    assert!(res.is_some());
+    assert!(
+        estimate_tokens(&long_msgs) < 1_700,
+        "post-compaction fallback must bring history back under 85% trigger (1700), got {}",
+        estimate_tokens(&long_msgs)
+    );
+}
+
+#[tokio::test]
+async fn auto_compact_off_preserves_legacy_threshold_and_no_split_behavior() {
+    let provider = RecordingScriptedProvider::new(vec![]);
+    let agent = Agent::new(
+        provider,
+        ToolRegistry::empty(),
+        Policy::new("."),
+        AgentConfig {
+            token_budget: 2_000,
+            keep_recent: 20,
+            auto_compact_pct: None,
+            ..Default::default()
+        },
+    );
+    // 1800 tokens: >= 85% of 2000 (1700), but <= 2000 -> OFF must NOT compact.
+    let mut messages = vec![
+        ChatMessage::system("sys".into()),
+        ChatMessage::user("u".into()),
+        ChatMessage::assistant_text("a".repeat(7_200)),
+    ];
+    let before = messages.clone();
+    let res = agent
+        .maybe_compact_with_tools(&mut messages, &[], &[], "sess-off", false)
+        .await
+        .unwrap();
+    assert!(res.is_none(), "OFF mode must not trigger at 85%");
+    assert_eq!(messages.len(), before.len());
+    assert_eq!(messages[2].content, before[2].content);
+}
+
+#[tokio::test]
+async fn auto_compact_v2_empty_summary_off_uses_legacy_path_and_on_uses_fallback() {
+    let build_history = || {
+        vec![
+            ChatMessage::system("sys".into()),
+            ChatMessage::user("original task".into()),
+            ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+                id: "c1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "dump"}),
+            }]),
+            ChatMessage::tool("c1".into(), "x".repeat(8_000)),
+            ChatMessage::assistant_text("step 2".into()),
+            ChatMessage::user("follow up".into()),
+            ChatMessage::assistant_tool_calls(vec![crate::gateway::ToolCall {
+                id: "c2".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": "src/lib.rs"}),
+            }]),
+            ChatMessage::tool("c2".into(), "recent ok".into()),
+        ]
+    };
+
+    let initial = build_history();
+    let (keep_first, tail_start) = compaction_split_v2(&initial, 2, 2_000)
+        .expect("fixture must split cleanly under compaction_v2");
+    assert!(
+        estimate_tokens_with_tools(&initial, &[]) > 2_000,
+        "fixture must exceed token_budget so both OFF and ON paths trigger compaction"
+    );
+
+    // OFF (`auto_compact_pct: None`) + `compaction_v2: true`: empty/whitespace summary takes the
+    // exact legacy path (accepts the Text output and writes the standard handoff summary message).
+    let mut off_messages = build_history();
+    let off_agent = Agent::new(
+        RecordingScriptedProvider::new(vec![ModelOutput::Text("   ".into())]),
+        ToolRegistry::empty(),
+        Policy::new("."),
+        AgentConfig {
+            token_budget: 2_000,
+            keep_recent: 2,
+            compaction_v2: true,
+            auto_compact_pct: None,
+            ..Default::default()
+        },
+    );
+    let off_summary = off_agent
+        .maybe_compact_with_tools(&mut off_messages, &[], &[], "sess-v2-empty-off", false)
+        .await
+        .unwrap();
+    assert_eq!(off_summary.as_deref(), Some("   "));
+
+    let mut expected_legacy: Vec<ChatMessage> = initial[..keep_first].to_vec();
+    expected_legacy.push(ChatMessage::user(
+        "[上下文交接摘要 — 以下为此前步骤的结构化压缩记录，请直接基于此继续推进，不得重复已完成的探索与读取]\n\n   "
+            .to_string(),
+    ));
+    expected_legacy.extend(initial[tail_start..].to_vec());
+    sanitize_history(&mut expected_legacy);
+    assert_eq!(off_messages.len(), expected_legacy.len());
+    for (actual, expected) in off_messages.iter().zip(expected_legacy.iter()) {
+        assert_eq!(actual.role, expected.role);
+        assert_eq!(actual.content, expected.content);
+        assert_eq!(actual.tool_call_id, expected.tool_call_id);
+    }
+    let off_audit_actions: Vec<String> = off_agent
+        .audit
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.event.clone())
+        .collect();
+    assert_eq!(off_audit_actions, vec!["compaction"]);
+
+    // ON (`auto_compact_pct: Some(0.85)`) + `compaction_v2: true`: empty/whitespace summary is
+    // rejected and routes through the deterministic fallback.
+    let mut on_messages = build_history();
+    let before_tokens = estimate_tokens_with_tools(&on_messages, &[]);
+    let on_agent = Agent::new(
+        RecordingScriptedProvider::new(vec![ModelOutput::Text("   ".into())]),
+        ToolRegistry::empty(),
+        Policy::new("."),
+        AgentConfig {
+            token_budget: 2_000,
+            keep_recent: 2,
+            compaction_v2: true,
+            auto_compact_pct: Some(0.85),
+            ..Default::default()
+        },
+    );
+    let on_summary = on_agent
+        .maybe_compact_with_tools(&mut on_messages, &[], &[], "sess-v2-empty-on", false)
+        .await
+        .unwrap();
+    let on_note = on_summary.expect("ON mode must return deterministic fallback note");
+    assert!(
+        on_note.contains("模型压缩失败") && on_note.contains("已自动修剪/裁剪较早工具输出"),
+        "expected deterministic fallback note, got: {on_note}"
+    );
+    assert!(
+        estimate_tokens_with_tools(&on_messages, &[]) < before_tokens,
+        "deterministic fallback must reduce estimated tokens"
+    );
+    assert!(
+        !on_messages.iter().any(|m| {
+            m.content
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("[上下文交接摘要")
+        }),
+        "ON mode must not inject an empty handoff summary message"
+    );
+    let on_audit_actions: Vec<String> = on_agent
+        .audit
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.event.clone())
+        .collect();
+    assert_eq!(on_audit_actions, vec!["compaction_fallback"]);
+}
+
+#[tokio::test]
+async fn repeat_guard_nudges_then_hard_stops_with_forced_final_answer_and_events() {
+    let ws = tempfile::tempdir().unwrap();
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::empty();
+    registry.register(ProbeTool {
+        label: "probe_a",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state: Arc::clone(&state),
+    });
+
+    let same_call = |id: &str| {
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: id.into(),
+            name: "probe_a".into(),
+            arguments: serde_json::json!({"b": 2, "a": 1}),
+        }])
+    };
+    let same_call_reordered = |id: &str| {
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: id.into(),
+            name: "probe_a".into(),
+            arguments: serde_json::json!({"a": 1, "b": 2}),
+        }])
+    };
+
+    // Nudge at 2, hard stop at 4 -> calls 1,2,3 run/guarded; call 4 triggers hard stop and
+    // forces final answer with tools disabled (step 5).
+    let provider = BudgetWrapupScriptedProvider::new(vec![
+        Ok((same_call("c1"), None)),
+        Ok((same_call_reordered("c2"), None)),
+        Ok((same_call("c3"), None)),
+        Ok((same_call_reordered("c4"), None)),
+        Ok((ModelOutput::Text("已收敛并给出最终答复".into()), None)),
+    ]);
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new(ws.path()),
+        AgentConfig {
+            repeat_guard: true,
+            repeat_guard_nudge: 2,
+            repeat_guard_stop: 4,
+            repeat_guard_window: 8,
+            max_repeated_tool_calls: 10,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(ws.path(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "inspect",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .expect("repeat guard hard stop must end cleanly with a final answer, not an error");
+
+    assert_eq!(outcome.final_text.as_deref(), Some("已收敛并给出最终答复"));
+    assert!(!outcome.reached_model_turn_limit);
+    assert_eq!(
+        state.completed.lock().unwrap().len(),
+        3,
+        "4th repeated call must be intercepted by hard stop before execution"
+    );
+
+    let rg_events: Vec<(owo_agent_protocol::RepeatGuardKind, String, usize)> = outcome
+        .events
+        .iter()
+        .filter_map(|ev| match ev {
+            TurnEvent::RepeatGuard {
+                kind, tool, count, ..
+            } => Some((*kind, tool.clone(), *count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rg_events,
+        vec![
+            (owo_agent_protocol::RepeatGuardKind::Nudge, "probe_a".into(), 2),
+            (owo_agent_protocol::RepeatGuardKind::Stop, "probe_a".into(), 4),
+        ]
+    );
+    // Verify Chinese nudge was injected after 2nd call (visible in 3rd request)
+    let seen = provider.seen_messages();
+    assert_eq!(seen.len(), 5);
+    assert!(
+        seen[2]
+            .iter()
+            .any(|m| m.role == "user" && m.content.as_deref().unwrap_or("").contains("重复调用工具 probe_a 2 次")),
+        "3rd model request must include Chinese repeat-guard nudge"
+    );
+    assert!(
+        seen[4]
+            .iter()
+            .any(|m| m.role == "user" && m.content.as_deref().unwrap_or("").contains("已停止继续执行工具")),
+        "final no-tools request must include hard-stop wrap-up instruction"
+    );
+}
+
+#[tokio::test]
+async fn repeat_guard_off_preserves_legacy_messages_and_events_identically() {
+    let ws = tempfile::tempdir().unwrap();
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::empty();
+    registry.register(ProbeTool {
+        label: "probe_a",
+        delay_ms: 0,
+        class: EffectClass::Read,
+        host_verified: true,
+        state: Arc::clone(&state),
+    });
+    let same_call = |id: &str| {
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: id.into(),
+            name: "probe_a".into(),
+            arguments: serde_json::json!({"path": "a.txt"}),
+        }])
+    };
+    let provider = BudgetWrapupScriptedProvider::new(vec![
+        Ok((same_call("c1"), None)),
+        Ok((same_call("c2"), None)),
+        Ok((same_call("c3"), None)),
+        Ok((ModelOutput::Text("legacy ok".into()), None)),
+    ]);
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new(ws.path()),
+        AgentConfig {
+            repeat_guard: false,
+            repeat_guard_nudge: 2,
+            repeat_guard_stop: 3,
+            max_repeated_tool_calls: 5,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(ws.path(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "inspect",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.final_text.as_deref(), Some("legacy ok"));
+    assert_eq!(state.completed.lock().unwrap().len(), 3);
+    assert!(
+        !outcome
+            .events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::RepeatGuard { .. })),
+        "OFF mode must emit zero RepeatGuard events"
+    );
+    for msgs in provider.seen_messages() {
+        assert!(
+            !msgs
+                .iter()
+                .any(|m| m.content.as_deref().unwrap_or("").contains("重复调用工具")),
+            "OFF mode must not inject repeat-guard reminders"
+        );
+    }
+}
+
+#[test]
+fn completion_gate_command_classifier_covers_generic_check_and_test_tools() {
+    for cmd in [
+        "pytest",
+        "PYTHONPATH=src pytest -q tests/test_foo.py",
+        "python -m pytest",
+        "python3 -m unittest discover",
+        "cargo test -p my_crate",
+        "cargo check --all-targets",
+        "npm test",
+        "npm run lint",
+        "pnpm run typecheck",
+        "go test ./...",
+        "make test",
+        "ruff check . && mypy src",
+        "npx tsc --noEmit",
+        "uv run pytest",
+        "cd sub && jest --runInBand",
+    ] {
+        assert!(
+            loop_guards::command_is_check_or_test(cmd, &[]),
+            "expected check/test command to match: {cmd}"
+        );
+    }
+    for non_check in [
+        "ls -la",
+        "cat src/lib.rs",
+        "echo pytest",
+        "git status",
+        "python script.py",
+    ] {
+        assert!(
+            !loop_guards::command_is_check_or_test(non_check, &[]),
+            "non-check command must not match: {non_check}"
+        );
+    }
+    assert!(loop_guards::command_is_check_or_test(
+        "./scripts/custom-verify.sh",
+        &["custom-verify.sh".to_string()]
+    ));
+}
+
+#[tokio::test]
+async fn completion_gate_fires_once_after_code_edit_without_check_and_passes_after_test() {
+    let ws = tempfile::tempdir().unwrap();
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::empty();
+    registry.register(ProbeTool {
+        label: "write_file",
+        delay_ms: 0,
+        class: EffectClass::Write,
+        host_verified: false,
+        state: Arc::clone(&state),
+    });
+    registry.register(ProbeTool {
+        label: "run_command",
+        delay_ms: 0,
+        class: EffectClass::Execute,
+        host_verified: false,
+        state: Arc::clone(&state),
+    });
+
+    // Step 1: edit code file; Step 2: prematurely declare done -> gate fires;
+    // Step 3: run pytest; Step 4: declare done -> turn ends cleanly.
+    let provider = BudgetWrapupScriptedProvider::new(vec![
+        Ok((
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w1".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "src/app.py", "content": "x = 1\n"}),
+            }]),
+            None,
+        )),
+        Ok((ModelOutput::Text("已修改完代码".into()), None)),
+        Ok((
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "pytest -q"}),
+            }]),
+            None,
+        )),
+        Ok((ModelOutput::Text("已运行测试且全部通过".into()), None)),
+    ]);
+
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new(ws.path()),
+        AgentConfig {
+            verification_mode: VerificationMode::Off,
+            completion_gate: true,
+            completion_gate_max_fires: 1,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(ws.path(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "fix bug in src/app.py",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.final_text.as_deref(), Some("已运行测试且全部通过"));
+    let gate_events: Vec<(usize, usize)> = outcome
+        .events
+        .iter()
+        .filter_map(|ev| match ev {
+            TurnEvent::CompletionGate {
+                attempt,
+                max_attempts,
+                ..
+            } => Some((*attempt, *max_attempts)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gate_events, vec![(1, 1)]);
+    let seen = provider.seen_messages();
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen[2]
+            .iter()
+            .any(|m| m.role == "user" && m.content.as_deref().unwrap_or("").contains("系统完成检查")),
+        "3rd model request must include completion gate reminder"
+    );
+}
+
+#[tokio::test]
+async fn completion_gate_skips_non_code_stage2_low_budget_and_denied_run_command() {
+    let _env_lock = super::config::AGENT_ENV_LOCK.lock().await;
+    let ws = tempfile::tempdir().unwrap();
+
+    // Case A: non-code file edit (.md / .xlsx) -> gate must NOT fire.
+    {
+        let state = ProbeState::new();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "write_file",
+            delay_ms: 0,
+            class: EffectClass::Write,
+            host_verified: false,
+            state: Arc::clone(&state),
+        });
+        registry.register(ProbeTool {
+            label: "run_command",
+            delay_ms: 0,
+            class: EffectClass::Execute,
+            host_verified: false,
+            state,
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                    id: "w1".into(),
+                    name: "write_file".into(),
+                    arguments: serde_json::json!({"path": "report.md", "content": "# hi"}),
+                }]),
+                None,
+            )),
+            Ok((ModelOutput::Text("报告已写入".into()), None)),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                completion_gate: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "write report",
+                &crate::permissions::AutoApprover { allow: true },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("报告已写入"));
+        assert!(!outcome
+            .events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::CompletionGate { .. })));
+    }
+
+    // Case B: budget wrap-up Stage 2 active -> gate must NOT fire.
+    {
+        let _cap = TestEnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", Some("1000"));
+        let state = ProbeState::new();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "write_file",
+            delay_ms: 0,
+            class: EffectClass::Write,
+            host_verified: false,
+            state: Arc::clone(&state),
+        });
+        registry.register(ProbeTool {
+            label: "run_command",
+            delay_ms: 0,
+            class: EffectClass::Execute,
+            host_verified: false,
+            state,
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                    id: "w1".into(),
+                    name: "write_file".into(),
+                    arguments: serde_json::json!({"path": "src/lib.rs", "content": "fn a(){}"}),
+                }]),
+                Some(TokenUsage {
+                    prompt_tokens: 800,
+                    completion_tokens: 50,
+                    total_tokens: 850,
+                }),
+            )),
+            Ok((ModelOutput::Text("预算紧张，先收尾".into()), None)),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                completion_gate: true,
+                budget_wrapup: true,
+                budget_wrapup_ratios: (0.60, 0.80),
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "edit lib",
+                &crate::permissions::AutoApprover { allow: true },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("预算紧张，先收尾"));
+        assert!(!outcome
+            .events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::CompletionGate { .. })));
+    }
+
+    // Case C: run_command unavailable (not registered / disabled) -> gate must NOT fire.
+    {
+        let state = ProbeState::new();
+        let mut registry = ToolRegistry::empty();
+        registry.register(ProbeTool {
+            label: "write_file",
+            delay_ms: 0,
+            class: EffectClass::Write,
+            host_verified: false,
+            state,
+        });
+        let provider = BudgetWrapupScriptedProvider::new(vec![
+            Ok((
+                ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                    id: "w1".into(),
+                    name: "write_file".into(),
+                    arguments: serde_json::json!({"path": "src/lib.rs", "content": "fn a(){}"}),
+                }]),
+                None,
+            )),
+            Ok((ModelOutput::Text("无法跑命令，直接完成".into()), None)),
+        ]);
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                completion_gate: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "edit lib",
+                &crate::permissions::AutoApprover { allow: true },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text.as_deref(), Some("无法跑命令，直接完成"));
+        assert!(!outcome
+            .events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::CompletionGate { .. })));
+    }
+}
+
+#[tokio::test]
+async fn completion_gate_off_preserves_legacy_turn_messages_and_events_identically() {
+    let ws = tempfile::tempdir().unwrap();
+    let state = ProbeState::new();
+    let mut registry = ToolRegistry::empty();
+    registry.register(ProbeTool {
+        label: "write_file",
+        delay_ms: 0,
+        class: EffectClass::Write,
+        host_verified: false,
+        state: Arc::clone(&state),
+    });
+    registry.register(ProbeTool {
+        label: "run_command",
+        delay_ms: 0,
+        class: EffectClass::Execute,
+        host_verified: false,
+        state,
+    });
+    let provider = BudgetWrapupScriptedProvider::new(vec![
+        Ok((
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w1".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "src/main.rs", "content": "fn main(){}"}),
+            }]),
+            None,
+        )),
+        Ok((ModelOutput::Text("直接完成".into()), None)),
+    ]);
+    let agent = Agent::new(
+        provider.clone(),
+        registry,
+        Policy::new(ws.path()),
+        AgentConfig {
+            verification_mode: VerificationMode::Off,
+            completion_gate: false,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(ws.path(), "test-model", None);
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "edit main",
+            &crate::permissions::AutoApprover { allow: true },
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.final_text.as_deref(), Some("直接完成"));
+    assert_eq!(provider.seen_messages().len(), 2);
+    assert!(
+        !outcome
+            .events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::CompletionGate { .. })),
+        "OFF mode must emit zero CompletionGate events"
+    );
+}
+
+#[tokio::test]
+async fn completion_gate_on_does_not_leak_fs_progress_when_no_progress_count_fs_changes_is_off() {
+    struct FakeRunCommandWriter;
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for FakeRunCommandWriter {
+        fn spec(&self) -> crate::tools::ToolSpec {
+            crate::tools::ToolSpec {
+                name: "run_command".into(),
+                description: "fake command".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {"create": {"type": "string"}},
+                    "required": ["create"]
+                }),
+                effect: None,
+            }
+        }
+        async fn run(
+            &self,
+            ctx: &mut crate::tools::ToolContext<'_>,
+            args: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let name = args["create"].as_str().unwrap();
+            std::fs::write(ctx.workspace.join(name), "generated output").unwrap();
+            Ok(serde_json::json!({"command": "python gen.py", "exit_code": 0}))
+        }
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+    let mut registry = ToolRegistry::empty();
+    registry.register(FakeRunCommandWriter);
+    let provider = RecordingScriptedProvider::new(vec![
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "cmd-1".into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({"create": "out1.xlsx"}),
+        }]),
+        ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+            id: "cmd-2".into(),
+            name: "run_command".into(),
+            arguments: serde_json::json!({"create": "out2.xlsx"}),
+        }]),
+        ModelOutput::Text("done".into()),
+    ]);
+    let agent = Agent::new(
+        provider,
+        registry,
+        Policy::new(ws.path()),
+        AgentConfig {
+            verification_mode: VerificationMode::Off,
+            no_progress_turns: 2,
+            no_progress_grace_turns: 8,
+            no_progress_count_fs_changes: false,
+            completion_gate: true,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(ws.path(), "test-model", None);
+    let approver = crate::permissions::AutoApprover { allow: true };
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "generate files",
+            &approver,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+
+    let no_progress_events: Vec<&str> = outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Compaction { summary } if summary.starts_with("no_progress_nudge ") => {
+                Some(summary.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        no_progress_events.len(),
+        1,
+        "completion_gate=on must not set run_command_fs_changed when no_progress_count_fs_changes is off"
+    );
 }

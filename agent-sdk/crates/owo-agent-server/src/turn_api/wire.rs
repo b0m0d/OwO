@@ -38,6 +38,26 @@ pub(crate) fn to_sse(event: &owo_agent_core::TurnEvent) -> Option<SseEvent> {
             stage: *stage,
             message: message.clone(),
         }),
+        owo_agent_core::TurnEvent::RepeatGuard {
+            kind,
+            tool,
+            count,
+            message,
+        } => Some(SseEvent::RepeatGuard {
+            kind: *kind,
+            tool: tool.clone(),
+            count: *count,
+            message: message.clone(),
+        }),
+        owo_agent_core::TurnEvent::CompletionGate {
+            attempt,
+            max_attempts,
+            message,
+        } => Some(SseEvent::CompletionGate {
+            attempt: *attempt,
+            max_attempts: *max_attempts,
+            message: message.clone(),
+        }),
         owo_agent_core::TurnEvent::PermissionRequest(request) => {
             let explain = owo_agent_core::permissions::describe_request(request);
             Some(SseEvent::PermissionRequest {
@@ -98,6 +118,8 @@ pub(crate) fn to_event(seq: Option<u64>, sse: SseEvent) -> Result<Event, Infalli
         SseEvent::TokenDelta { .. } => "token_delta",
         SseEvent::Compaction { .. } => "compaction",
         SseEvent::BudgetWrapup { .. } => "budget_wrapup",
+        SseEvent::RepeatGuard { .. } => "repeat_guard",
+        SseEvent::CompletionGate { .. } => "completion_gate",
         SseEvent::PermissionResolved { .. } => "permission_resolved",
         SseEvent::ReasoningDelta { .. } => "reasoning_delta",
         SseEvent::PlanUpdate { .. } => "plan_update",
@@ -253,5 +275,34 @@ mod media_tests {
         assert!(exhausted_json.get("stage").is_none());
         assert_eq!(exhausted_json["message"], exhausted_msg);
         assert!(to_event(Some(8), exhausted_wire).is_ok());
+    }
+
+    #[test]
+    fn repeat_guard_and_completion_gate_map_to_dedicated_sse_variants() {
+        let rg = owo_agent_core::TurnEvent::RepeatGuard {
+            kind: owo_agent_protocol::RepeatGuardKind::Stop,
+            tool: "read_file".to_string(),
+            count: 6,
+            message: "repeat_guard_stop tool=read_file count=6 threshold=6".to_string(),
+        };
+        let rg_wire = to_sse(&rg).expect("repeat_guard must map to SseEvent::RepeatGuard");
+        let rg_json = serde_json::to_value(&rg_wire).unwrap();
+        assert_eq!(rg_json["type"], "repeat_guard");
+        assert_eq!(rg_json["kind"], "stop");
+        assert_eq!(rg_json["tool"], "read_file");
+        assert_eq!(rg_json["count"], 6);
+        assert!(to_event(Some(9), rg_wire).is_ok());
+
+        let cg = owo_agent_core::TurnEvent::CompletionGate {
+            attempt: 1,
+            max_attempts: 1,
+            message: "completion_gate_fired attempt=1 max_attempts=1".to_string(),
+        };
+        let cg_wire = to_sse(&cg).expect("completion_gate must map to SseEvent::CompletionGate");
+        let cg_json = serde_json::to_value(&cg_wire).unwrap();
+        assert_eq!(cg_json["type"], "completion_gate");
+        assert_eq!(cg_json["attempt"], 1);
+        assert_eq!(cg_json["max_attempts"], 1);
+        assert!(to_event(Some(10), cg_wire).is_ok());
     }
 }

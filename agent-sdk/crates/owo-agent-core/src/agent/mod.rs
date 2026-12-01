@@ -35,6 +35,8 @@ use std::sync::{Arc, Mutex, RwLock};
 mod checkpoint;
 pub use checkpoint::TurnSessionCheckpoint;
 mod config;
+mod context_trim;
+mod loop_guards;
 mod single_completion;
 mod single_manual_acceptance;
 mod turn;
@@ -48,14 +50,20 @@ mod single_review;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use config::AGENT_ENV_LOCK;
 pub(crate) use config::DEFAULT_BOUNDED_TOOL_CALL_CAP;
 use config::*;
 pub use config::{
     budget_wrapup_stage, effective_budget_wrapup_ratios, format_budget_wrapup_exhausted_progress,
     format_budget_wrapup_nudge_progress, format_budget_wrapup_reminder, next_budget_wrapup_stage,
-    parse_budget_wrapup_ratios, AgentConfig, AgingPolicy, BudgetWrapupStage, ToolProfile,
-    TurnExecutionOptions, VerificationMode, BUDGET_EXHAUSTED_MARKER, CHAT_MODE_TOOLS,
-    DEFAULT_BUDGET_WRAPUP_RATIOS,
+    parse_auto_compact_pct, parse_budget_wrapup_ratios, AgentConfig, AgingPolicy,
+    BudgetWrapupStage, ToolProfile, TurnExecutionOptions, VerificationMode,
+    BUDGET_EXHAUSTED_MARKER, CHAT_MODE_TOOLS, DEFAULT_AUTO_COMPACT_PCT,
+    DEFAULT_BUDGET_WRAPUP_RATIOS, DEFAULT_COMPLETION_GATE_MAX_FIRES,
+    DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS, DEFAULT_REPEAT_GUARD_NUDGE,
+    DEFAULT_REPEAT_GUARD_STOP, DEFAULT_REPEAT_GUARD_WINDOW, DEFAULT_TRIM_KEEP_RECENT,
+    DEFAULT_TRIM_MAX_CHARS, DEFAULT_TRIM_STUB_AFTER,
 };
 
 /// 达到最大回合数后的收尾指令：不再调用工具，强制产出可见结论
@@ -207,6 +215,19 @@ pub enum TurnEvent {
         kind: owo_agent_protocol::BudgetWrapupKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stage: Option<u8>,
+        message: String,
+    },
+    /// 重复工具调用守卫提示或强制收尾事件（独立于上下文压缩与预算收尾）。
+    RepeatGuard {
+        kind: owo_agent_protocol::RepeatGuardKind,
+        tool: String,
+        count: usize,
+        message: String,
+    },
+    /// 通用完成条件（代码自测闸门）触发事件。
+    CompletionGate {
+        attempt: usize,
+        max_attempts: usize,
         message: String,
     },
     PermissionRequest(PermissionRequest),
@@ -923,6 +944,77 @@ impl Agent {
         result
     }
 
+    /// Deterministic fallback when summarising compaction cannot split, fails, or still exceeds
+    /// the auto-compaction trigger limit: apply tiered tool-result trimming first, then drop
+    /// oldest tool-result groups / messages down to a safe target while preserving message validity.
+    fn auto_compact_deterministic_fallback(
+        &self,
+        messages: &mut Vec<ChatMessage>,
+        tools: &[crate::tools::ToolSpec],
+        trigger_budget: usize,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<Option<String>, AgentError> {
+        let before_len = messages.len();
+        let before_tokens = if self.config.compaction_v2 {
+            estimate_tokens_with_tools(messages, tools)
+        } else {
+            estimate_tokens(messages)
+        };
+        let trimmed = context_trim::trim_old_tool_results(
+            messages,
+            tools,
+            context_trim::TrimConfig {
+                keep_recent: 1,
+                stub_after: 2,
+                max_chars: self.config.trim_max_chars.min(1_500),
+                policy: AgingPolicy::Sliding,
+                batch_stride: 1,
+                token_budget: self.config.token_budget,
+            },
+        );
+        let after_trim_tokens = if self.config.compaction_v2 {
+            estimate_tokens_with_tools(messages, tools)
+        } else {
+            estimate_tokens(messages)
+        };
+        let mut dropped = false;
+        if after_trim_tokens >= trigger_budget {
+            let target_budget = (trigger_budget.saturating_mul(7) / 10).max(1);
+            if self.config.compaction_v2 {
+                compact_truncate_to_budget_v2(messages, target_budget, tools);
+            } else {
+                compact_truncate_to_budget(messages, target_budget);
+            }
+            sanitize_history(messages);
+            dropped = messages.len() < before_len;
+        }
+        let after_tokens = if self.config.compaction_v2 {
+            estimate_tokens_with_tools(messages, tools)
+        } else {
+            estimate_tokens(messages)
+        };
+        if trimmed == 0 && !dropped && after_tokens >= before_tokens {
+            return Ok(None);
+        }
+        self.audit
+            .lock()
+            .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+            .record(
+                session_id,
+                "compaction_fallback",
+                None,
+                None,
+                format!(
+                    "{reason}；确定性兜底完成：trimmed={trimmed} messages={before_len}->{} tokens={before_tokens}->{after_tokens}",
+                    messages.len()
+                ),
+            );
+        Ok(Some(format!(
+            "{reason}，已自动修剪/裁剪较早工具输出以保持在上下文窗口内（估算 {before_tokens} → {after_tokens} tokens）"
+        )))
+    }
+
     /// 当估算 token 超过预算时，用模型把旧历史压缩为摘要（保留最近消息）。
     /// `force=true`（`/compact` 显式触发）时跳过预算判断，仍受 `compaction_enabled` 约束。
     async fn maybe_compact_with_tools(
@@ -936,13 +1028,32 @@ impl Agent {
         if !self.config.compaction_enabled {
             return Ok(None);
         }
+        let auto_trigger_budget = self.config.auto_compact_pct.map(|pct| {
+            ((self.config.token_budget as f64) * pct)
+                .floor()
+                .max(1.0) as usize
+        });
         if self.config.compaction_v2 {
-            if !force && estimate_tokens_with_tools(messages, tools) <= self.config.token_budget {
+            let estimated = estimate_tokens_with_tools(messages, tools);
+            let over_limit = match auto_trigger_budget {
+                Some(trigger) => estimated >= trigger,
+                None => estimated > self.config.token_budget,
+            };
+            if !force && !over_limit {
                 return Ok(None);
             }
             let Some((keep_first, tail_start)) =
                 compaction_split_v2(messages, self.config.keep_recent, self.config.token_budget)
             else {
+                if let Some(trigger) = auto_trigger_budget.filter(|_| over_limit) {
+                    return self.auto_compact_deterministic_fallback(
+                        messages,
+                        tools,
+                        trigger,
+                        session_id,
+                        "上下文超限但可切分消息不足",
+                    );
+                }
                 return Ok(None);
             };
             let head = messages[keep_first..tail_start].to_vec();
@@ -973,8 +1084,23 @@ impl Agent {
                 .complete_with_model(fast_model.as_deref(), &[ChatMessage::user(prompt)], &[])
                 .await
             {
-                Ok(crate::gateway::ModelOutput::Text(text)) => text,
+                Ok(crate::gateway::ModelOutput::Text(text))
+                    if auto_trigger_budget.is_none() || !text.trim().is_empty() =>
+                {
+                    text
+                }
                 Ok(_) | Err(_) => {
+                    if let Some(trigger) = auto_trigger_budget {
+                        if let Some(note) = self.auto_compact_deterministic_fallback(
+                            messages,
+                            tools,
+                            trigger,
+                            session_id,
+                            "模型压缩失败",
+                        )? {
+                            return Ok(Some(note));
+                        }
+                    }
                     let before = messages.len();
                     compact_truncate_to_budget_v2(messages, self.config.token_budget / 2, tools);
                     self.audit
@@ -1002,6 +1128,17 @@ impl Agent {
             compacted.extend(messages[tail_start..].to_vec());
             sanitize_history(&mut compacted);
             *messages = compacted;
+            if let Some(trigger) = auto_trigger_budget {
+                if estimate_tokens_with_tools(messages, tools) >= trigger {
+                    let _ = self.auto_compact_deterministic_fallback(
+                        messages,
+                        tools,
+                        trigger,
+                        session_id,
+                        "摘要压缩后仍超出窗口阈值",
+                    )?;
+                }
+            }
             self.audit
                 .lock()
                 .map_err(|_| AgentError::Session("审计锁中毒".into()))?
@@ -1018,7 +1155,12 @@ impl Agent {
             return Ok(Some(summary));
         }
 
-        if !force && estimate_tokens(messages) <= self.config.token_budget {
+        let estimated = estimate_tokens(messages);
+        let over_limit = match auto_trigger_budget {
+            Some(trigger) => estimated >= trigger,
+            None => estimated > self.config.token_budget,
+        };
+        if !force && !over_limit {
             return Ok(None);
         }
         // 切点必须对齐 tool 群组（A4-2 同源规则），且必须在**生成摘要之前**确定：
@@ -1026,6 +1168,15 @@ impl Agent {
         // 再对齐 tail，被对齐让出去的那几条消息就既不在摘要里也不在保留段里——等于
         // 静默丢历史。
         let Some(tail_start) = compaction_split(messages, self.config.keep_recent) else {
+            if let Some(trigger) = auto_trigger_budget.filter(|_| over_limit) {
+                return self.auto_compact_deterministic_fallback(
+                    messages,
+                    tools,
+                    trigger,
+                    session_id,
+                    "上下文超限但可切分消息不足",
+                );
+            }
             return Ok(None);
         };
         let head = messages[1..tail_start].to_vec();
@@ -1042,8 +1193,23 @@ impl Agent {
             .complete_with_model(fast_model.as_deref(), &[ChatMessage::user(prompt)], &[])
             .await
         {
-            Ok(crate::gateway::ModelOutput::Text(text)) => text,
+            Ok(crate::gateway::ModelOutput::Text(text))
+                if auto_trigger_budget.is_none() || !text.trim().is_empty() =>
+            {
+                text
+            }
             Ok(_) | Err(_) => {
+                if let Some(trigger) = auto_trigger_budget {
+                    if let Some(note) = self.auto_compact_deterministic_fallback(
+                        messages,
+                        tools,
+                        trigger,
+                        session_id,
+                        "模型压缩失败",
+                    )? {
+                        return Ok(Some(note));
+                    }
+                }
                 // 压缩失败兜底（A4-3）：按 token 硬裁剪历史，保证本回合仍可发送，
                 // 而不是带着超预算历史直接撞模型 400。返回 Some 让前端收到可见提示。
                 let before = messages.len();
@@ -1077,6 +1243,17 @@ impl Agent {
         // 这一步只处理非法配对，正常情况下是空操作。
         sanitize_history(&mut compacted);
         *messages = compacted;
+        if let Some(trigger) = auto_trigger_budget {
+            if estimate_tokens(messages) >= trigger {
+                let _ = self.auto_compact_deterministic_fallback(
+                    messages,
+                    tools,
+                    trigger,
+                    session_id,
+                    "摘要压缩后仍超出窗口阈值",
+                )?;
+            }
+        }
         self.audit
             .lock()
             .map_err(|_| AgentError::Session("审计锁中毒".into()))?
@@ -1419,6 +1596,38 @@ fn compute_aging_cutoff(
             }
         }
     }
+}
+
+fn age_old_observations_with_config(
+    messages: &mut [ChatMessage],
+    tools: &[crate::tools::ToolSpec],
+    calls_len: usize,
+    config: &AgentConfig,
+) {
+    if config.context_trim {
+        let _ = context_trim::trim_old_tool_results(
+            messages,
+            tools,
+            context_trim::TrimConfig {
+                keep_recent: config.trim_keep_recent,
+                stub_after: config.trim_stub_after,
+                max_chars: config.trim_max_chars,
+                policy: config.aging_policy,
+                batch_stride: config.aging_batch_stride,
+                token_budget: config.token_budget,
+            },
+        );
+        return;
+    }
+    age_old_observations_with_policy(
+        messages,
+        tools,
+        calls_len,
+        config.age_command_outputs,
+        config.aging_policy,
+        config.aging_batch_stride,
+        config.token_budget,
+    );
 }
 
 fn age_old_observations_with_policy(

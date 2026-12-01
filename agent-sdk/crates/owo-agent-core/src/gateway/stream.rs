@@ -202,6 +202,46 @@ pub(super) fn build_tool_calls_with_recovery(
     Ok(Some(calls.into_iter().map(|(_, call)| call).collect()))
 }
 
+/// Strict tool-call builder for `finish_reason=length` salvage: returns `Some(calls)` only when
+/// every accumulated call has a non-empty name, was not over-sized, and has arguments that parse
+/// strictly as a complete JSON object.
+pub(super) fn try_build_complete_tool_calls(
+    accumulators: &HashMap<usize, ToolCallAccumulator>,
+) -> Option<Vec<ToolCall>> {
+    if accumulators.is_empty() {
+        return None;
+    }
+    let mut calls: Vec<(usize, ToolCall)> = Vec::with_capacity(accumulators.len());
+    for (&index, accum) in accumulators {
+        if accum.truncated || accum.name.trim().is_empty() {
+            return None;
+        }
+        let raw_args = accum.arguments.trim();
+        if raw_args.is_empty() {
+            return None;
+        }
+        let parsed: Value = serde_json::from_str(raw_args).ok()?;
+        if !parsed.is_object() {
+            return None;
+        }
+        let call_id = if accum.id.is_empty() {
+            format!("call_{index}")
+        } else {
+            accum.id.clone()
+        };
+        calls.push((
+            index,
+            ToolCall {
+                id: call_id,
+                name: accum.name.clone(),
+                arguments: parsed,
+            },
+        ));
+    }
+    calls.sort_by_key(|(index, _)| *index);
+    Some(calls.into_iter().map(|(_, call)| call).collect())
+}
+
 pub(super) fn append_utf8_chunk(buffer: &mut String, pending: &mut Vec<u8>, chunk: &[u8]) {
     pending.extend_from_slice(chunk);
     match String::from_utf8(std::mem::take(pending)) {

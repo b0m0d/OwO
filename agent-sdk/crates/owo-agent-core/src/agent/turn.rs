@@ -250,6 +250,20 @@ impl Agent {
         // 统计连续未产生成功工作区文件写入的模型调用次数与当前催促阶段（0/1/2）。
         let mut no_progress_model_calls = 0usize;
         let mut no_progress_stage = 0u8;
+        // 重复工具调用守卫（Item 2）与通用代码完成检查闸门（Item 4）状态。
+        let mut repeat_guard = loop_guards::RepeatGuardTracker::new(
+            self.config.repeat_guard,
+            self.config.repeat_guard_nudge,
+            self.config.repeat_guard_stop,
+            self.config.repeat_guard_window,
+        );
+        let mut repeat_guard_stop_reason: Option<(String, usize)> = None;
+        let mut last_code_mod_step: Option<usize> = None;
+        let mut modified_code_files: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        let mut last_check_cmd_step: Option<usize> = None;
+        let mut run_command_denied = false;
+        let mut completion_gate_fires = 0usize;
         loop {
             if self.config.max_turns > 0 && model_turns >= self.config.max_turns {
                 reached_model_turn_limit = true;
@@ -807,6 +821,85 @@ impl Agent {
                         final_text = None;
                         continue;
                     }
+                    // Item 4: Generic code self-test completion gate (opt-in via OWO_AGENT_COMPLETION_GATE=on).
+                    if self.config.completion_gate
+                        && !chat_mode
+                        && self.config.subagent_depth == 0
+                        && !turn_policy.is_read_only()
+                        && !budget_exhausted
+                        && budget_wrapup_announced != Some(BudgetWrapupStage::Stage2)
+                        && !repeat_guard.hard_stopped
+                        && !run_command_denied
+                        && tools.iter().any(|spec| spec.name == "run_command")
+                    {
+                        let max_fires = self.config.completion_gate_max_fires.clamp(1, 3);
+                        let needs_check = last_code_mod_step.is_some_and(|mod_step| {
+                            last_check_cmd_step.is_none_or(|check_step| check_step < mod_step)
+                        });
+                        let has_model_budget = (self.config.max_turns == 0
+                            || model_turns < self.config.max_turns)
+                            && (self.config.turn_deadline.is_none()
+                                || budget.remaining(Phase::Model).is_ok());
+                        let has_token_budget = usage_token_budget_cap_from_env().is_none_or(|cap| {
+                            let used = self
+                                .provider
+                                .usage_snapshot()
+                                .total_tokens
+                                .max(usage.total_tokens);
+                            used.saturating_mul(100) < cap.saturating_mul(85)
+                        });
+                        if completion_gate_fires < max_fires
+                            && needs_check
+                            && has_model_budget
+                            && has_token_budget
+                        {
+                            completion_gate_fires += 1;
+                            let files_list: Vec<&str> = modified_code_files
+                                .iter()
+                                .map(String::as_str)
+                                .take(8)
+                                .collect();
+                            let gate_msg = format!(
+                                "completion_gate_fired attempt={completion_gate_fires} max_attempts={max_fires} files={}",
+                                files_list.join(",")
+                            );
+                            emit(
+                                &mut events,
+                                &event_cell,
+                                TurnEvent::CompletionGate {
+                                    attempt: completion_gate_fires,
+                                    max_attempts: max_fires,
+                                    message: gate_msg.clone(),
+                                },
+                            );
+                            self.audit
+                                .lock()
+                                .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                .record(
+                                    &session.id,
+                                    "completion_gate_fired",
+                                    None,
+                                    None,
+                                    gate_msg.clone(),
+                                );
+                            tracing::info!(
+                                session_id = %session.id,
+                                turn_id = %turn_id,
+                                attempt = completion_gate_fires,
+                                max_attempts = max_fires,
+                                "{gate_msg}"
+                            );
+                            messages.push(
+                                ChatMessage::assistant_text(text.clone())
+                                    .with_reasoning_replay(reasoning_replay.clone()),
+                            );
+                            messages.push(ChatMessage::user(
+                                loop_guards::COMPLETION_GATE_REMINDER.to_string(),
+                            ));
+                            final_text = None;
+                            continue;
+                        }
+                    }
                     turn_completion_status = Some(completion_status);
                     messages.push(
                         ChatMessage::assistant_text(text.clone())
@@ -835,6 +928,48 @@ impl Agent {
                             "循环保护：单回合工具调用达到上限 {limit}（已请求 {tool_calls_seen} + 本批 {}）。已停止执行以避免失控循环；请缩小任务或分步重试。",
                             calls.len()
                         )));
+                    }
+                    // Item 2: Repeat guard hard stop — stop executing repeated identical calls
+                    // and force a clean final answer with tools disabled (cooperates with budget wrap-up).
+                    if !budget_exhausted {
+                        if let Some((repeated_tool, repeat_count)) =
+                            repeat_guard.check_batch_hard_stop(&calls)
+                        {
+                            repeat_guard.hard_stopped = true;
+                            let stop_msg = format!(
+                                "repeat_guard_stop tool={repeated_tool} count={repeat_count} threshold={}",
+                                repeat_guard.stop_threshold()
+                            );
+                            emit(
+                                &mut events,
+                                &event_cell,
+                                TurnEvent::RepeatGuard {
+                                    kind: owo_agent_protocol::RepeatGuardKind::Stop,
+                                    tool: repeated_tool.clone(),
+                                    count: repeat_count,
+                                    message: stop_msg.clone(),
+                                },
+                            );
+                            self.audit
+                                .lock()
+                                .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                .record(
+                                    &session.id,
+                                    "repeat_guard_stop",
+                                    Some(repeated_tool.clone()),
+                                    None,
+                                    stop_msg.clone(),
+                                );
+                            tracing::warn!(
+                                session_id = %session.id,
+                                turn_id = %turn_id,
+                                tool = %repeated_tool,
+                                count = repeat_count,
+                                "{stop_msg}"
+                            );
+                            repeat_guard_stop_reason = Some((repeated_tool, repeat_count));
+                            break;
+                        }
                     }
                     tool_calls_seen = tool_calls_seen.saturating_add(calls.len());
                     messages.push(
@@ -1174,6 +1309,7 @@ impl Agent {
                     let mut results: Vec<Result<serde_json::Value, String>> =
                         Vec::with_capacity(calls.len());
                     let mut run_command_fs_changed = false;
+                    let mut run_command_changed_code_files: Vec<String> = Vec::new();
                     let mut index = 0;
                     while index < calls.len() {
                         if abort.load(Ordering::Relaxed) {
@@ -1464,8 +1600,9 @@ impl Agent {
                                 };
                                 let tool_started = std::time::Instant::now();
                                 let fs_before = if call.name == "run_command"
-                                    && self.config.no_progress_turns > 0
-                                    && self.config.no_progress_count_fs_changes
+                                    && ((self.config.no_progress_turns > 0
+                                        && self.config.no_progress_count_fs_changes)
+                                        || self.config.completion_gate)
                                     && !chat_mode
                                     && !turn_policy.is_read_only()
                                 {
@@ -1521,7 +1658,25 @@ impl Agent {
                                     {
                                         let after = capture_workspace_fs_snapshot(&workspace);
                                         if after != before {
-                                            run_command_fs_changed = true;
+                                            if self.config.no_progress_turns > 0
+                                                && self.config.no_progress_count_fs_changes
+                                            {
+                                                run_command_fs_changed = true;
+                                            }
+                                            if self.config.completion_gate {
+                                                for changed_path in
+                                                    loop_guards::changed_paths_between(
+                                                        &before, &after,
+                                                    )
+                                                {
+                                                    if loop_guards::is_code_file_path(
+                                                        &changed_path,
+                                                    ) {
+                                                        run_command_changed_code_files
+                                                            .push(changed_path);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1580,8 +1735,37 @@ impl Agent {
                                 is_blocked_or_command_not_found(call, prep, result)
                             },
                         );
+                    let repeat_guard_nudge_triggered =
+                        repeat_guard.record_batch_and_check_nudge(&calls);
+                    if !run_command_changed_code_files.is_empty() {
+                        last_code_mod_step = Some(steps);
+                        for path in run_command_changed_code_files.drain(..) {
+                            modified_code_files.insert(path);
+                        }
+                    }
                     let mut had_workspace_write_progress = run_command_fs_changed;
-                    for (call, result) in calls.iter().zip(results) {
+                    for ((call, prep), result) in
+                        calls.iter().zip(prepared.iter()).zip(results)
+                    {
+                        if call.name == "run_command" {
+                            if prep.approval.is_none() && prep.guard_error.is_none() {
+                                run_command_denied = true;
+                            } else if !is_blocked_or_command_not_found(call, prep, &result) {
+                                if call
+                                    .arguments
+                                    .get("command")
+                                    .and_then(serde_json::Value::as_str)
+                                    .is_some_and(|cmd| {
+                                        loop_guards::command_is_check_or_test(
+                                            cmd,
+                                            &self.config.completion_gate_commands,
+                                        )
+                                    })
+                                {
+                                    last_check_cmd_step = Some(steps);
+                                }
+                            }
+                        }
                         // A2-1 PostToolUse：通知型钩子。工具已执行，结果不可撤销；
                         // exit 2 只记审计（附 stderr），不改变本次工具结果。
                         let post_hooks = self.hooks_snapshot();
@@ -1618,11 +1802,19 @@ impl Agent {
                             if self.is_workspace_write_progress_tool(&call.name) {
                                 had_workspace_write_progress = true;
                             }
+                            for path in context_trim::extract_modified_paths_from_tool_call(
+                                &call.name,
+                                &call.arguments,
+                            ) {
+                                if loop_guards::is_code_file_path(&path) {
+                                    last_code_mod_step = Some(steps);
+                                    modified_code_files.insert(path);
+                                }
+                            }
                             if !self.call_is_concurrent_eligible(call) {
-                                reset_loop_guard_after_progress(
-                                    &mut call_signatures,
-                                    &tool_call_signature(call),
-                                );
+                                let sig = tool_call_signature(call);
+                                reset_loop_guard_after_progress(&mut call_signatures, &sig);
+                                repeat_guard.reset_after_progress(&sig);
                             }
                         }
                         let raw_content = match &result {
@@ -1769,19 +1961,12 @@ impl Agent {
                     }
                     // Keep the batch the model is about to read intact; only
                     // compress observations that are already outside the recent window
-                    // according to the configured aging policy (default: Sliding).
-                    age_old_observations_with_policy(
-                        &mut messages,
-                        &tools,
-                        calls.len(),
-                        self.config.age_command_outputs,
-                        self.config.aging_policy,
-                        self.config.aging_batch_stride,
-                        self.config.token_budget,
-                    );
+                    // according to the configured aging policy / tiered trimming config.
+                    age_old_observations_with_config(&mut messages, &tools, calls.len(), &self.config);
                     // 无进展强制收敛（opt-in，默认 no_progress_turns == 0 关闭）：
                     // 成功的工作区文件写入会重置连续计数与阶段；否则累计连续无进展模型调用次数，
                     // 分别在 N（阶段一）与 N+M（阶段二）各注入一条收敛提示，且始终保持工具可用。
+                    let mut no_progress_nudged_this_round = false;
                     if self.config.no_progress_turns > 0
                         && !chat_mode
                         && !turn_policy.is_read_only()
@@ -1837,6 +2022,7 @@ impl Agent {
                                     None
                                 };
                                 if let Some((prompt_text, progress_message)) = nudge {
+                                    no_progress_nudged_this_round = true;
                                     messages.push(ChatMessage::user(prompt_text.to_string()));
                                     // 复用既有 TurnEvent::Compaction 变体携带稳定前缀 `no_progress_nudge `，
                                     // 避免改动 TurnEvent 枚举破坏外部穷举匹配（如 devtools/product-eval）；
@@ -1868,13 +2054,69 @@ impl Agent {
                             }
                         }
                     }
+                    // Item 2: Repeat guard nudge — defers if no_progress_nudge already fired this
+                    // round so the model never receives two simultaneous nudges.
+                    if let Some((sig, repeated_tool, repeat_count)) = repeat_guard_nudge_triggered {
+                        let has_next_model_turn =
+                            self.config.max_turns == 0 || model_turns < self.config.max_turns;
+                        if has_next_model_turn && !no_progress_nudged_this_round {
+                            repeat_guard.mark_nudged(sig);
+                            messages.push(ChatMessage::user(
+                                loop_guards::format_repeat_guard_nudge(
+                                    &repeated_tool,
+                                    repeat_count,
+                                ),
+                            ));
+                            let nudge_msg = format!(
+                                "repeat_guard_nudge tool={repeated_tool} count={repeat_count} threshold={}",
+                                repeat_guard.nudge_threshold()
+                            );
+                            emit(
+                                &mut events,
+                                &event_cell,
+                                TurnEvent::RepeatGuard {
+                                    kind: owo_agent_protocol::RepeatGuardKind::Nudge,
+                                    tool: repeated_tool.clone(),
+                                    count: repeat_count,
+                                    message: nudge_msg.clone(),
+                                },
+                            );
+                            self.audit
+                                .lock()
+                                .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                .record(
+                                    &session.id,
+                                    "repeat_guard_nudge",
+                                    Some(repeated_tool.clone()),
+                                    None,
+                                    nudge_msg.clone(),
+                                );
+                            tracing::info!(
+                                session_id = %session.id,
+                                turn_id = %turn_id,
+                                tool = %repeated_tool,
+                                count = repeat_count,
+                                "{nudge_msg}"
+                            );
+                        }
+                    }
                 }
             }
         }
 
         if final_text.is_none() {
-            reached_model_turn_limit = true;
-            // 步数耗尽不能只甩一句「达到最大回合数」：再补一次不带工具的收尾总结，
+            let (wrap_prompt, wrap_target, is_repeat_guard_stop) =
+                if let Some((ref tool, count)) = repeat_guard_stop_reason {
+                    (
+                        loop_guards::format_repeat_guard_stop_prompt(tool, count),
+                        "repeat_guard_wrap_up",
+                        true,
+                    )
+                } else {
+                    reached_model_turn_limit = true;
+                    (WRAP_UP_PROMPT.to_string(), "turn_limit_wrap_up", false)
+                };
+            // 步数耗尽或重复守卫硬停不能只甩一句报错：再补一次不带工具的收尾总结，
             // 保证回合一定有可见结论（审查/分析类任务据此产出报告），
             // 而不是让用户看到「思考完就停住」。
             if abort.load(Ordering::Relaxed) {
@@ -1883,7 +2125,7 @@ impl Agent {
             }
             emit(&mut events, &event_cell, TurnEvent::ModelCall);
             let mut wrap_messages = messages.clone();
-            wrap_messages.push(ChatMessage::user(WRAP_UP_PROMPT.to_string()));
+            wrap_messages.push(ChatMessage::user(wrap_prompt));
             let wrap_model = session.model_override.clone();
             let wrap_up_started = std::time::Instant::now();
             let wrap_request_started = std::sync::atomic::AtomicBool::new(false);
@@ -1938,7 +2180,7 @@ impl Agent {
                 phase_timings.push(PhaseTiming {
                     phase: Phase::Model.as_str().to_string(),
                     elapsed_ms: wrap_up_elapsed.as_millis() as u64,
-                    target: "turn_limit_wrap_up".to_string(),
+                    target: wrap_target.to_string(),
                     first_token_ms: None,
                 });
             }
@@ -2000,6 +2242,17 @@ impl Agent {
             // 用本回合已执行的工具动作摘要兜底——回合必须以可见结论结束。
             let text = match wrap_up {
                 Ok(ModelOutput::Text(text)) if !text.trim().is_empty() => text,
+                Ok(_) if is_repeat_guard_stop => {
+                    let (tool, count) = repeat_guard_stop_reason
+                        .as_ref()
+                        .map(|(t, c)| (t.as_str(), *c))
+                        .unwrap_or(("unknown", 0));
+                    synthesize_fallback_reply(
+                        &messages,
+                        steps,
+                        &format!("工具 `{tool}` 重复调用达上限（{count} 次）且收尾总结未产出内容"),
+                    )
+                }
                 Ok(_) => synthesize_fallback_reply(
                     &messages,
                     steps,
@@ -2008,6 +2261,19 @@ impl Agent {
                         self.config.max_turns
                     ),
                 ),
+                Err(error) if is_repeat_guard_stop => {
+                    let (tool, count) = repeat_guard_stop_reason
+                        .as_ref()
+                        .map(|(t, c)| (t.as_str(), *c))
+                        .unwrap_or(("unknown", 0));
+                    synthesize_fallback_reply(
+                        &messages,
+                        steps,
+                        &format!(
+                            "工具 `{tool}` 重复调用达上限（{count} 次）且收尾总结调用失败：{error}"
+                        ),
+                    )
+                }
                 Err(error) => synthesize_fallback_reply(
                     &messages,
                     steps,

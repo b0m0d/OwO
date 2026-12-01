@@ -30,6 +30,19 @@ pub(crate) fn tool_read_enhanced_enabled() -> bool {
         })
 }
 
+/// Opt-in atomic edit rollback + bounded fresh line-numbered context on failed edits
+/// (`OWO_AGENT_EDIT_FRESH_CONTEXT=on|off|1|0|true|false|yes|no`, default `false`).
+pub(crate) fn edit_fresh_context_enabled() -> bool {
+    std::env::var("OWO_AGENT_EDIT_FRESH_CONTEXT")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
 fn binary_file_read_hint(path: &str, size_bytes: usize) -> String {
     let ext = Path::new(path)
         .extension()
@@ -412,6 +425,158 @@ fn find_nearest_line_hint(content: &str, query_lines: &[&str]) -> Option<String>
     Some(format!("可能接近第 {line_no} 行：\n{snippet}"))
 }
 
+const FRESH_CONTEXT_RADIUS: usize = 4;
+const FRESH_CONTEXT_MAX_CHARS_PER_EDIT: usize = 1_200;
+const FRESH_CONTEXT_MAX_TOTAL_CHARS: usize = 3_600;
+
+fn bound_fresh_snippet(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let prefix: String = text.chars().take(max_chars).collect();
+    format!("{prefix}\n…（上下文已截断）")
+}
+
+fn nearest_anchor_above(lines: &[&str], zero_based_idx: usize) -> Option<String> {
+    let start = zero_based_idx.saturating_sub(40);
+    for idx in (start..=zero_based_idx.min(lines.len().saturating_sub(1))).rev() {
+        let trimmed = lines[idx].trim();
+        let is_anchor = [
+            "fn ",
+            "pub fn ",
+            "async fn ",
+            "pub async fn ",
+            "struct ",
+            "pub struct ",
+            "enum ",
+            "pub enum ",
+            "impl ",
+            "impl<",
+            "trait ",
+            "def ",
+            "async def ",
+            "class ",
+            "function ",
+            "export ",
+            "func ",
+            "# ",
+            "## ",
+        ]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix));
+        if is_anchor {
+            let short: String = trimmed.chars().take(80).collect();
+            return Some(short);
+        }
+    }
+    None
+}
+
+fn best_matching_line_index(content: &str, query_lines: &[&str]) -> Option<usize> {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let non_empty_queries: Vec<&str> = query_lines
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if non_empty_queries.is_empty() {
+        return Some(0);
+    }
+    let primary_target = non_empty_queries
+        .iter()
+        .copied()
+        .filter(|s| s.len() >= 3)
+        .max_by_key(|s| s.len())
+        .unwrap_or(non_empty_queries[0]);
+    let target_tokens: std::collections::HashSet<&str> = non_empty_queries
+        .iter()
+        .flat_map(|q| q.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .filter(|t| t.len() >= 2)
+        .collect();
+
+    let mut best: Option<(usize, usize)> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut score = if trimmed == primary_target {
+            10_000
+        } else if trimmed.contains(primary_target) || primary_target.contains(trimmed) {
+            5_000 + trimmed.len().min(primary_target.len())
+        } else {
+            0
+        };
+        if score == 0 && !target_tokens.is_empty() {
+            let line_tokens: std::collections::HashSet<&str> = trimmed
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|t| t.len() >= 2)
+                .collect();
+            let overlap = target_tokens.intersection(&line_tokens).count();
+            if overlap > 0 {
+                score = overlap * 100;
+            }
+        }
+        if score > 0 && best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, idx));
+        }
+    }
+    Some(best.map(|(_, idx)| idx).unwrap_or(0))
+}
+
+fn build_fresh_context_for_missing(content: &str, query_lines: &[&str]) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return "（当前文件为空）".to_string();
+    }
+    let best_idx = best_matching_line_index(content, query_lines).unwrap_or(0);
+    let line_no = best_idx + 1;
+    let anchor = nearest_anchor_above(&lines, best_idx)
+        .map(|a| format!(" @@ {a}"))
+        .unwrap_or_default();
+    let snippet = format_numbered_snippet(content, line_no, line_no, FRESH_CONTEXT_RADIUS);
+    bound_fresh_snippet(
+        &format!(
+            "当前文件上下文（最接近第 {line_no}/{} 行{anchor}）：\n{snippet}",
+            lines.len()
+        ),
+        FRESH_CONTEXT_MAX_CHARS_PER_EDIT,
+    )
+}
+
+fn build_fresh_context_for_ambiguous(content: &str, hit_lines: &[usize]) -> String {
+    let mut sections = Vec::new();
+    for &line_no in hit_lines.iter().take(3) {
+        let snippet = format_numbered_snippet(content, line_no, line_no, 2);
+        sections.push(format!("匹配位置（第 {line_no} 行附近）：\n{snippet}"));
+    }
+    bound_fresh_snippet(&sections.join("\n---\n"), FRESH_CONTEXT_MAX_CHARS_PER_EDIT)
+}
+
+fn join_bounded_failure_reports(reports: &[String]) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for (idx, report) in reports.iter().enumerate() {
+        let sep = if idx == 0 { "" } else { "\n\n" };
+        let len = report.chars().count();
+        if used + len > FRESH_CONTEXT_MAX_TOTAL_CHARS && idx > 0 {
+            let remaining = reports.len() - idx;
+            out.push_str(&format!("\n\n…（其余 {remaining} 处失败上下文已省略）"));
+            break;
+        }
+        out.push_str(sep);
+        out.push_str(&bound_fresh_snippet(
+            report,
+            FRESH_CONTEXT_MAX_TOTAL_CHARS.saturating_sub(used).max(256),
+        ));
+        used = out.chars().count();
+    }
+    out
+}
+
 /// `edit_file`：精确替换（`old_string` 必须唯一命中，除非 `replace_all`）。
 /// 复用 [`write_file_body`] 的快照/冲突校验，可 diff/revert。
 pub(super) struct EditFileTool;
@@ -438,6 +603,7 @@ impl Tool for EditFileTool {
 
     async fn run(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, String> {
         let enhanced = tool_edit_enhanced_enabled();
+        let fresh_ctx = edit_fresh_context_enabled();
         let path = required_string(&args, "path")?;
         let old_string = required_string(&args, "old_string")?;
         let new_string = required_string(&args, "new_string")?;
@@ -454,6 +620,13 @@ impl Tool for EditFileTool {
             .map_err(|e| format!("读取 {path} 失败：{e}"))?;
         let (matched_old, occurrences) = match_edit_fragment(&original, &old_string);
         if occurrences == 0 {
+            if fresh_ctx {
+                let query_lines: Vec<&str> = old_string.lines().collect();
+                let ctx_block = build_fresh_context_for_missing(&original, &query_lines);
+                return Err(format!(
+                    "未找到 old_string（{path}）：文件未修改。以下为当前最新上下文，请直接修正后重试，无需重新 read_file：\n{ctx_block}"
+                ));
+            }
             if enhanced {
                 let query_lines: Vec<&str> = old_string.lines().collect();
                 let hint = find_nearest_line_hint(&original, &query_lines)
@@ -468,6 +641,13 @@ impl Tool for EditFileTool {
             ));
         }
         if occurrences > 1 && !replace_all {
+            if fresh_ctx {
+                let hit_lines = match_start_line_numbers(&original, &matched_old, 10);
+                let ctx_block = build_fresh_context_for_ambiguous(&original, &hit_lines);
+                return Err(format!(
+                    "old_string 命中 {occurrences} 处（不唯一，起始行号：{hit_lines:?}）：文件未修改。请扩大上下文或设置 replace_all=true，无需重新 read_file：\n{ctx_block}"
+                ));
+            }
             if enhanced {
                 let hit_lines = match_start_line_numbers(&original, &matched_old, 10);
                 return Err(format!(
@@ -595,10 +775,35 @@ impl Tool for MultiEditTool {
 
         // 内存中顺序应用；任一处失败立即返回，原文件不受影响。
         let enhanced = tool_edit_enhanced_enabled();
+        let fresh_ctx = edit_fresh_context_enabled();
+        let disk_content = if fresh_ctx {
+            Some(content.clone())
+        } else {
+            None
+        };
+        let mut fresh_failures: Vec<String> = Vec::new();
         let mut last_edit_span: Option<(usize, usize)> = None;
         for (index, (old_string, new_string, replace_all)) in planned.iter().enumerate() {
-            let (matched_old, occurrences) = match_edit_fragment(&content, old_string);
+            let search_base = if fresh_failures.is_empty() {
+                content.as_str()
+            } else {
+                disk_content.as_deref().unwrap_or(content.as_str())
+            };
+            let (matched_old, occurrences) = match_edit_fragment(search_base, old_string);
             if occurrences == 0 {
+                if fresh_ctx {
+                    let query_lines: Vec<&str> = old_string.lines().collect();
+                    let ctx_block = build_fresh_context_for_missing(
+                        disk_content.as_deref().unwrap_or(search_base),
+                        &query_lines,
+                    );
+                    fresh_failures.push(format!(
+                        "[edits[{index}]（第 {}/{} 处）] 未找到 old_string：\n{ctx_block}",
+                        index + 1,
+                        planned.len()
+                    ));
+                    continue;
+                }
                 if enhanced {
                     let query_lines: Vec<&str> = old_string.lines().collect();
                     let hint = find_nearest_line_hint(&content, &query_lines)
@@ -617,6 +822,19 @@ impl Tool for MultiEditTool {
                 ));
             }
             if occurrences > 1 && !replace_all {
+                if fresh_ctx {
+                    let hit_lines = match_start_line_numbers(search_base, &matched_old, 10);
+                    let ctx_block = build_fresh_context_for_ambiguous(
+                        disk_content.as_deref().unwrap_or(search_base),
+                        &hit_lines,
+                    );
+                    fresh_failures.push(format!(
+                        "[edits[{index}]（第 {}/{} 处）] old_string 命中 {occurrences} 处（不唯一，起始行号：{hit_lines:?}）：\n{ctx_block}",
+                        index + 1,
+                        planned.len()
+                    ));
+                    continue;
+                }
                 if enhanced {
                     let hit_lines = match_start_line_numbers(&content, &matched_old, 10);
                     return Err(format!(
@@ -630,6 +848,9 @@ impl Tool for MultiEditTool {
                     index + 1,
                     planned.len()
                 ));
+            }
+            if !fresh_failures.is_empty() {
+                continue;
             }
             let first_hit_line = if enhanced {
                 match_start_line_numbers(&content, &matched_old, 1)
@@ -652,6 +873,15 @@ impl Tool for MultiEditTool {
                     first_hit_line + new_line_count.saturating_sub(1),
                 ));
             }
+        }
+
+        if !fresh_failures.is_empty() {
+            let details = join_bounded_failure_reports(&fresh_failures);
+            return Err(format!(
+                "multi_edit（{path}）整批已回滚（未写入磁盘），共 {}/{} 处替换失败。以下为各失败位置的当前最新上下文，请直接据此修正后重试，无需重新 read_file：\n{details}",
+                fresh_failures.len(),
+                planned.len()
+            ));
         }
 
         write_file_body(ctx, &path, &abs, &content).await?;
@@ -1041,6 +1271,152 @@ fn apply_parsed_hunks(
     Ok((result, first_span))
 }
 
+/// Apply all hunks in an `Update File` op while collecting bounded fresh context for EVERY failed
+/// hunk when `OWO_AGENT_EDIT_FRESH_CONTEXT=on`. Never writes to disk.
+fn apply_parsed_hunks_collecting_fresh_context(
+    path: &str,
+    original: &str,
+    hunks: &[ParsedPatchHunk],
+    enhanced: bool,
+) -> Result<(String, Option<(usize, usize)>), Vec<String>> {
+    let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
+    let trailing_newline = original.ends_with('\n');
+    let mut first_span: Option<(usize, usize)> = None;
+    let mut failures: Vec<String> = Vec::new();
+    for (hunk_idx, hunk) in hunks.iter().enumerate() {
+        if hunk.old_lines.is_empty() {
+            failures.push(format!(
+                "[{path} hunk {}/{}] 补丁段落缺少上下文（无法定位）",
+                hunk_idx + 1,
+                hunks.len()
+            ));
+            continue;
+        }
+        let search_lines: Vec<String> = if failures.is_empty() {
+            lines.clone()
+        } else {
+            original.lines().map(str::to_string).collect()
+        };
+        let matched_indices: Vec<usize> = if !enhanced {
+            find_hunk_matches_in_range(&search_lines, &hunk.old_lines, 0, |a, b| a == b)
+        } else {
+            let anchor_start = hunk
+                .anchor
+                .as_deref()
+                .and_then(|anchor| search_lines.iter().position(|line| line.contains(anchor)))
+                .unwrap_or(0);
+            let search_starts: Vec<usize> = if anchor_start > 0 {
+                vec![anchor_start, 0]
+            } else {
+                vec![0]
+            };
+            let mut found = Vec::new();
+            'search: for start in search_starts {
+                for level in 0..3 {
+                    let hits = match level {
+                        0 => find_hunk_matches_in_range(
+                            &search_lines,
+                            &hunk.old_lines,
+                            start,
+                            |a, b| a == b,
+                        ),
+                        1 => find_hunk_matches_in_range(
+                            &search_lines,
+                            &hunk.old_lines,
+                            start,
+                            |a, b| a.trim_end() == b.trim_end(),
+                        ),
+                        _ => find_hunk_matches_in_range(
+                            &search_lines,
+                            &hunk.old_lines,
+                            start,
+                            |a, b| a.trim() == b.trim(),
+                        ),
+                    };
+                    if !hits.is_empty() {
+                        found = hits;
+                        break 'search;
+                    }
+                }
+            }
+            found
+        };
+        if matched_indices.is_empty() {
+            let query_refs: Vec<&str> = hunk.old_lines.iter().map(String::as_str).collect();
+            let ctx_block = build_fresh_context_for_missing(original, &query_refs);
+            failures.push(format!(
+                "[{path} hunk {}/{}] 补丁上下文未命中（首个上下文行：{:?}）：\n{ctx_block}",
+                hunk_idx + 1,
+                hunks.len(),
+                hunk.old_lines.first()
+            ));
+            continue;
+        }
+        if matched_indices.len() > 1 {
+            let line_nos: Vec<usize> = matched_indices.iter().take(10).map(|i| i + 1).collect();
+            let ctx_block = build_fresh_context_for_ambiguous(original, &line_nos);
+            failures.push(format!(
+                "[{path} hunk {}/{}] 补丁上下文命中多处（不唯一，起始行号：{line_nos:?}）：\n{ctx_block}",
+                hunk_idx + 1,
+                hunks.len()
+            ));
+            continue;
+        }
+        if !failures.is_empty() {
+            continue;
+        }
+        let chosen_index = matched_indices[0];
+        if first_span.is_none() {
+            let start_line = chosen_index + 1;
+            let end_line = start_line + hunk.new_lines.len().max(1).saturating_sub(1);
+            first_span = Some((start_line, end_line));
+        }
+        lines.splice(
+            chosen_index..chosen_index + hunk.old_lines.len(),
+            hunk.new_lines.iter().cloned(),
+        );
+    }
+    if !failures.is_empty() {
+        return Err(failures);
+    }
+    let mut result = lines.join("\n");
+    if trailing_newline {
+        result.push('\n');
+    }
+    Ok((result, first_span))
+}
+
+struct CommittedFileRollback {
+    snapshot_key: String,
+    abs: PathBuf,
+    base_bytes: Option<Vec<u8>>,
+    prev_snapshot: Option<crate::session::SnapshotEntry>,
+}
+
+async fn rollback_committed_patch_files(
+    ctx: &mut ToolContext<'_>,
+    committed: Vec<CommittedFileRollback>,
+) {
+    for entry in committed.into_iter().rev() {
+        match entry.base_bytes {
+            Some(bytes) => {
+                let _ = tokio::fs::write(&entry.abs, &bytes).await;
+            }
+            None => {
+                let _ = tokio::fs::remove_file(&entry.abs).await;
+            }
+        }
+        match entry.prev_snapshot {
+            Some(prev) => {
+                ctx.session.snapshots.insert(entry.snapshot_key, prev);
+            }
+            None => {
+                ctx.session.snapshots.remove(&entry.snapshot_key);
+            }
+        }
+    }
+}
+
 /// 逐段应用补丁：每段上下文必须**唯一命中**，否则报错（不改文件）。
 #[allow(dead_code)]
 pub(super) fn apply_hunks(original: &str, hunks: &[PatchHunk]) -> Result<String, String> {
@@ -1085,6 +1461,7 @@ impl Tool for ApplyPatchTool {
 
     async fn run(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, String> {
         let enhanced = tool_edit_enhanced_enabled();
+        let fresh_ctx = edit_fresh_context_enabled();
         let patch = required_string(&args, "patch")?;
         let ops = parse_patch_detailed(&patch, enhanced)?;
         let expected_hashes = match args.get("expected_hashes") {
@@ -1101,6 +1478,7 @@ impl Tool for ApplyPatchTool {
             String,
             Option<(usize, usize)>,
         )> = Vec::with_capacity(ops.len());
+        let mut phase1_failures: Vec<String> = Vec::new();
         for op in &ops {
             let path = parsed_patch_op_path(op).to_string();
             let abs = resolve_session_path(ctx, &path)?;
@@ -1111,7 +1489,13 @@ impl Tool for ApplyPatchTool {
             let (content, base, kind, span) = match op {
                 ParsedPatchOp::Add { content, .. } => {
                     let base = match tokio::fs::read(&abs).await {
-                        Ok(_) => return Err(format!("Add File 目标已存在：{path}")),
+                        Ok(_) => {
+                            if fresh_ctx {
+                                phase1_failures.push(format!("[{path}] Add File 目标已存在"));
+                                continue;
+                            }
+                            return Err(format!("Add File 目标已存在：{path}"));
+                        }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                         Err(error) => return Err(format!("Add File 检查 {path} 失败：{error}")),
                     };
@@ -1131,8 +1515,20 @@ impl Tool for ApplyPatchTool {
                         .map_err(|e| format!("Update File 读取 {path} 失败：{e}"))?;
                     let original = String::from_utf8(base.clone())
                         .map_err(|e| format!("Update File {path} 不是有效 UTF-8：{e}"))?;
-                    let (updated, span) = apply_parsed_hunks(&original, hunks, enhanced)?;
-                    (updated, Some(base), "update", span)
+                    if fresh_ctx {
+                        match apply_parsed_hunks_collecting_fresh_context(
+                            &path, &original, hunks, enhanced,
+                        ) {
+                            Ok((updated, span)) => (updated, Some(base), "update", span),
+                            Err(mut errs) => {
+                                phase1_failures.append(&mut errs);
+                                continue;
+                            }
+                        }
+                    } else {
+                        let (updated, span) = apply_parsed_hunks(&original, hunks, enhanced)?;
+                        (updated, Some(base), "update", span)
+                    }
                 }
             };
             if let Some(expected) = expected_hashes {
@@ -1145,12 +1541,30 @@ impl Tool for ApplyPatchTool {
                     .map(|bytes| format!("sha256:{}", crate::CasStore::hash_of(bytes)))
                     .unwrap_or_else(|| "absent".to_string());
                 if expected != actual {
+                    if fresh_ctx {
+                        let preview = base
+                            .as_deref()
+                            .and_then(|b| std::str::from_utf8(b).ok())
+                            .map(|text| build_fresh_context_for_missing(text, &[]))
+                            .unwrap_or_default();
+                        phase1_failures.push(format!(
+                            "[{path}] 补丁基线冲突：当前为 {actual}，期望 {expected}\n{preview}"
+                        ));
+                        continue;
+                    }
                     return Err(format!(
                         "补丁基线冲突：{path} 当前为 {actual}，期望 {expected}"
                     ));
                 }
             }
             prepared.push((path, abs, content, base, kind.to_string(), span));
+        }
+        if !phase1_failures.is_empty() {
+            let details = join_bounded_failure_reports(&phase1_failures);
+            return Err(format!(
+                "apply_patch 整批已回滚（未修改任何磁盘文件），共 {} 处失败。以下为各失败位置的当前最新上下文，请直接据此修正后重试，无需重新 read_file：\n{details}",
+                phase1_failures.len()
+            ));
         }
         if let Some(expected) = expected_hashes {
             if expected.len() != ops.len()
@@ -1163,17 +1577,37 @@ impl Tool for ApplyPatchTool {
         }
 
         let mut applied = Vec::with_capacity(ops.len());
+        let mut committed: Vec<CommittedFileRollback> = Vec::with_capacity(ops.len());
         for (path, abs, content, base, kind, span) in prepared {
             let current = match tokio::fs::read(&abs).await {
                 Ok(bytes) => Some(bytes),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(format!("写入前重新读取 {path} 失败：{error}")),
+                Err(error) => {
+                    if fresh_ctx {
+                        rollback_committed_patch_files(ctx, committed).await;
+                        return Err(format!(
+                            "apply_patch 写入阶段失败，已回滚本批全部已修改文件（磁盘保持原状）：写入前重新读取 {path} 失败：{error}"
+                        ));
+                    }
+                    return Err(format!("写入前重新读取 {path} 失败：{error}"));
+                }
             };
             if current != base {
                 let actual = current
                     .as_deref()
                     .map(|bytes| format!("sha256:{}", crate::CasStore::hash_of(bytes)))
                     .unwrap_or_else(|| "absent".to_string());
+                if fresh_ctx {
+                    rollback_committed_patch_files(ctx, committed).await;
+                    let ctx_block = current
+                        .as_deref()
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .map(|text| build_fresh_context_for_missing(text, &[]))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "apply_patch 写入阶段失败，已回滚本批全部已修改文件（磁盘保持原状）：补丁基线冲突：{path} 在准备期间已变化，当前为 {actual}\n{ctx_block}"
+                    ));
+                }
                 return Err(format!(
                     "补丁基线冲突：{path} 在准备期间已变化，当前为 {actual}"
                 ));
@@ -1181,57 +1615,107 @@ impl Tool for ApplyPatchTool {
             let base_hash = base
                 .as_deref()
                 .map(|bytes| format!("sha256:{}", crate::CasStore::hash_of(bytes)));
-            let result_hash = if kind == "delete" {
-                let key = snapshot_key(&abs);
-                if let Some(snapshot) = ctx.session.snapshots.get(&key) {
+            let key = snapshot_key(&abs);
+            let prev_snapshot = ctx.session.snapshots.get(&key).cloned();
+            let op_result: Result<Value, String> = if kind == "delete" {
+                let check_res: Result<(), String> = if let Some(snapshot) =
+                    ctx.session.snapshots.get(&key)
+                {
                     let matches_snapshot = if let Some(expected_after) =
                         snapshot.expected_after_sha256.as_deref()
                     {
                         base.as_deref()
                             .is_some_and(|bytes| crate::CasStore::hash_of(bytes) == expected_after)
                     } else {
-                        let original = snapshot
+                        match snapshot
                             .original_b64
                             .as_deref()
                             .map(|encoded| BASE64.decode(encoded))
                             .transpose()
-                            .map_err(|error| format!("快照解码失败：{error}"))?;
-                        original == base
+                        {
+                            Ok(original) => original == base,
+                            Err(error) => {
+                                return Err(format!("快照解码失败：{error}"));
+                            }
+                        }
                     };
                     if !matches_snapshot {
-                        return Err(format!(
-                            "删除冲突：{path} 已在 Agent 记录的文件状态后再次变化"
-                        ));
+                        Err(format!("删除冲突：{path} 已在 Agent 记录的文件状态后再次变化"))
+                    } else {
+                        Ok(())
                     }
                 } else {
                     ctx.session.snapshots.insert(
-                        key,
+                        key.clone(),
                         crate::session::SnapshotEntry {
                             original_b64: base.as_deref().map(|bytes| BASE64.encode(bytes)),
                             expected_after_sha256: None,
                             turn: ctx.session.messages.len(),
                         },
                     );
+                    Ok(())
+                };
+                match check_res {
+                    Ok(()) => tokio::fs::remove_file(&abs)
+                        .await
+                        .map(|()| Value::Null)
+                        .map_err(|e| format!("删除 {path} 失败：{e}")),
+                    Err(err) => Err(err),
                 }
-                tokio::fs::remove_file(&abs)
-                    .await
-                    .map_err(|e| format!("删除 {path} 失败：{e}"))?;
-                Value::Null
             } else {
-                let key = snapshot_key(&abs);
                 ctx.session
                     .snapshots
-                    .entry(key)
+                    .entry(key.clone())
                     .or_insert_with(|| crate::session::SnapshotEntry {
                         original_b64: base.as_deref().map(|bytes| BASE64.encode(bytes)),
                         expected_after_sha256: None,
                         turn: ctx.session.messages.len(),
                     });
-                write_file_body(ctx, &path, &abs, &content).await?;
-                json!(format!(
-                    "sha256:{}",
-                    crate::CasStore::hash_of(content.as_bytes())
-                ))
+                write_file_body(ctx, &path, &abs, &content)
+                    .await
+                    .map(|_| {
+                        json!(format!(
+                            "sha256:{}",
+                            crate::CasStore::hash_of(content.as_bytes())
+                        ))
+                    })
+            };
+            let result_hash = match op_result {
+                Ok(hash) => {
+                    if fresh_ctx {
+                        committed.push(CommittedFileRollback {
+                            snapshot_key: key,
+                            abs,
+                            base_bytes: base,
+                            prev_snapshot,
+                        });
+                    }
+                    hash
+                }
+                Err(err) => {
+                    if fresh_ctx {
+                        // Restore the failing file's own snapshot slot if we just inserted it,
+                        // then roll back all previously committed files in reverse order.
+                        match prev_snapshot {
+                            Some(prev) => {
+                                ctx.session.snapshots.insert(key, prev);
+                            }
+                            None => {
+                                ctx.session.snapshots.remove(&key);
+                            }
+                        }
+                        rollback_committed_patch_files(ctx, committed).await;
+                        let ctx_block = tokio::fs::read_to_string(&abs)
+                            .await
+                            .ok()
+                            .map(|text| build_fresh_context_for_missing(&text, &[]))
+                            .unwrap_or_default();
+                        return Err(format!(
+                            "apply_patch 写入阶段失败，已回滚本批全部已修改文件（磁盘保持原状）：{err}\n{ctx_block}"
+                        ));
+                    }
+                    return Err(err);
+                }
             };
             let mut entry = json!({
                 "path": path,
@@ -1666,6 +2150,292 @@ mod enhanced_edit_read_tests {
             assert!(bin_err.contains("openpyxl"), "{bin_err}");
             assert!(bin_err.contains("6 字节"), "{bin_err}");
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_atomic_multi_edit_returns_fresh_context_for_all_failed_edits_without_disk_writes()
+    {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = EnvGuard::set("OWO_AGENT_EDIT_FRESH_CONTEXT", Some("on"));
+        let _enh = EnvGuard::set("OWO_TOOL_EDIT_ENHANCED", None);
+
+        let dir = std::env::temp_dir().join(format!("owo-edit-atomic-me-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = "def alpha():\n    return 1\n\ndef beta():\n    value = 42\n    return value\n";
+        std::fs::write(dir.join("app.py"), original).unwrap();
+
+        let policy = Policy::new(&dir);
+        let audit = Arc::new(Mutex::new(AuditLog::default()));
+        let skills = SkillRegistry::default();
+        let elements = Arc::new(Mutex::new(crate::ElementRegistry::default()));
+        let mut session = Session::new(&dir, "test-model", None);
+        let mut ctx = ToolContext {
+            workspace: &dir,
+            policy: &policy,
+            session: &mut session,
+            audit: &audit,
+            subagent: None,
+            skills: &skills,
+            elements: &elements,
+            fanout: None,
+            abort: None,
+            questioner: None,
+        };
+
+        let err = MultiEditTool
+            .run(
+                &mut ctx,
+                json!({
+                    "path": "app.py",
+                    "edits": [
+                        {"old_string": "return 1", "new_string": "return 100"},
+                        {"old_string": "value = 999", "new_string": "value = 43"},
+                        {"old_string": "return value_missing", "new_string": "return 0"}
+                    ]
+                }),
+            )
+            .await
+            .expect_err("multi_edit with failing edits must fail atomically");
+
+        // Disk content must be completely untouched (edit 0 did not partially persist).
+        assert_eq!(std::fs::read_to_string(dir.join("app.py")).unwrap(), original);
+        assert!(err.contains("整批已回滚"), "{err}");
+        assert!(err.contains("edits[1]"), "must report first failed edit: {err}");
+        assert!(err.contains("edits[2]"), "must report second failed edit: {err}");
+        assert!(err.contains("5\t    value = 42"), "must include fresh numbered line context: {err}");
+        assert!(err.contains("无需重新 read_file"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_atomic_apply_patch_phase1_failure_leaves_all_files_untouched_with_fresh_context()
+    {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = EnvGuard::set("OWO_AGENT_EDIT_FRESH_CONTEXT", Some("on"));
+        let _enh = EnvGuard::set("OWO_TOOL_EDIT_ENHANCED", None);
+
+        let dir = std::env::temp_dir().join(format!("owo-edit-atomic-p1-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a_orig = "fn one() -> i32 {\n    1\n}\n";
+        let b_orig = "fn two() -> i32 {\n    2\n}\n";
+        std::fs::write(dir.join("a.rs"), a_orig).unwrap();
+        std::fs::write(dir.join("b.rs"), b_orig).unwrap();
+
+        let policy = Policy::new(&dir);
+        let audit = Arc::new(Mutex::new(AuditLog::default()));
+        let skills = SkillRegistry::default();
+        let elements = Arc::new(Mutex::new(crate::ElementRegistry::default()));
+        let mut session = Session::new(&dir, "test-model", None);
+        let mut ctx = ToolContext {
+            workspace: &dir,
+            policy: &policy,
+            session: &mut session,
+            audit: &audit,
+            subagent: None,
+            skills: &skills,
+            elements: &elements,
+            fanout: None,
+            abort: None,
+            questioner: None,
+        };
+
+        let patch = "\
+*** Begin Patch
+*** Update File: a.rs
+@@
+-    1
++    10
+*** Update File: b.rs
+@@
+-    999
++    20
+*** End Patch
+";
+        let err = ApplyPatchTool
+            .run(&mut ctx, json!({ "patch": patch }))
+            .await
+            .expect_err("failing second file hunk must abort whole patch");
+
+        assert_eq!(std::fs::read_to_string(dir.join("a.rs")).unwrap(), a_orig);
+        assert_eq!(std::fs::read_to_string(dir.join("b.rs")).unwrap(), b_orig);
+        assert!(err.contains("整批已回滚"), "{err}");
+        assert!(err.contains("b.rs"), "{err}");
+        assert!(err.contains("2\t    2"), "fresh context must include b.rs line 2: {err}");
+        assert!(err.contains("无需重新 read_file"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_atomic_apply_patch_phase2_conflict_rolls_back_earlier_files_and_snapshots() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = EnvGuard::set("OWO_AGENT_EDIT_FRESH_CONTEXT", Some("on"));
+        let _enh = EnvGuard::set("OWO_TOOL_EDIT_ENHANCED", None);
+
+        let dir = std::env::temp_dir().join(format!("owo-edit-atomic-p2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a_orig = "alpha = 1\n";
+        let b_orig = "beta = 2\n";
+        std::fs::write(dir.join("a.py"), a_orig).unwrap();
+        std::fs::write(dir.join("b.py"), b_orig).unwrap();
+
+        let policy = Policy::new(&dir);
+        let audit = Arc::new(Mutex::new(AuditLog::default()));
+        let skills = SkillRegistry::default();
+        let elements = Arc::new(Mutex::new(crate::ElementRegistry::default()));
+        let mut session = Session::new(&dir, "test-model", None);
+        // First write b.py through WriteFileTool so session.snapshots records its expected hash,
+        // then modify b.py externally on disk so Phase 2 write_file_body rejects b.py AFTER a.py
+        // and c.py have already been written.
+        {
+            let mut setup_ctx = ToolContext {
+                workspace: &dir,
+                policy: &policy,
+                session: &mut session,
+                audit: &audit,
+                subagent: None,
+                skills: &skills,
+                elements: &elements,
+                fanout: None,
+                abort: None,
+                questioner: None,
+            };
+            WriteFileTool
+                .run(&mut setup_ctx, json!({"path": "b.py", "content": "beta = 1\n"}))
+                .await
+                .unwrap();
+        }
+        std::fs::write(dir.join("b.py"), b_orig).unwrap();
+
+        let mut ctx = ToolContext {
+            workspace: &dir,
+            policy: &policy,
+            session: &mut session,
+            audit: &audit,
+            subagent: None,
+            skills: &skills,
+            elements: &elements,
+            fanout: None,
+            abort: None,
+            questioner: None,
+        };
+
+        let patch = "\
+*** Begin Patch
+*** Update File: a.py
+@@
+-alpha = 1
++alpha = 10
+*** Add File: c.py
++gamma = 3
+*** Update File: b.py
+@@
+-beta = 2
++beta = 20
+*** End Patch
+";
+        let err = ApplyPatchTool
+            .run(&mut ctx, json!({ "patch": patch }))
+            .await
+            .expect_err("Phase 2 conflict on b.py must roll back a.py and c.py");
+        drop(ctx);
+
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.py")).unwrap(),
+            a_orig,
+            "a.py must be rolled back to original contents"
+        );
+        assert!(
+            !dir.join("c.py").exists(),
+            "newly added c.py must be removed on rollback"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.py")).unwrap(),
+            b_orig
+        );
+        let a_abs = dir.join("a.py").canonicalize().unwrap();
+        assert!(
+            !session.snapshots.contains_key(&snapshot_key(&a_abs)),
+            "a.py snapshot entry created during aborted batch must be rolled back"
+        );
+        assert!(err.contains("已回滚本批全部已修改文件"), "{err}");
+        assert!(err.contains("1\tbeta = 2"), "must include fresh context of b.py: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_atomic_off_matches_legacy_edit_and_patch_error_behavior_identically() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _off = EnvGuard::set("OWO_AGENT_EDIT_FRESH_CONTEXT", Some("off"));
+        let _enh = EnvGuard::set("OWO_TOOL_EDIT_ENHANCED", None);
+
+        let dir = std::env::temp_dir().join(format!("owo-edit-atomic-off-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("demo.py"), "x = 1\ny = 2\n").unwrap();
+
+        let policy = Policy::new(&dir);
+        let audit = Arc::new(Mutex::new(AuditLog::default()));
+        let skills = SkillRegistry::default();
+        let elements = Arc::new(Mutex::new(crate::ElementRegistry::default()));
+        let mut session = Session::new(&dir, "test-model", None);
+        let mut ctx = ToolContext {
+            workspace: &dir,
+            policy: &policy,
+            session: &mut session,
+            audit: &audit,
+            subagent: None,
+            skills: &skills,
+            elements: &elements,
+            fanout: None,
+            abort: None,
+            questioner: None,
+        };
+
+        let edit_err = EditFileTool
+            .run(
+                &mut ctx,
+                json!({"path": "demo.py", "old_string": "missing", "new_string": "z"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            edit_err,
+            "未找到 old_string（demo.py）：请确认空白/缩进与文件一致；文件行尾可能是 CRLF，可先 read_file 复制原文"
+        );
+
+        let multi_err = MultiEditTool
+            .run(
+                &mut ctx,
+                json!({
+                    "path": "demo.py",
+                    "edits": [{"old_string": "missing", "new_string": "z"}]
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            multi_err,
+            "第 1/1 处替换失败：未找到 old_string（前面的替换可能已改变上下文）。整批未应用，请 read_file 后重试"
+        );
+
+        let patch_err = ApplyPatchTool
+            .run(
+                &mut ctx,
+                json!({
+                    "patch": "*** Begin Patch\n*** Update File: demo.py\n@@\n-missing\n+z\n*** End Patch\n"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            patch_err.starts_with("补丁上下文未命中（首个上下文行："),
+            "{patch_err}"
+        );
+        assert!(!patch_err.contains("无需重新 read_file"), "{patch_err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

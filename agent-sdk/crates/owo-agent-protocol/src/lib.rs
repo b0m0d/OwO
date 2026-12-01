@@ -1127,6 +1127,14 @@ pub enum BudgetWrapupKind {
     Exhausted,
 }
 
+/// 重复工具调用守卫事件类型（`SseEvent::RepeatGuard`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatGuardKind {
+    Nudge,
+    Stop,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SseEvent {
@@ -1197,6 +1205,19 @@ pub enum SseEvent {
         kind: BudgetWrapupKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stage: Option<u8>,
+        message: String,
+    },
+    /// 重复工具调用守卫提示或强制收尾事件（独立于上下文压缩与预算收尾）。
+    RepeatGuard {
+        kind: RepeatGuardKind,
+        tool: String,
+        count: usize,
+        message: String,
+    },
+    /// 通用完成条件（代码自测闸门）触发事件。
+    CompletionGate {
+        attempt: usize,
+        max_attempts: usize,
         message: String,
     },
     /// 审批已解决（与提问的 `UserAnswered` 对称）：前端关闭审批卡行动区并显示结果。
@@ -1372,7 +1393,62 @@ mod health_build_tests {
 
 #[cfg(test)]
 mod turn_failed_completion_status_tests {
-    use super::{BudgetWrapupKind, CompletionStatusV1, SseEvent, TaskCompletionRecordV1};
+    use super::{
+        BudgetWrapupKind, CompletionStatusV1, RepeatGuardKind, SseEvent, TaskCompletionRecordV1,
+    };
+
+    #[test]
+    fn repeat_guard_and_completion_gate_sse_events_round_trip() {
+        let nudge = SseEvent::RepeatGuard {
+            kind: RepeatGuardKind::Nudge,
+            tool: "read_file".to_string(),
+            count: 4,
+            message: "repeat_guard_nudge tool=read_file count=4 threshold=4".to_string(),
+        };
+        let nudge_json = serde_json::to_value(&nudge).unwrap();
+        assert_eq!(nudge_json["type"], "repeat_guard");
+        assert_eq!(nudge_json["kind"], "nudge");
+        assert_eq!(nudge_json["tool"], "read_file");
+        assert_eq!(nudge_json["count"], 4);
+        let restored: SseEvent = serde_json::from_value(nudge_json).unwrap();
+        assert!(matches!(
+            restored,
+            SseEvent::RepeatGuard {
+                kind: RepeatGuardKind::Nudge,
+                count: 4,
+                ..
+            }
+        ));
+
+        let stop = SseEvent::RepeatGuard {
+            kind: RepeatGuardKind::Stop,
+            tool: "run_command".to_string(),
+            count: 6,
+            message: "repeat_guard_stop tool=run_command count=6 threshold=6".to_string(),
+        };
+        let stop_json = serde_json::to_value(&stop).unwrap();
+        assert_eq!(stop_json["type"], "repeat_guard");
+        assert_eq!(stop_json["kind"], "stop");
+
+        let gate = SseEvent::CompletionGate {
+            attempt: 1,
+            max_attempts: 1,
+            message: "completion_gate_fired attempt=1 max_attempts=1".to_string(),
+        };
+        let gate_json = serde_json::to_value(&gate).unwrap();
+        assert_eq!(gate_json["type"], "completion_gate");
+        assert_eq!(gate_json["attempt"], 1);
+        assert_eq!(gate_json["max_attempts"], 1);
+        let restored_gate: SseEvent = serde_json::from_value(gate_json).unwrap();
+        assert!(matches!(
+            restored_gate,
+            SseEvent::CompletionGate {
+                attempt: 1,
+                max_attempts: 1,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn budget_wrapup_sse_event_serializes_with_dedicated_type_and_round_trips() {

@@ -1136,6 +1136,14 @@ impl TuiApp {
                 self.flush_streaming();
                 self.push_line(format!("  ⏳（预算收尾：{message}）"), yellow());
             }
+            SseEvent::RepeatGuard { message, .. } => {
+                self.flush_streaming();
+                self.push_line(format!("  ⚠（重复守卫：{message}）"), yellow());
+            }
+            SseEvent::CompletionGate { message, .. } => {
+                self.flush_streaming();
+                self.push_line(format!("  ✓（完成检查：{message}）"), yellow());
+            }
             SseEvent::PermissionRequest { .. } => {}
             SseEvent::PermissionResolved { .. } => {}
             SseEvent::UserQuestion { .. } => {}
