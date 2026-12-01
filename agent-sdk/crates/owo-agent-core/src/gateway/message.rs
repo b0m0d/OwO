@@ -340,6 +340,16 @@ pub enum StreamChunk {
     Reasoning(String),
 }
 
+/// One length-salvage recovery or bounded continuation recorded during a provider call;
+/// contains no prompt or response content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LengthSalvageRecord {
+    pub kind: owo_agent_protocol::LengthSalvageKind,
+    pub continuation: usize,
+    pub max_continuations: usize,
+    pub message: String,
+}
+
 /// Metadata returned for one provider request; contains no prompt or response content.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCallMetadata {
@@ -348,6 +358,8 @@ pub struct ModelCallMetadata {
     pub usage: Option<TokenUsage>,
     /// Wall time spent in the provider call, recorded by instrumentation wrappers.
     pub latency_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub length_salvage: Vec<LengthSalvageRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

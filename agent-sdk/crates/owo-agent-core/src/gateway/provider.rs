@@ -938,6 +938,7 @@ impl OpenAiCompatibleProvider {
         let mut working_messages: Option<Vec<ChatMessage>> = None;
         let mut accumulated_text = String::new();
         let mut accumulated_usage: Option<TokenUsage> = None;
+        let mut salvage_records: Vec<LengthSalvageRecord> = Vec::new();
         let mut continuations = 0usize;
         let mut reasoning_boosted = false;
         let mut max_tokens_override: Option<u64> = None;
@@ -964,6 +965,10 @@ impl OpenAiCompatibleProvider {
                             total.add(&cur);
                         }
                         observed.metadata.usage = Some(total);
+                    }
+                    if !salvage_records.is_empty() {
+                        salvage_records.extend(observed.metadata.length_salvage);
+                        observed.metadata.length_salvage = salvage_records;
                     }
                     if !accumulated_text.is_empty() {
                         if let ModelOutput::Text(rest) = observed.output {
@@ -1010,6 +1015,14 @@ impl OpenAiCompatibleProvider {
                         max_continuations,
                         "length_salvage: retrying truncated incomplete tool call"
                     );
+                    salvage_records.push(LengthSalvageRecord {
+                        kind: owo_agent_protocol::LengthSalvageKind::RetryToolCall,
+                        continuation: continuations,
+                        max_continuations,
+                        message: format!(
+                            "length_salvage: retrying truncated incomplete tool call (continuation={continuations}/{max_continuations})"
+                        ),
+                    });
                     let msgs = working_messages.get_or_insert_with(|| messages.to_vec());
                     msgs.push(ChatMessage::user(LENGTH_SALVAGE_TOOL_RETRY_NOTE.to_string()));
                 }
@@ -1029,13 +1042,22 @@ impl OpenAiCompatibleProvider {
                         return Err(reason);
                     }
                     continuations += 1;
+                    let partial_chars = partial_text.chars().count();
                     tracing::info!(
                         target: "owo_gateway",
                         continuation = continuations,
                         max_continuations,
-                        partial_chars = partial_text.chars().count(),
+                        partial_chars,
                         "length_salvage: continuing truncated text output"
                     );
+                    salvage_records.push(LengthSalvageRecord {
+                        kind: owo_agent_protocol::LengthSalvageKind::ContinueText,
+                        continuation: continuations,
+                        max_continuations,
+                        message: format!(
+                            "length_salvage: continuing truncated text output (continuation={continuations}/{max_continuations}, partial_chars={partial_chars})"
+                        ),
+                    });
                     accumulated_text.push_str(&partial_text);
                     let msgs = working_messages.get_or_insert_with(|| messages.to_vec());
                     msgs.push(ChatMessage::assistant_text(partial_text));
@@ -1199,9 +1221,10 @@ impl OpenAiCompatibleProvider {
                         try_build_complete_tool_calls(&state.tool_call_accumulators)
                     {
                         if let Ok(validated) = validate_tool_calls(complete_calls, tools) {
+                            let tool_count = validated.len();
                             tracing::info!(
                                 target: "owo_gateway",
-                                tool_count = validated.len(),
+                                tool_count,
                                 "length_salvage: recovered complete tool calls despite finish_reason=length"
                             );
                             return Ok(StreamOnceOutcome::Completed(ObservedModelOutput {
@@ -1215,6 +1238,14 @@ impl OpenAiCompatibleProvider {
                                     model: state.response_model.or(request_model),
                                     usage: request_usage,
                                     latency_ms: None,
+                                    length_salvage: vec![LengthSalvageRecord {
+                                        kind: owo_agent_protocol::LengthSalvageKind::RecoveredToolCalls,
+                                        continuation: 0,
+                                        max_continuations: length_salvage_max_continuations(),
+                                        message: format!(
+                                            "length_salvage: recovered complete tool calls despite finish_reason=length (tool_count={tool_count})"
+                                        ),
+                                    }],
                                 },
                             }));
                         }
@@ -1254,6 +1285,7 @@ impl OpenAiCompatibleProvider {
                 model: state.response_model.or(request_model),
                 usage: request_usage,
                 latency_ms: None,
+                ..ModelCallMetadata::default()
             },
         }))
     }
@@ -1684,6 +1716,15 @@ mod stream_wait_contract_tests {
             .expect("complete tool call JSON must be salvaged when finish_reason=length");
         let requests = handle.await.unwrap();
         assert_eq!(requests.len(), 1, "complete tool call needs no continuation");
+        assert_eq!(observed.metadata.length_salvage.len(), 1);
+        assert_eq!(
+            observed.metadata.length_salvage[0].kind,
+            owo_agent_protocol::LengthSalvageKind::RecoveredToolCalls
+        );
+        assert_eq!(observed.metadata.length_salvage[0].continuation, 0);
+        assert!(observed.metadata.length_salvage[0]
+            .message
+            .contains("recovered complete tool calls"));
         match observed.output {
             ModelOutput::ToolCalls(calls) => {
                 assert_eq!(calls.len(), 1);
@@ -1726,6 +1767,16 @@ mod stream_wait_contract_tests {
             requests[1].contains("参数不完整并已丢弃"),
             "continuation request must include Chinese retry note"
         );
+        assert_eq!(observed.metadata.length_salvage.len(), 1);
+        assert_eq!(
+            observed.metadata.length_salvage[0].kind,
+            owo_agent_protocol::LengthSalvageKind::RetryToolCall
+        );
+        assert_eq!(observed.metadata.length_salvage[0].continuation, 1);
+        assert_eq!(observed.metadata.length_salvage[0].max_continuations, 2);
+        assert!(observed.metadata.length_salvage[0]
+            .message
+            .contains("retrying truncated incomplete tool call"));
         match observed.output {
             ModelOutput::ToolCalls(calls) => {
                 assert_eq!(calls[0].id, "call_fixed");
@@ -1801,6 +1852,16 @@ mod stream_wait_contract_tests {
         assert_eq!(requests.len(), 2);
         assert!(matches!(observed.output, ModelOutput::Text(ref t) if t == "第一部分，第二部分完成。"));
         assert_eq!(streamed, "第一部分，第二部分完成。");
+        assert_eq!(observed.metadata.length_salvage.len(), 1);
+        assert_eq!(
+            observed.metadata.length_salvage[0].kind,
+            owo_agent_protocol::LengthSalvageKind::ContinueText
+        );
+        assert_eq!(observed.metadata.length_salvage[0].continuation, 1);
+        assert_eq!(observed.metadata.length_salvage[0].max_continuations, 2);
+        assert!(observed.metadata.length_salvage[0]
+            .message
+            .contains("continuing truncated text output"));
     }
 
     #[tokio::test]
@@ -1858,6 +1919,108 @@ mod stream_wait_contract_tests {
         let requests = handle.await.unwrap();
         assert_eq!(requests.len(), 2);
         assert!(matches!(observed.output, ModelOutput::Text(ref t) if t == "提升预算后回答"));
+        assert!(
+            observed.metadata.length_salvage.is_empty(),
+            "reasoning-only boost path must not emit length_salvage records"
+        );
+    }
+
+    #[tokio::test]
+    async fn length_salvage_off_normal_response_has_empty_metadata() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _off = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("off"));
+
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"正常回答\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let (addr, handle) = spawn_sse_sequence_server(vec![sse]).await;
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let observed = provider
+            .stream_completion_observed(
+                None,
+                &[ChatMessage::user("hello".into())],
+                &[],
+                &mut |_| {},
+            )
+            .await
+            .expect("normal response should succeed");
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            observed.metadata.length_salvage.is_empty(),
+            "salvage off must leave metadata.length_salvage empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn length_salvage_non_stream_complete_tool_calls_records_metadata() {
+        let _lock = crate::agent::AGENT_ENV_LOCK.lock().await;
+        let _on = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE", Some("on"));
+        let _max = ProviderEnvGuard::set("OWO_AGENT_LENGTH_SALVAGE_MAX_CONTINUATIONS", Some("2"));
+
+        let body = serde_json::json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "call_ns_ok",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": "{\"path\":\"src/lib.rs\"}"
+                        }
+                    }]
+                }
+            }]
+        })
+        .to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = vec![0u8; 64 * 1024];
+            let _ = socket.read(&mut req_buf).await.unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}"),
+            api_key: String::new(),
+            model: "fixture-model".into(),
+            cloud_enabled: false,
+        })
+        .unwrap();
+        let observed = provider
+            .complete_with_model_observed(
+                None,
+                &[ChatMessage::user("check file".into())],
+                &read_file_tool_spec(),
+            )
+            .await
+            .expect("non-stream complete tool call must be salvaged");
+        handle.await.unwrap();
+        assert_eq!(observed.metadata.length_salvage.len(), 1);
+        assert_eq!(
+            observed.metadata.length_salvage[0].kind,
+            owo_agent_protocol::LengthSalvageKind::RecoveredToolCalls
+        );
+        assert_eq!(observed.metadata.length_salvage[0].continuation, 0);
+        assert_eq!(observed.metadata.length_salvage[0].max_continuations, 2);
+        assert!(observed.metadata.length_salvage[0]
+            .message
+            .contains("recovered complete non-stream tool calls"));
     }
 }
 
@@ -1972,9 +2135,10 @@ impl OpenAiCompatibleProvider {
             if length_salvage_enabled() {
                 if let Ok(Some(tool_calls)) = parse_tool_calls_with_recovery(message, tools, false)
                 {
+                    let tool_count = tool_calls.len();
                     tracing::info!(
                         target: "owo_gateway",
-                        tool_count = tool_calls.len(),
+                        tool_count,
                         "length_salvage: recovered complete non-stream tool calls despite finish_reason=length"
                     );
                     let reasoning_replay = request_model.as_deref().and_then(|model| {
@@ -1995,6 +2159,14 @@ impl OpenAiCompatibleProvider {
                             model: response_model.or(request_model),
                             usage,
                             latency_ms: Some(started.elapsed().as_millis() as u64),
+                            length_salvage: vec![LengthSalvageRecord {
+                                kind: owo_agent_protocol::LengthSalvageKind::RecoveredToolCalls,
+                                continuation: 0,
+                                max_continuations: length_salvage_max_continuations(),
+                                message: format!(
+                                    "length_salvage: recovered complete non-stream tool calls despite finish_reason=length (tool_count={tool_count})"
+                                ),
+                            }],
                         },
                     });
                 }
@@ -2031,6 +2203,7 @@ impl OpenAiCompatibleProvider {
                 model: response_model.or(request_model),
                 usage,
                 latency_ms: Some(started.elapsed().as_millis() as u64),
+                ..ModelCallMetadata::default()
             },
         })
     }

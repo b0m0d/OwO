@@ -545,6 +545,18 @@ impl Agent {
             };
             session.transient_model_calls.push(request_record.clone());
             model_calls.push(request_record);
+            for record in &observed.metadata.length_salvage {
+                emit(
+                    &mut events,
+                    &event_cell,
+                    TurnEvent::LengthSalvage {
+                        kind: record.kind,
+                        continuation: record.continuation,
+                        max_continuations: record.max_continuations,
+                        message: record.message.clone(),
+                    },
+                );
+            }
             if let Some(request_usage) = observed.metadata.usage {
                 usage.add(&request_usage);
             } else {
@@ -2214,6 +2226,18 @@ impl Agent {
                     };
                     session.transient_model_calls.push(request_record.clone());
                     model_calls.push(request_record);
+                    for record in &observed.metadata.length_salvage {
+                        emit(
+                            &mut events,
+                            &event_cell,
+                            TurnEvent::LengthSalvage {
+                                kind: record.kind,
+                                continuation: record.continuation,
+                                max_continuations: record.max_continuations,
+                                message: record.message.clone(),
+                            },
+                        );
+                    }
                     if let Some(request_usage) = observed.metadata.usage {
                         usage.add(&request_usage);
                     } else {

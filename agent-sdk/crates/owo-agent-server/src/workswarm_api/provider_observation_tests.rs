@@ -45,6 +45,7 @@ impl ModelProvider for Fixture {
                     total_tokens: 18,
                 }),
                 latency_ms: Some(3),
+                ..ModelCallMetadata::default()
             },
         })
     }

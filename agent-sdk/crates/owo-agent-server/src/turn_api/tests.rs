@@ -248,6 +248,7 @@ fn turn_stats_on_error_default_is_disabled_and_opt_in_builds_partial_stats() {
                     total_tokens: 150,
                 }),
                 latency_ms: Some(420),
+                ..owo_agent_core::gateway::ModelCallMetadata::default()
             },
             succeeded: true,
         },
@@ -257,6 +258,7 @@ fn turn_stats_on_error_default_is_disabled_and_opt_in_builds_partial_stats() {
                 model: Some("fixture-model".into()),
                 usage: None,
                 latency_ms: Some(5000),
+                ..owo_agent_core::gateway::ModelCallMetadata::default()
             },
             succeeded: false,
         },

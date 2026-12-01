@@ -6625,3 +6625,130 @@ async fn completion_gate_on_does_not_leak_fs_progress_when_no_progress_count_fs_
         "completion_gate=on must not set run_command_fs_changed when no_progress_count_fs_changes is off"
     );
 }
+
+#[tokio::test]
+async fn length_salvage_metadata_emits_turn_event_and_empty_metadata_emits_none() {
+    struct SalvageMetadataProvider {
+        records: Vec<crate::gateway::LengthSalvageRecord>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for SalvageMetadataProvider {
+        async fn complete(
+            &self,
+            _messages: &[ChatMessage],
+            _tools: &[ToolSpec],
+        ) -> Result<ModelOutput, String> {
+            Ok(ModelOutput::Text("done".into()))
+        }
+
+        async fn complete_stream_with_reasoning_and_model_observed(
+            &self,
+            _model: Option<&str>,
+            _messages: &[ChatMessage],
+            _tools: &[ToolSpec],
+            _on_chunk: &mut (dyn FnMut(StreamChunk) + Send),
+        ) -> Result<crate::gateway::ObservedModelOutput, String> {
+            Ok(crate::gateway::ObservedModelOutput {
+                reasoning_replay: None,
+                output: ModelOutput::Text("done".into()),
+                metadata: ModelCallMetadata {
+                    length_salvage: self.records.clone(),
+                    ..ModelCallMetadata::default()
+                },
+            })
+        }
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+    let expected = crate::gateway::LengthSalvageRecord {
+        kind: owo_agent_protocol::LengthSalvageKind::ContinueText,
+        continuation: 1,
+        max_continuations: 2,
+        message:
+            "length_salvage: continuing truncated text output (continuation=1/2, partial_chars=42)"
+                .to_string(),
+    };
+
+    // Case 1: provider returns a length_salvage record -> TurnEvent::LengthSalvage emitted once.
+    let agent = Agent::new(
+        Arc::new(SalvageMetadataProvider {
+            records: vec![expected.clone()],
+        }),
+        ToolRegistry::empty(),
+        Policy::new(ws.path()),
+        AgentConfig {
+            verification_mode: VerificationMode::Off,
+            ..Default::default()
+        },
+    );
+    let mut session = Session::new(ws.path(), "test-model", None);
+    let mut streamed_events = Vec::new();
+    let outcome = agent
+        .run_turn(
+            &mut session,
+            "write summary",
+            &crate::permissions::AutoApprover { allow: true },
+            &AtomicBool::new(false),
+            &mut |ev| streamed_events.push(ev.clone()),
+        )
+        .await
+        .unwrap();
+
+    let extract = |events: &[TurnEvent]| {
+        events
+            .iter()
+            .filter_map(|ev| match ev {
+                TurnEvent::LengthSalvage {
+                    kind,
+                    continuation,
+                    max_continuations,
+                    message,
+                } => Some((*kind, *continuation, *max_continuations, message.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let from_outcome = extract(&outcome.events);
+    let from_callback = extract(&streamed_events);
+    assert_eq!(from_outcome.len(), 1);
+    assert_eq!(from_callback, from_outcome);
+    assert_eq!(
+        from_outcome[0],
+        (
+            expected.kind,
+            expected.continuation,
+            expected.max_continuations,
+            expected.message,
+        )
+    );
+
+    // Case 2: provider returns empty length_salvage -> zero TurnEvent::LengthSalvage emitted.
+    let clean_agent = Agent::new(
+        Arc::new(SalvageMetadataProvider {
+            records: Vec::new(),
+        }),
+        ToolRegistry::empty(),
+        Policy::new(ws.path()),
+        AgentConfig {
+            verification_mode: VerificationMode::Off,
+            ..Default::default()
+        },
+    );
+    let mut clean_session = Session::new(ws.path(), "test-model", None);
+    let mut clean_streamed = Vec::new();
+    let clean_outcome = clean_agent
+        .run_turn(
+            &mut clean_session,
+            "write summary",
+            &crate::permissions::AutoApprover { allow: true },
+            &AtomicBool::new(false),
+            &mut |ev| clean_streamed.push(ev.clone()),
+        )
+        .await
+        .unwrap();
+
+    assert!(extract(&clean_outcome.events).is_empty());
+    assert!(extract(&clean_streamed).is_empty());
+}

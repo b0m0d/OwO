@@ -1135,6 +1135,15 @@ pub enum RepeatGuardKind {
     Stop,
 }
 
+/// 输出触顶截断抢救事件类型（`SseEvent::LengthSalvage`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LengthSalvageKind {
+    RecoveredToolCalls,
+    RetryToolCall,
+    ContinueText,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SseEvent {
@@ -1218,6 +1227,13 @@ pub enum SseEvent {
     CompletionGate {
         attempt: usize,
         max_attempts: usize,
+        message: String,
+    },
+    /// 输出达到 max_tokens（finish_reason=length）时的抢救/续写事件。
+    LengthSalvage {
+        kind: LengthSalvageKind,
+        continuation: usize,
+        max_continuations: usize,
         message: String,
     },
     /// 审批已解决（与提问的 `UserAnswered` 对称）：前端关闭审批卡行动区并显示结果。
@@ -1394,7 +1410,8 @@ mod health_build_tests {
 #[cfg(test)]
 mod turn_failed_completion_status_tests {
     use super::{
-        BudgetWrapupKind, CompletionStatusV1, RepeatGuardKind, SseEvent, TaskCompletionRecordV1,
+        BudgetWrapupKind, CompletionStatusV1, LengthSalvageKind, RepeatGuardKind, SseEvent,
+        TaskCompletionRecordV1,
     };
 
     #[test]
@@ -1448,6 +1465,64 @@ mod turn_failed_completion_status_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn length_salvage_sse_event_round_trips() {
+        let cases = [
+            (
+                LengthSalvageKind::RecoveredToolCalls,
+                "recovered_tool_calls",
+                0usize,
+                2usize,
+                "length_salvage: recovered complete tool calls despite finish_reason=length (tool_count=1)",
+            ),
+            (
+                LengthSalvageKind::RetryToolCall,
+                "retry_tool_call",
+                1usize,
+                2usize,
+                "length_salvage: retrying truncated incomplete tool call (continuation=1/2)",
+            ),
+            (
+                LengthSalvageKind::ContinueText,
+                "continue_text",
+                2usize,
+                2usize,
+                "length_salvage: continuing truncated text output (continuation=2/2, partial_chars=120)",
+            ),
+        ];
+
+        for (expected_kind, expected_kind_str, expected_cont, expected_max, expected_msg) in cases {
+            let ev = SseEvent::LengthSalvage {
+                kind: expected_kind,
+                continuation: expected_cont,
+                max_continuations: expected_max,
+                message: expected_msg.to_string(),
+            };
+            let json = serde_json::to_value(&ev).unwrap();
+            assert_eq!(json["type"], "length_salvage");
+            assert_eq!(json["kind"], expected_kind_str);
+            assert_eq!(json["continuation"], expected_cont);
+            assert_eq!(json["max_continuations"], expected_max);
+            assert_eq!(json["message"], expected_msg);
+
+            let restored: SseEvent = serde_json::from_value(json).unwrap();
+            match restored {
+                SseEvent::LengthSalvage {
+                    kind,
+                    continuation,
+                    max_continuations,
+                    message,
+                } => {
+                    assert_eq!(kind, expected_kind);
+                    assert_eq!(continuation, expected_cont);
+                    assert_eq!(max_continuations, expected_max);
+                    assert_eq!(message, expected_msg);
+                }
+                other => panic!("expected LengthSalvage, got {other:?}"),
+            }
+        }
     }
 
     #[test]

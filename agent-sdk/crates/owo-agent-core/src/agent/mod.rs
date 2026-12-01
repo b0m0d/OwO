@@ -230,6 +230,13 @@ pub enum TurnEvent {
         max_attempts: usize,
         message: String,
     },
+    /// 输出达到 max_tokens（finish_reason=length）时的抢救/续写事件。
+    LengthSalvage {
+        kind: owo_agent_protocol::LengthSalvageKind,
+        continuation: usize,
+        max_continuations: usize,
+        message: String,
+    },
     PermissionRequest(PermissionRequest),
     ToolStart {
         id: String,

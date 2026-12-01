@@ -304,6 +304,7 @@ mod tests {
                         total_tokens: 35,
                     }),
                     latency_ms: Some(120),
+                    ..crate::gateway::ModelCallMetadata::default()
                 },
                 succeeded: true,
             },
@@ -471,6 +472,7 @@ mod tests {
                         total_tokens: 150,
                     }),
                     latency_ms: Some(25),
+                    ..crate::gateway::ModelCallMetadata::default()
                 },
                 succeeded: true,
             }],

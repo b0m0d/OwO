@@ -58,6 +58,17 @@ pub(crate) fn to_sse(event: &owo_agent_core::TurnEvent) -> Option<SseEvent> {
             max_attempts: *max_attempts,
             message: message.clone(),
         }),
+        owo_agent_core::TurnEvent::LengthSalvage {
+            kind,
+            continuation,
+            max_continuations,
+            message,
+        } => Some(SseEvent::LengthSalvage {
+            kind: *kind,
+            continuation: *continuation,
+            max_continuations: *max_continuations,
+            message: message.clone(),
+        }),
         owo_agent_core::TurnEvent::PermissionRequest(request) => {
             let explain = owo_agent_core::permissions::describe_request(request);
             Some(SseEvent::PermissionRequest {
@@ -120,6 +131,7 @@ pub(crate) fn to_event(seq: Option<u64>, sse: SseEvent) -> Result<Event, Infalli
         SseEvent::BudgetWrapup { .. } => "budget_wrapup",
         SseEvent::RepeatGuard { .. } => "repeat_guard",
         SseEvent::CompletionGate { .. } => "completion_gate",
+        SseEvent::LengthSalvage { .. } => "length_salvage",
         SseEvent::PermissionResolved { .. } => "permission_resolved",
         SseEvent::ReasoningDelta { .. } => "reasoning_delta",
         SseEvent::PlanUpdate { .. } => "plan_update",
@@ -304,5 +316,20 @@ mod media_tests {
         assert_eq!(cg_json["attempt"], 1);
         assert_eq!(cg_json["max_attempts"], 1);
         assert!(to_event(Some(10), cg_wire).is_ok());
+
+        let ls = owo_agent_core::TurnEvent::LengthSalvage {
+            kind: owo_agent_protocol::LengthSalvageKind::ContinueText,
+            continuation: 1,
+            max_continuations: 2,
+            message: "length_salvage: continuing truncated text output (continuation=1/2, partial_chars=80)"
+                .to_string(),
+        };
+        let ls_wire = to_sse(&ls).expect("length_salvage must map to SseEvent::LengthSalvage");
+        let ls_json = serde_json::to_value(&ls_wire).unwrap();
+        assert_eq!(ls_json["type"], "length_salvage");
+        assert_eq!(ls_json["kind"], "continue_text");
+        assert_eq!(ls_json["continuation"], 1);
+        assert_eq!(ls_json["max_continuations"], 2);
+        assert!(to_event(Some(11), ls_wire).is_ok());
     }
 }

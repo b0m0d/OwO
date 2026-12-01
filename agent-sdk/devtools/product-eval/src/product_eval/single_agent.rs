@@ -919,7 +919,8 @@ impl CaseExecutor for SingleAgentExecutor {
                 | TurnEvent::Compaction { .. }
                 | TurnEvent::BudgetWrapup { .. }
                 | TurnEvent::RepeatGuard { .. }
-                | TurnEvent::CompletionGate { .. } => {}
+                | TurnEvent::CompletionGate { .. }
+                | TurnEvent::LengthSalvage { .. } => {}
             }
         };
 

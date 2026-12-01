@@ -1144,6 +1144,10 @@ impl TuiApp {
                 self.flush_streaming();
                 self.push_line(format!("  ✓（完成检查：{message}）"), yellow());
             }
+            SseEvent::LengthSalvage { message, .. } => {
+                self.flush_streaming();
+                self.push_line(format!("  ↻（截断抢救：{message}）"), yellow());
+            }
             SseEvent::PermissionRequest { .. } => {}
             SseEvent::PermissionResolved { .. } => {}
             SseEvent::UserQuestion { .. } => {}

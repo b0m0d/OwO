@@ -906,6 +906,7 @@ impl AnthropicProvider {
                     .map(str::to_string),
                 usage: payload.get("usage").and_then(parse_anthropic_usage),
                 latency_ms: Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+                ..ModelCallMetadata::default()
             },
         })
     }
@@ -1001,6 +1002,7 @@ impl AnthropicProvider {
                     .map(str::to_string),
                 usage,
                 latency_ms: Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+                ..ModelCallMetadata::default()
             },
         })
     }

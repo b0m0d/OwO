@@ -517,6 +517,10 @@ impl StreamPrinter {
                 self.clear_status();
                 println!("  {}（完成检查：{}）", "✓".yellow(), message);
             }
+            TurnEvent::LengthSalvage { message, .. } => {
+                self.clear_status();
+                println!("  {}（截断抢救：{}）", "↻".yellow(), message);
+            }
             TurnEvent::ReasoningDelta { delta } => {
                 // 思考通道（取优合并自远端 engine）：行式 REPL 以暗色实时输出，
                 // 与正文区分；不写入最终回答文本。
@@ -640,6 +644,10 @@ impl StreamPrinter {
             SseEvent::CompletionGate { message, .. } => {
                 self.clear_status();
                 println!("  {}（完成检查：{}）", "✓".yellow(), message);
+            }
+            SseEvent::LengthSalvage { message, .. } => {
+                self.clear_status();
+                println!("  {}（截断抢救：{}）", "↻".yellow(), message);
             }
             // 思考通道（取优合并自远端 engine）：暗色流式，不进入最终回答。
             SseEvent::ReasoningDelta { delta } => {

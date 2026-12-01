@@ -894,6 +894,7 @@ async fn measured_provider_preserves_request_metadata_once() {
                         total_tokens: 20,
                     }),
                     latency_ms: None,
+                    ..ModelCallMetadata::default()
                 },
             })
         }
@@ -994,6 +995,7 @@ async fn concurrent_measured_providers_keep_request_usage_scoped_to_each_step() 
                     model: model.map(str::to_string),
                     usage: Some(self.usage),
                     latency_ms: None,
+                    ..ModelCallMetadata::default()
                 },
             })
         }
