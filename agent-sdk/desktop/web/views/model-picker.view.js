@@ -28,16 +28,28 @@
   }
 
   function render({ models, appliedId, scope, unavailableName, effortModes }) {
-    const rows = models.map(({ id, name, tags }) => {
+    const rows = models.map(({ id, name, tags = [], pricing }) => {
       const current = id === appliedId;
       const glyph = modelGlyph(id, name);
-      const badges = tags.map(tag => '<span class="model-picker-tag">' + escapeHtml(tag) + '</span>').join("");
+      const tagTexts = [];
+      const badges = tags.map(tag => {
+        const text = typeof tag === "string" ? tag : tag?.text || "";
+        if (!text) return "";
+        tagTexts.push(text);
+        const tone = typeof tag === "object" && tag?.tone ? " is-" + escapeAttribute(tag.tone) : "";
+        return '<span class="model-picker-tag' + tone + '">' + escapeHtml(text) + '</span>';
+      }).join("");
+      const priceHtml = pricing?.multiplierText
+        ? '<span class="model-picker-price" title="' + escapeAttribute(pricing.title || "") + '">' +
+          escapeHtml(pricing.multiplierText) + '</span>'
+        : "";
       return '<div class="model-picker-row">' +
         '<button type="button" class="model-picker-choice" data-model-choice data-model="' + escapeAttribute(id) + '"' +
-        ' data-model-search="' + escapeAttribute([id, name, ...tags].join(" ")) + '" aria-pressed="' + current + '">' +
+        ' data-model-search="' + escapeAttribute([id, name, ...tagTexts, pricing?.multiplierText || ""].join(" ")) + '" aria-pressed="' + current + '">' +
         '<span class="model-picker-glyph" aria-hidden="true">' + glyph + '</span>' +
         '<span class="model-picker-choice-content"><span class="model-picker-label">' + escapeHtml(name) + '</span>' +
-        badges + '</span>' + (current ? icon("check", "model-picker-current") : "") + '</button>' +
+        badges + '</span>' + priceHtml +
+        '<span class="model-picker-check-slot" aria-hidden="true">' + (current ? icon("check", "model-picker-current") : "") + '</span></button>' +
         '<button type="button" class="model-picker-icon-button model-picker-info" data-model-info aria-expanded="false"' +
         ' aria-controls="composerModelDetails" aria-label="' + escapeAttribute("查看 " + name + " 的详情") + '">' +
         icon("next") + '</button></div>';
@@ -66,6 +78,7 @@
       '<div class="model-picker-detail-body"><header class="model-picker-detail-head">' +
       '<button type="button" class="model-picker-icon-button model-picker-back" data-model-back aria-label="返回模型列表">' +
       icon("back") + '</button><h3 data-model-detail-name></h3><span class="model-picker-meta" data-model-detail-status hidden>预览</span></header>' +
+      '<div class="model-picker-detail-pricing" data-model-detail-pricing hidden></div>' +
       '<div class="model-picker-capabilities" role="group" aria-label="可用功能"><strong>可用功能</strong>' +
       '<span data-model-reasoning-feature>' + icon("supported") + '深度思考</span>' +
       '<span data-model-image-feature>' + icon("supported") + '图片理解</span></div>' +
@@ -144,6 +157,7 @@
     const detailBody = details.querySelector(".model-picker-detail-body");
     const detailName = details.querySelector("[data-model-detail-name]");
     const detailStatus = details.querySelector("[data-model-detail-status]");
+    const detailPricing = details.querySelector("[data-model-detail-pricing]");
     const back = details.querySelector("[data-model-back]");
     const capabilities = details.querySelector(".model-picker-capabilities");
     const reasoningFeature = details.querySelector("[data-model-reasoning-feature]");
@@ -210,6 +224,18 @@
       details.dataset.model = model.id;
       detailName.textContent = model.name;
       detailStatus.hidden = isApplied;
+      if (detailPricing) {
+        const rate = model.pricing;
+        detailPricing.hidden = !rate?.multiplierText;
+        detailPricing.classList.toggle("is-discount", Boolean(rate?.offPeakDiscount));
+        detailPricing.textContent = rate?.multiplierText
+          ? (rate.dynamicPeak
+            ? (rate.offPeakDiscount
+              ? "闲时折扣 " + rate.multiplierText + "（高峰 " + rate.peakMultiplier.toFixed(2) + "x）"
+              : "高峰倍率 " + rate.multiplierText + "（闲时 " + rate.offPeakMultiplier.toFixed(2) + "x）")
+            : "固定消耗倍率 " + rate.multiplierText)
+          : "";
+      }
       reasoningFeature.hidden = !reasoning;
       imageFeature.hidden = !imageInput;
       capabilities.hidden = !reasoning && !imageInput;

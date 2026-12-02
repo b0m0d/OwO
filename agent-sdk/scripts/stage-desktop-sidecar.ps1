@@ -23,6 +23,7 @@ ADR-003：桌面壳由 Tauri 收敛为 Electron 后，随包 core 的目的地�
   * 从**当前源码构建产物** `target/<cfg>/owo-agent.exe` 按正确三元组名复制；
   * SHA-256 复制完整性核对 + 复制后 `--version` 自报身份与源一致；
   * 产物缺构建身份（无 `commit=`，即 R2 之前的历史 exe）直接拒绝。
+  * 暂存 owo.exe，并用 --version 验证它能启动对应的 core。
 
 用法：
   dot-source： . scripts\stage-desktop-sidecar.ps1 ; Stage-OwoDesktopSidecar [-Configuration release]
@@ -78,9 +79,11 @@ function Stage-OwoDesktopSidecar {
     # 红，且红的原因长得像产品回归（§2.4 门自己成了假红的源头）。
     $null = Assert-CiDiskGate -Mode normal -Path (Join-Path $sdkRoot 'target') -Context 'stage-sidecar'
     $source = Join-Path $sdkRoot "target\$Configuration\owo-agent.exe"
-    if (-not (Test-Path -LiteralPath $source)) {
+    $launcher = Join-Path $sdkRoot "target\$Configuration\owo.exe"
+    $missing = @($source, $launcher | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($missing.Count -gt 0) {
         if ($NoBuild) {
-            throw "缺少 $source：请先构建核心服务（cargo build -p owo-agent-cli$(if ($Configuration -eq 'release') { ' --release' })）"
+            throw "缺少 $($missing -join ', ')。请先构建 CLI（cargo build -p owo-agent-cli$(if ($Configuration -eq 'release') { ' --release' })）"
         }
         if (-not $Quiet) { Write-Host "[stage] 构建 owo-agent-cli（$Configuration）..." }
         # §2.4 资源安全红线：sidecar 构建链接 ONNX/Sherpa 原生依赖 → strict 档 -j 1；
@@ -101,7 +104,9 @@ function Stage-OwoDesktopSidecar {
         } finally {
             Pop-Location
         }
-        if (-not (Test-Path -LiteralPath $source)) { throw "构建后仍找不到 $source" }
+        foreach ($binary in $missing) {
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "构建后仍找不到 $binary" }
+        }
     }
 
     # 源产物必须自报构建身份：R2 之前的 exe 一律不得成为随包 core。
@@ -157,7 +162,16 @@ function Stage-OwoDesktopSidecar {
     if ($stagedIdentityText.Trim() -ne $sourceIdentity) {
         throw "staged sidecar 身份与源产物不一致（源=「$sourceIdentity」 目标=「$($stagedIdentityText.Trim())」）"
     }
+    $launcherDestination = Join-Path $binDir 'owo.exe'
+    Copy-Item -LiteralPath $launcher -Destination $launcherDestination -Force
+    $launcherIdentity = ((& $launcherDestination --version 2>&1 | Out-String) -split '\r?\n' |
+        Where-Object { $_ -match 'commit=' } | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or -not $launcherIdentity -or $launcherIdentity.Trim() -ne $sourceIdentity) {
+        throw "owo.exe 无法从所属目录启动随包核心：$launcherDestination"
+    }
+
     if (-not $Quiet) {
+        Write-Host "[stage] CLI 启动命令已预置：$launcherDestination"
         Write-Host "[stage] 随包 core 就位：desktop\electron\binaries\owo-agent.exe（triple=$triple, sha256=$dstHash）"
         Write-Host "[stage] 身份：$sourceIdentity"
     }

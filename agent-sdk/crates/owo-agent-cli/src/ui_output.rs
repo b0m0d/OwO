@@ -428,6 +428,7 @@ pub struct StreamPrinter {
     markdown: crate::markdown::MarkdownStream,
     streamed: bool,
     status_visible: bool,
+    show_repl_heading: bool,
     tools: std::collections::HashMap<String, std::time::Instant>,
 }
 
@@ -437,7 +438,15 @@ impl StreamPrinter {
             markdown: crate::markdown::MarkdownStream::new(),
             streamed: false,
             status_visible: false,
+            show_repl_heading: false,
             tools: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn for_repl() -> Self {
+        Self {
+            show_repl_heading: crate::terminal_ui::interactive_output(),
+            ..Self::new()
         }
     }
 
@@ -562,6 +571,9 @@ impl StreamPrinter {
             }
             SseEvent::TokenDelta { delta } => {
                 self.clear_status();
+                if self.show_repl_heading && !self.streamed {
+                    print_repl_heading();
+                }
                 self.streamed = true;
                 self.markdown.push(delta);
             }
@@ -575,8 +587,6 @@ impl StreamPrinter {
                 tool,
                 ok,
                 error,
-                preview: _,
-                outputs: _,
                 ..
             } => {
                 self.clear_status();
@@ -722,7 +732,11 @@ impl StreamPrinter {
             self.markdown.finish();
             self.streamed = false;
         } else {
-            println!("\n{}\n", "── 结果 ──".bold());
+            if self.show_repl_heading {
+                print_repl_heading();
+            } else {
+                println!("\n{}\n", "── 结果 ──".bold());
+            }
             self.markdown.push(text);
             self.markdown.finish();
         }
@@ -760,6 +774,11 @@ impl Default for StreamPrinter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn print_repl_heading() {
+    use crate::terminal_ui::{ICON, NAME};
+    println!("\n{} {}", ICON.bright_magenta(), NAME.bold());
 }
 
 fn preview_suffix(preview: Option<&str>) -> String {

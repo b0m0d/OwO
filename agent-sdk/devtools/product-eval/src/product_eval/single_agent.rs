@@ -920,7 +920,9 @@ impl CaseExecutor for SingleAgentExecutor {
                 | TurnEvent::BudgetWrapup { .. }
                 | TurnEvent::RepeatGuard { .. }
                 | TurnEvent::CompletionGate { .. }
-                | TurnEvent::LengthSalvage { .. } => {}
+                | TurnEvent::LengthSalvage { .. }
+                | TurnEvent::GreenWrapup { .. }
+                | TurnEvent::OfficialFixBlock { .. } => {}
             }
         };
 

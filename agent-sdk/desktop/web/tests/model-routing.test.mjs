@@ -463,3 +463,51 @@ test("model display formats raw IDs without changing their routing or capability
   assert.equal(label("kimi-k3.1-pro", "Kimik3.1pro"), "Kimi-K3.1-Pro");
   assert.equal(label("ep-local-deployment", "内网模型"), "内网模型");
 });
+
+test("model pricing computes peak/off-peak rates, honors server overrides, and renders right-aligned Trae-style picker rows", () => {
+  const context = { window: {} };
+  runInNewContext(readFileSync(new URL("../core/markdown.js", import.meta.url), "utf8"), context);
+  runInNewContext(readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8"), context);
+  runInNewContext(readFileSync(new URL("../views/model-picker.view.js", import.meta.url), "utf8"), context);
+  const { pricing, setServerPricing } = context.window.OwoModelDisplay;
+
+  // 2026-12-02 10:30 Beijing (02:30Z) -> Wednesday morning peak
+  const peakAt = Date.parse("2026-12-02T02:30:00.000Z");
+  assert.equal(pricing("deepseek-v4.1-flash-economy", peakAt).multiplierText, "0.20x");
+  assert.equal(pricing("deepseek-v4.1-flash", peakAt).multiplierText, "0.30x");
+  assert.equal(pricing("deepseek-v4.1-flash", peakAt).offPeakDiscount, false);
+  assert.equal(pricing("kimi-k3.1-pro", peakAt).multiplierText, "1.00x");
+
+  // 2026-12-02 22:00 Beijing (14:00Z) -> off-peak discount; custom model returns null
+  const offPeakAt = Date.parse("2026-12-02T14:00:00.000Z");
+  const flashOffPeak = pricing("deepseek-v4.1-flash", offPeakAt);
+  assert.equal(flashOffPeak.multiplierText, "0.15x");
+  assert.equal(flashOffPeak.offPeakDiscount, true);
+  assert.equal(flashOffPeak.badgeText, "闲时折扣");
+  assert.equal(pricing("custom-byok-model", offPeakAt), null);
+
+  // Server pricing overrides local holiday/time calculation while before next_change_at
+  setServerPricing({
+    period: "off_peak",
+    next_change_at: "2026-12-02T04:00:00.000Z",
+    model_multipliers: { "deepseek-v4.1-flash-economy": 0.1, "deepseek-v4.1-flash": 0.15 },
+  });
+  assert.equal(pricing("deepseek-v4.1-flash", peakAt).multiplierText, "0.15x");
+  assert.equal(pricing("deepseek-v4.1-flash", peakAt).offPeakDiscount, true);
+
+  const html = context.window.OwoModelPickerView.render({
+    models: [
+      { id: "deepseek-v4.1-flash", name: "DeepSeek-V4.1-Flash", tags: [{ text: "闲时折扣", tone: "discount" }], pricing: flashOffPeak },
+      { id: "kimi-k3.1-pro", name: "Kimi-K3.1-Pro", tags: [], pricing: pricing("kimi-k3.1-pro", offPeakAt) },
+      { id: "local-custom", name: "Local-Model", tags: [], pricing: null },
+    ],
+    appliedId: "deepseek-v4.1-flash",
+    scope: "默认模型",
+    unavailableName: "",
+    effortModes: [],
+  });
+  assert.match(html, /class="model-picker-tag is-discount">闲时折扣</);
+  assert.match(html, /class="model-picker-price"[^>]*>0\.15x</);
+  assert.match(html, /class="model-picker-price"[^>]*>1\.00x</);
+  assert.equal((html.match(/class="model-picker-check-slot"/g) || []).length, 3);
+});

@@ -17,13 +17,27 @@
 }
 
 #accountUsagePanel {
-  padding: 16px 0;
+  padding: 8px 0 18px;
 }
 
 .credit-pricing-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
   color: var(--text);
-  font-size: 13px;
-  text-underline-offset: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.credit-pricing-link:hover {
+  border-color: var(--accent);
+  background: var(--surface-2, var(--refine-hover));
 }
 
 .credit-account-state {
@@ -31,8 +45,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
-  margin-bottom: 8px;
+  gap: 10px 16px;
+  margin-bottom: 12px;
 }
 
 .credit-account-state p,
@@ -40,21 +54,139 @@
   margin: 0;
 }
 
-.credit-rate-note {
-  margin-top: 14px;
-  color: var(--text);
+.credit-account-state [data-credit-status] {
   font-size: 13px;
-  line-height: 1.6;
+  color: var(--text-2);
+}
+
+#credit-start-trial {
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.12s ease;
+}
+
+#credit-start-trial:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+#credit-start-trial:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .credit-quotas:not([hidden]) {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.credit-balance-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 12px;
 }
 
+.credit-balance-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.credit-balance-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.credit-plan-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface-2, var(--refine-hover));
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.credit-plan-pill.is-trial {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+  color: var(--accent);
+}
+
+.credit-balance-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+}
+
+.credit-balance-figure strong {
+  color: var(--text);
+  font-size: clamp(26px, 3.6vw, 34px);
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.credit-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.credit-quota {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: var(--surface-2, var(--refine-hover));
+}
+
+.credit-quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.credit-quota-pct {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .credit-quota strong {
-  font-size: clamp(19px, 3vw, 27px);
+  color: var(--text);
+  font-size: clamp(18px, 2.5vw, 22px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .credit-quota small {
@@ -67,14 +199,140 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 12px 0 7px;
+  margin: 2px 0;
 }
 
 .credit-quota-progress progress {
   min-width: 0;
   flex: 1;
-  height: 7px;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
   accent-color: var(--accent);
+}
+
+.credit-quota-foot {
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.credit-rate-note {
+  position: relative;
+  margin-top: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.credit-rate-note.has-chips > [data-credit-period],
+.credit-rate-note.has-chips > [data-credit-rates] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.credit-rate-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.credit-rate-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.credit-period-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.credit-period-pill.is-off-peak {
+  background: color-mix(in srgb, var(--green, #16a34a) 13%, var(--surface));
+  color: var(--green, #15803d);
+}
+
+.credit-period-pill.is-peak {
+  background: color-mix(in srgb, #f59e0b 15%, var(--surface));
+  color: #b45309;
+}
+
+body.dark-theme .credit-period-pill.is-peak {
+  color: #fbbf24;
+}
+
+.credit-rate-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.credit-rate-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--refine-hover));
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.credit-rate-chip strong {
+  color: var(--text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.credit-view-tabs:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 18px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, var(--refine-hover));
+}
+
+.credit-view-tabs button {
+  padding: 5px 14px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.credit-view-tabs button:hover {
+  color: var(--text);
+}
+
+.credit-view-tabs button.is-active {
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--text);
+  font-weight: 600;
 }
 
 .credit-trend-heading:not([hidden]) {
@@ -83,40 +341,88 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 24px;
+  margin-top: 14px;
 }
 
 .credit-trend-heading h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14.5px;
+  font-weight: 600;
 }
 
 .credit-model-usage h3 {
-  margin: 18px 0 8px;
-  font-size: 15px;
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .credit-trend-heading label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
   color: var(--text-2);
+  font-size: 12px;
+}
+
+.credit-trend-heading select {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
   font-size: 12px;
 }
 
 .credit-empty,
 .credit-chart {
-  margin: 12px 0 0;
+  margin: 10px 0 0;
 }
 
 .credit-chart {
-  padding: 10px 14px 6px;
+  padding: 14px 16px 10px;
   border: 1px solid var(--border);
-  border-radius: var(--r-md);
+  border-radius: 12px;
   background: var(--surface);
+}
+
+.credit-chart-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.credit-chart-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.credit-chart-kpis strong {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.credit-chart-peak {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .credit-bars {
   display: flex;
-  gap: clamp(2px, 0.6vw, 6px);
-  height: 96px;
+  gap: clamp(3px, 0.6vw, 7px);
+  height: 112px;
+  padding-top: 4px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -128,32 +434,57 @@
 
 .credit-bar span {
   width: 100%;
-  border-radius: 3px 3px 0 0;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: color-mix(in srgb, var(--accent) 82%, transparent);
+  transition: background-color 0.14s ease;
+}
+
+.credit-bar:hover span {
   background: var(--accent);
 }
 
 .credit-chart-marks {
   display: flex;
   justify-content: space-between;
-  padding-top: 6px;
+  padding-top: 7px;
   color: var(--text-2);
   font: 11px var(--font-mono);
 }
 
-.credit-usage-details,
-.usage-local-diagnostics {
-  margin-top: 13px;
+.credit-usage-details {
+  margin-top: 14px;
 }
 
 .credit-usage-details summary,
 .usage-local-diagnostics summary {
   cursor: pointer;
-  padding: 9px 0;
+  padding: 10px 0;
   font-size: 13px;
+  font-weight: 550;
+}
+
+.credit-model-usage {
+  margin-top: 14px;
+}
+
+.credit-model-rate {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-2, var(--refine-hover));
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .credit-table-wrap {
   overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
 }
 
 .credit-table-wrap table {
@@ -162,20 +493,68 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 12.5px;
+}
+
+.credit-table-wrap thead th {
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--surface-2, var(--refine-hover)) 60%, var(--surface));
 }
 
 .credit-table-wrap :is(th, td) {
-  padding: 6px 8px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--border);
+}
+
+.credit-table-wrap tbody tr:last-child :is(th, td) {
+  border-bottom: 0;
+}
+
+.credit-table-wrap tbody tr:hover {
+  background: color-mix(in srgb, var(--surface-2, var(--refine-hover)) 45%, transparent);
 }
 
 .credit-table-wrap tr > :first-child {
   text-align: left;
+  font-weight: 500;
+}
+
+#accountUsagePanel[data-credit-view="overview"] .credit-usage-details,
+#accountUsagePanel[data-credit-view="overview"] .credit-model-usage {
+  display: none;
+}
+
+#accountUsagePanel[data-credit-view="details"] .credit-chart {
+  display: none;
+}
+
+#accountUsagePanel[data-credit-view="details"] .credit-usage-details summary {
+  display: none;
+}
+
+.credit-retry-btn {
+  margin-top: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
 }
 
 .usage-local-diagnostics {
-  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  padding: 4px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.usage-local-diagnostics[open] {
+  padding-bottom: 14px;
 }
 
 .usage-local-diagnostics .usage-grid {
@@ -247,8 +626,160 @@
   opacity: 0.45;
 }
 
-@media (max-width: 430px) {
-  .credit-quotas:not([hidden]) {
+@media (max-width: 520px) {
+  .credit-quota-grid {
     grid-template-columns: 1fr;
   }
 }
+
+/* 软件更新卡片与右下角新版本横幅 */
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.update-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-card-title strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.update-version-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--refine-hover));
+  color: var(--text-2);
+  font: 600 11.5px/1.4 var(--font-mono);
+}
+
+.update-status-text {
+  margin: 0;
+  font-size: 13px;
+}
+
+.update-status-text[data-phase="error"] {
+  color: var(--red, #dc2626);
+}
+
+.update-status-text[data-phase="downloaded"] {
+  color: var(--green, #15803d);
+  font-weight: 500;
+}
+
+.update-progress:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.update-progress progress {
+  flex: 1;
+  min-width: 0;
+  height: 7px;
+  border-radius: 999px;
+  accent-color: var(--accent);
+}
+
+.update-notes:not([hidden]) {
+  margin: 2px 0;
+  padding: 10px 14px 10px 28px;
+  border-radius: 8px;
+  background: var(--surface-2, var(--refine-hover));
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.update-actions:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-btn-primary {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.update-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.update-btn-ghost {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.update-btn-ghost:hover:not(:disabled) {
+  background: var(--surface-2, var(--refine-hover));
+}
+
+.update-btn-ghost:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.update-auto-row {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.update-toast:not([hidden]) {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+
+.update-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.update-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+

@@ -223,6 +223,15 @@ pub enum PromptVerificationGuidance {
     Off,
 }
 
+/// `PROMPT_V2` 的可选扩展条款开关，默认全部关闭。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PromptV2Options {
+    /// Opt-in (`OWO_AGENT_PROMPT_ROOTFIX=1`)：补充源头最小修正与契约保持原则。
+    pub prompt_rootfix: bool,
+    /// Opt-in (`OWO_AGENT_PROMPT_CONVERGE=1`)：补充快速收敛与最小修改原则。
+    pub prompt_converge: bool,
+}
+
 /// Opt-in (`OWO_AGENT_PROMPT_V2=1`) 结构化静态系统提示词：
 /// 保留固定静态前缀以最大化 LLM KV-Cache 命中，不内嵌动态路径/时间戳。
 pub fn build_system_prompt_v2(
@@ -230,7 +239,12 @@ pub fn build_system_prompt_v2(
     rules: &str,
     verification: PromptVerificationGuidance,
 ) -> String {
-    build_system_prompt_v2_with_options(configured, rules, verification, false)
+    build_system_prompt_v2_with_flags(
+        configured,
+        rules,
+        verification,
+        PromptV2Options::default(),
+    )
 }
 
 /// Opt-in (`OWO_AGENT_PROMPT_V2=1` + `OWO_AGENT_PROMPT_ROOTFIX=1`) 结构化静态系统提示词：
@@ -242,6 +256,27 @@ pub fn build_system_prompt_v2_with_options(
     verification: PromptVerificationGuidance,
     prompt_rootfix: bool,
 ) -> String {
+    build_system_prompt_v2_with_flags(
+        configured,
+        rules,
+        verification,
+        PromptV2Options {
+            prompt_rootfix,
+            prompt_converge: false,
+        },
+    )
+}
+
+/// Opt-in (`OWO_AGENT_PROMPT_V2=1` + 扩展选项) 结构化静态系统提示词：
+/// - `prompt_rootfix=true`：在“方案与最小修改”段补充源头修正与契约保持原则（<150 tokens）；
+/// - `prompt_converge=true`：在“工作流程”段补充快速收敛条款（<200 tokens）；
+/// 两个开关均为 `false` 时输出与 [`build_system_prompt_v2`] 字节完全一致。
+pub fn build_system_prompt_v2_with_flags(
+    configured: Option<&str>,
+    rules: &str,
+    verification: PromptVerificationGuidance,
+    options: PromptV2Options,
+) -> String {
     let mut parts = Vec::new();
     if let Some(configured) = configured {
         parts.push(configured.to_string());
@@ -249,8 +284,13 @@ pub fn build_system_prompt_v2_with_options(
     if !rules.is_empty() {
         parts.push(rules.to_string());
     }
-    let rootfix_clause = if prompt_rootfix {
+    let rootfix_clause = if options.prompt_rootfix {
         "\n   - 源头最小修正：在问题产生处修复，避免在出口加后处理兜底掩盖（易破坏顺序与状态不变量）。\n   - 保持既有迭代与异常契约：避免在无必要时将流式迭代改为先全量物化再处理，以免中途异常时丢失已处理进展；修改后补测顺序、边界条件与中途异常。"
+    } else {
+        ""
+    };
+    let converge_clause = if options.prompt_converge {
+        "\n5. 快速收敛：先定位并复现问题，再做最小精准改动（若 3–5 处局部编辑足以解决，切勿重写整段函数或整文件）；除非用户明确要求，不要额外新增测试、changelog/发布说明或一次性探针脚本；相关测试通过后立即停止修改并汇报结果。"
     } else {
         ""
     };
@@ -273,7 +313,7 @@ pub fn build_system_prompt_v2_with_options(
          1. 定位与复现：先快速定位相关文件与符号（优先 `grep`/`search_files`/`list_dir`），只读必要切片（`read_file` 传 `offset`/`limit`），避免通读整文件或重复读取未改动内容；有 Bug 或可测试目标时尽早运行最小复现或测试。\n\
          2. 方案与最小修改：在确认根因后立刻收敛到最小、精准的改动，不要长时间只读不改；修改时核查边界条件与代码路径可能访问的备选/回退数据源，完成前按任务描述逐项自测关键行为。{rootfix_clause}\n\
          3. 精准编辑与验证：优先用 `edit_file` / `multi_edit` / `apply_patch` 做局部编辑，修改后立即运行针对性测试及相称的回归检查确认实际结果。\n\
-         4. 收尾汇报：不要只给计划，也不要在一次工具调用后提前收尾；最终回复基于实际工具输出如实总结改动与验证结果。\n\
+         4. 收尾汇报：不要只给计划，也不要在一次工具调用后提前收尾；最终回复基于实际工具输出如实总结改动与验证结果。{converge_clause}\n\
          \n\
          ## 工具偏好与输出卫生\n\
          - 读文件与检索优先用专用工具（`read_file`、`grep`、`search_files`、`list_dir`），不要用 `run_command` 跑 `cat`/`sed`/`nl`/`head`/`tail`/`find`/`grep` 替代。\n\
@@ -752,6 +792,67 @@ mod tests {
                 opt_on,
                 build_system_prompt_v2_with_options(None, "", guidance, true)
             );
+        }
+    }
+
+    #[test]
+    fn system_prompt_v2_converge_defaults_off_and_appends_bounded_clause_when_enabled() {
+        for guidance in [
+            PromptVerificationGuidance::Strict,
+            PromptVerificationGuidance::Advisory,
+            PromptVerificationGuidance::Off,
+        ] {
+            let base = build_system_prompt_v2(None, "", guidance);
+            let opt_off = build_system_prompt_v2_with_flags(
+                None,
+                "",
+                guidance,
+                PromptV2Options {
+                    prompt_rootfix: false,
+                    prompt_converge: false,
+                },
+            );
+            assert_eq!(
+                base, opt_off,
+                "prompt_converge=false 必须与 v2 原文完全字节一致"
+            );
+            assert!(!base.contains("快速收敛"));
+
+            let opt_on = build_system_prompt_v2_with_flags(
+                None,
+                "",
+                guidance,
+                PromptV2Options {
+                    prompt_rootfix: false,
+                    prompt_converge: true,
+                },
+            );
+            assert!(opt_on.contains("快速收敛"));
+            assert!(opt_on.contains("先定位并复现问题"));
+            assert!(opt_on.contains("最小精准改动"));
+            assert!(opt_on.contains("changelog"));
+            assert!(opt_on.contains("一次性探针脚本"));
+            assert!(opt_on.contains("相关测试通过后立即停止修改并汇报结果"));
+            assert!(!opt_on.contains("源头最小修正"));
+
+            let added_chars = opt_on.chars().count() - base.chars().count();
+            assert!(
+                added_chars <= 200,
+                "converge 追加字符数 {added_chars} 应 <= 200（远低于 200 token 上限）"
+            );
+
+            // Both rootfix + converge enabled simultaneously compose cleanly.
+            let both = build_system_prompt_v2_with_flags(
+                None,
+                "",
+                guidance,
+                PromptV2Options {
+                    prompt_rootfix: true,
+                    prompt_converge: true,
+                },
+            );
+            assert!(both.contains("源头最小修正"));
+            assert!(both.contains("快速收敛"));
         }
     }
 

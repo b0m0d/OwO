@@ -12,6 +12,26 @@ pub(super) const COMPLETION_GATE_REMINDER: &str =
     "（系统完成检查）你在本回合修改了代码文件，但最后一次修改后尚未运行相关测试或静态检查。\
      请先运行一次对应的测试/检查命令验证改动与边界情况，再给出最终答复。";
 
+/// Short Chinese reminder injected when `green_wrapup` fires after a passing check/test command.
+pub(super) const GREEN_WRAPUP_REMINDER: &str =
+    "（系统收敛提示）你在最后一次代码修改后运行的测试/检查已通过（退出码 0）。\
+     请不要继续修改代码，也不要额外新增测试文件、修改 changelog/发布说明、编写临时探针脚本或重复重跑已通过的测试；\
+     请立即停止工具调用，直接基于已有验证结果给出最终答复。";
+
+/// Chinese instruction used on the final no-tools request when `green_wrapup` hard-stops.
+pub(super) const GREEN_WRAPUP_STOP_PROMPT: &str =
+    "（系统收敛提示）代码改动后的测试/检查已通过，且收敛提醒已达上限，已停止继续执行工具。\
+     请不要再请求工具，直接基于已完成的修改与通过的验证结果，用 Markdown 输出最终答复。";
+
+/// Return `true` iff a `run_command` tool result explicitly completed with process exit code `0`.
+/// Non-zero exits, tool errors, missing/null `exit_code`, and background launches return `false`.
+pub(super) fn run_command_exited_zero(result: &Result<serde_json::Value, String>) -> bool {
+    match result {
+        Ok(value) => value.get("exit_code").and_then(serde_json::Value::as_i64) == Some(0),
+        Err(_) => false,
+    }
+}
+
 /// Format the Chinese nudge injected when identical tool calls reach `repeat_guard_nudge`.
 pub(super) fn format_repeat_guard_nudge(tool: &str, count: usize) -> String {
     format!(
@@ -353,5 +373,41 @@ fn segment_is_check_or_test(segment: &str) -> bool {
         | "bazel" | "buck2" => matches!(second, "test" | "check" | "verify" | "build"),
         "black" | "isort" => tokens.iter().any(|t| *t == "--check"),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn run_command_exited_zero_distinguishes_green_from_failed_and_incomplete() {
+        assert!(run_command_exited_zero(&Ok(json!({
+            "command": "pytest -q",
+            "exit_code": 0,
+            "stdout": "3 passed"
+        }))));
+        assert!(!run_command_exited_zero(&Ok(json!({
+            "command": "pytest -q",
+            "exit_code": 1,
+            "stdout": "1 failed"
+        }))));
+        assert!(!run_command_exited_zero(&Ok(json!({
+            "command": "pytest -q",
+            "exit_code": 127
+        }))));
+        assert!(!run_command_exited_zero(&Ok(json!({
+            "command": "pytest -q",
+            "exit_code": null,
+            "running": true
+        }))));
+        assert!(!run_command_exited_zero(&Ok(json!({
+            "background": true,
+            "shell_id": "bg-1"
+        }))));
+        assert!(!run_command_exited_zero(&Err(
+            "executor/process_timeout".to_string()
+        )));
     }
 }

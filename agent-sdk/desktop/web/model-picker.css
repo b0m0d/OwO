@@ -11,7 +11,7 @@
   position: fixed;
   z-index: 60;
   box-sizing: border-box;
-  width: min(544px, calc(100vw - 24px));
+  width: min(564px, calc(100vw - 24px));
   outline: none;
   color: var(--refine-ink);
   font: 400 13px/18px var(--font-ui);
@@ -188,8 +188,43 @@
   white-space: nowrap;
 }
 
-.model-picker-tag { flex: none; padding: 0 3px; border-radius: 3px; background: var(--refine-primary-soft); color: var(--picker-key); font-size: 11px; line-height: 15px; }
-.model-picker-current { color: var(--picker-key); }
+.model-picker-tag { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--refine-primary-soft); color: var(--picker-key); font-size: 11px; line-height: 15px; }
+.model-picker-tag.is-discount {
+  background: color-mix(in srgb, var(--green, #16a34a) 13%, var(--picker-surface));
+  color: var(--green, #15803d);
+  font-weight: 500;
+}
+.model-picker-price {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
+  color: var(--picker-meta);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.model-picker-check-slot {
+  display: grid;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  place-items: center;
+}
+.model-picker-current { color: var(--green, var(--picker-key)); }
+.model-picker-detail-pricing {
+  margin-bottom: 10px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--refine-hover);
+  color: var(--picker-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.model-picker-detail-pricing.is-discount {
+  background: color-mix(in srgb, var(--green, #16a34a) 11%, var(--picker-surface));
+  color: var(--green, #15803d);
+}
 .model-picker .model-picker-icon-button {
   display: grid;
   flex: 0 0 28px;

@@ -7,6 +7,7 @@ mod commands;
 mod markdown;
 mod product_eval_cmd;
 mod support;
+mod terminal_ui;
 mod tui;
 mod ui_output;
 mod worker_child;
@@ -18,12 +19,17 @@ use ui_output::{OutputMode, PermissionsProfile};
 #[derive(Parser)]
 #[command(
     name = "owo-agent",
+    bin_name = if std::env::var("OWO_CLI_LAUNCHER").as_deref() == Ok("owo") {
+        "owo"
+    } else {
+        "owo-agent"
+    },
     // §7.1：--version 与 /health.build、doctor、release manifest 同构
     // （单一来源 owo_build_info::identity()，含 commit/dirty/built_at/api）。
     // clap 4 derive 的 version 槽不接 String（Str: From<String> 不满足），
     // identity() 为进程级 OnceLock 缓存，leak 一次即常驻（量级 <1KB）。
     version = &*owo_build_info::identity().oneline().leak(),
-    about = "OwO Agent SDK CLI（Codex 式 / OpenCode 式交互终端）"
+    about = "OwO Agent 交互式终端"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -54,7 +60,7 @@ enum Commands {
     Daemon(commands::daemon::DaemonArgs),
     /// 进入交互式终端（默认命令）
     Repl(commands::repl::ReplArgs),
-    /// 进入全屏 TUI（OpenCode 风格）
+    /// 进入全屏交互终端
     Tui(tui::TuiArgs),
     /// 生成 AGENTS.md 项目规则文件
     Init(commands::serve::InitArgs),

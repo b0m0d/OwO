@@ -8,8 +8,8 @@ use crate::autoreview::{ReviewVerdict, Reviewer};
 use crate::context::build_system_prompt_v2;
 use crate::context::{
     build_chat_system_prompt, build_environment_bootstrap, build_system_prompt,
-    build_system_prompt_v2_with_options, chat_time_context, load_project_rules,
-    load_project_rules_for_mode, PromptVerificationGuidance,
+    build_system_prompt_v2_with_flags, chat_time_context, load_project_rules,
+    load_project_rules_for_mode, PromptV2Options, PromptVerificationGuidance,
 };
 use crate::deadline::{DeadlineBudget, Phase, PhaseBudgets, PhaseTiming};
 use crate::error::AgentError;
@@ -37,6 +37,7 @@ pub use checkpoint::TurnSessionCheckpoint;
 mod config;
 mod context_trim;
 mod loop_guards;
+mod official_fix_guard;
 mod single_completion;
 mod single_manual_acceptance;
 mod turn;
@@ -61,7 +62,7 @@ pub use config::{
     BudgetWrapupStage, ToolProfile, TurnExecutionOptions, VerificationMode,
     BUDGET_EXHAUSTED_MARKER, CHAT_MODE_TOOLS, DEFAULT_AUTO_COMPACT_PCT,
     DEFAULT_BUDGET_WRAPUP_RATIOS, DEFAULT_COMPLETION_GATE_MAX_FIRES,
-    DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS, DEFAULT_REPEAT_GUARD_NUDGE,
+    DEFAULT_GREEN_WRAPUP_MAX_FIRES, DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS, DEFAULT_REPEAT_GUARD_NUDGE,
     DEFAULT_REPEAT_GUARD_STOP, DEFAULT_REPEAT_GUARD_WINDOW, DEFAULT_TRIM_KEEP_RECENT,
     DEFAULT_TRIM_MAX_CHARS, DEFAULT_TRIM_STUB_AFTER,
 };
@@ -236,6 +237,19 @@ pub enum TurnEvent {
         continuation: usize,
         max_continuations: usize,
         message: String,
+    },
+    /// 代码改动后测试已通过（exit 0），模型仍继续调用工具时的收敛收尾事件。
+    GreenWrapup {
+        kind: owo_agent_protocol::GreenWrapupKind,
+        attempt: usize,
+        max_attempts: usize,
+        message: String,
+    },
+    /// 禁止查询官方 PR/commit/patch 补丁时的拦截事件。
+    OfficialFixBlock {
+        tool: String,
+        reason: String,
+        query: String,
     },
     PermissionRequest(PermissionRequest),
     ToolStart {

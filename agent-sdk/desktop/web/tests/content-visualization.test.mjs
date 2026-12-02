@@ -464,3 +464,80 @@ test("桌面试用对话框只在首次提示时打开，暂不需要不激活�
   assert.equal(activated, 1);
   assert.equal(attempts, 2);
 });
+
+test("账号积分页支持双标签切换、突出可用余量并同步模型定价状态", async () => {
+  const names = ["status", "start-trial", "trial-feedback", "quotas", "pricing", "period", "rates",
+    "range", "days", "trend", "models", "model-rows"];
+  function makeNode(tag = "div") {
+    return {
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      children: [],
+      dataset: {},
+      attributes: {},
+      classList: {
+        set: new Set(),
+        add(...cls) { for (const c of cls) this.set.add(c); },
+        toggle(c, force) { force ? this.set.add(c) : this.set.delete(c); },
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      addEventListener(event, fn) { this["on_" + event] = fn; },
+      appendChild(node) { node.parentNode = this; this.children.push(node); return node; },
+      insertBefore(node) { node.parentNode = this; this.children.unshift(node); return node; },
+      replaceChildren() { this.children = []; this.innerHTML = ""; },
+      querySelectorAll() { return []; },
+    };
+  }
+  const elements = Object.fromEntries(names.map(name => [name, makeNode(name === "days" ? "select" : "div")]));
+  elements.days.value = "14";
+  const root = makeNode("section");
+  for (const el of Object.values(elements)) el.parentNode = root;
+  root.querySelector = selector => selector === "#credit-start-trial"
+    ? elements["start-trial"] : elements[selector.slice("[data-credit-".length, -1)];
+
+  const window = { document: { createElement: tag => makeNode(tag) } };
+  vm.runInNewContext(readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8"), { window });
+  vm.runInNewContext(readFileSync(new URL("../views/usage-panel.view.js", import.meta.url), "utf8"), { window });
+
+  const view = window.OwoAccountUsage.mount(root, {
+    esc: String,
+    account: {
+      async usageSummary(days) {
+        return {
+          status: "ready",
+          usage: {
+            plan: "free",
+            trial: { status: "eligible" },
+            weekly: { limit: 50, used: 5, reserved: 0, remaining: 45, resets_at: "2026-12-06T16:00:00.000Z" },
+            monthly: { limit: 100, used: 12.5, reserved: 0, remaining: 87.5, resets_at: "2026-12-31T16:00:00.000Z" },
+            metering_enabled: true,
+            by_day: Array.from({ length: days }, (_, idx) => ({
+              date: `2026-11-${String(idx + 1).padStart(2, "0")}`,
+              credits: idx === 0 ? 1.25 : 0,
+              calls: idx === 0 ? 2 : 0,
+              prompt_tokens: idx === 0 ? 4000 : 0,
+              cached_prompt_tokens: idx === 0 ? 2000 : 0,
+              completion_tokens: idx === 0 ? 500 : 0,
+            })),
+            by_model: [{ model: "deepseek-v4.1-flash", credits: 1.25, calls: 2, total_tokens: 4500, prompt_tokens: 4000, cached_prompt_tokens: 2000, completion_tokens: 500 }],
+            deepseek_pricing: {
+              period: "off_peak",
+              as_of: "2026-12-02T14:00:00.000Z",
+              next_change_at: "2026-12-03T01:00:00.000Z",
+              model_multipliers: { "deepseek-v4.1-flash-economy": 0.1, "deepseek-v4.1-flash": 0.15 },
+            },
+          },
+        };
+      },
+    },
+  });
+
+  await view.refresh();
+  assert.equal(root.dataset.creditView, "overview");
+  assert.match(elements.quotas.innerHTML, /class="credit-balance-hero"/);
+  assert.match(elements.quotas.innerHTML, /87\.50/);
+  assert.match(elements.trend.innerHTML, /class="credit-chart-summary"/);
+  assert.match(elements["model-rows"].innerHTML, /DeepSeek-V4\.1-Flash/);
+  assert.match(elements["model-rows"].innerHTML, /0\.15x/);
+  assert.equal(window.OwoModelDisplay.pricing("deepseek-v4.1-flash", Date.parse("2026-12-02T02:30:00.000Z")).multiplierText, "0.15x");
+});

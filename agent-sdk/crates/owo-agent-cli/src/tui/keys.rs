@@ -42,10 +42,10 @@ pub(super) struct Theme {
 pub(super) fn theme(name: Option<&str>) -> Theme {
     match name {
         Some("light") => Theme {
-            accent: Color::Blue,
+            accent: Color::Magenta,
         },
         _ => Theme {
-            accent: Color::Cyan,
+            accent: Color::LightMagenta,
         },
     }
 }

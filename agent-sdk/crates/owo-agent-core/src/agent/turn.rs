@@ -120,11 +120,14 @@ impl Agent {
                 VerificationMode::Advisory => PromptVerificationGuidance::Advisory,
                 VerificationMode::Off => PromptVerificationGuidance::Off,
             };
-            build_system_prompt_v2_with_options(
+            build_system_prompt_v2_with_flags(
                 session.system_prompt.as_deref(),
                 &rules,
                 guidance,
-                self.config.prompt_rootfix,
+                PromptV2Options {
+                    prompt_rootfix: self.config.prompt_rootfix,
+                    prompt_converge: self.config.prompt_converge,
+                },
             )
         } else {
             build_system_prompt(session.system_prompt.as_deref(), &rules)
@@ -262,8 +265,11 @@ impl Agent {
         let mut modified_code_files: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
         let mut last_check_cmd_step: Option<usize> = None;
+        let mut last_green_check_step: Option<usize> = None;
         let mut run_command_denied = false;
         let mut completion_gate_fires = 0usize;
+        let mut green_wrapup_fires = 0usize;
+        let mut green_wrapup_stopped = false;
         loop {
             if self.config.max_turns > 0 && model_turns >= self.config.max_turns {
                 reached_model_turn_limit = true;
@@ -983,6 +989,106 @@ impl Agent {
                             break;
                         }
                     }
+                    // Opt-in (`OWO_AGENT_GREEN_WRAPUP=on`): once a check/test command exited 0
+                    // after the last code-file modification, intercept further tool calls so the
+                    // model converges and gives its final answer instead of over-editing/re-running.
+                    if self.config.green_wrapup
+                        && !chat_mode
+                        && self.config.subagent_depth == 0
+                        && !turn_policy.is_read_only()
+                        && !budget_exhausted
+                        && budget_wrapup_announced != Some(BudgetWrapupStage::Stage2)
+                        && !repeat_guard.hard_stopped
+                        && !calls.is_empty()
+                    {
+                        let has_green_check_after_edit =
+                            last_code_mod_step.is_some_and(|mod_step| {
+                                last_green_check_step
+                                    .is_some_and(|green_step| green_step >= mod_step)
+                            });
+                        if has_green_check_after_edit {
+                            let max_fires = self.config.green_wrapup_max_fires.clamp(1, 3);
+                            let tool_names: Vec<&str> =
+                                calls.iter().map(|c| c.name.as_str()).take(6).collect();
+                            let has_model_budget = (self.config.max_turns == 0
+                                || model_turns < self.config.max_turns)
+                                && (self.config.turn_deadline.is_none()
+                                    || budget.remaining(Phase::Model).is_ok());
+                            if green_wrapup_fires < max_fires && has_model_budget {
+                                green_wrapup_fires += 1;
+                                let msg = format!(
+                                    "green_wrapup_nudge attempt={green_wrapup_fires} max_attempts={max_fires} tools={}",
+                                    tool_names.join(",")
+                                );
+                                emit(
+                                    &mut events,
+                                    &event_cell,
+                                    TurnEvent::GreenWrapup {
+                                        kind: owo_agent_protocol::GreenWrapupKind::Nudge,
+                                        attempt: green_wrapup_fires,
+                                        max_attempts: max_fires,
+                                        message: msg.clone(),
+                                    },
+                                );
+                                self.audit
+                                    .lock()
+                                    .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                    .record(
+                                        &session.id,
+                                        "green_wrapup_nudge",
+                                        None,
+                                        None,
+                                        msg.clone(),
+                                    );
+                                tracing::info!(
+                                    session_id = %session.id,
+                                    turn_id = %turn_id,
+                                    attempt = green_wrapup_fires,
+                                    max_attempts = max_fires,
+                                    "{msg}"
+                                );
+                                messages.push(ChatMessage::user(
+                                    loop_guards::GREEN_WRAPUP_REMINDER.to_string(),
+                                ));
+                                continue;
+                            } else {
+                                let attempt = green_wrapup_fires.saturating_add(1);
+                                let msg = format!(
+                                    "green_wrapup_stop attempt={attempt} max_attempts={max_fires} tools={}",
+                                    tool_names.join(",")
+                                );
+                                emit(
+                                    &mut events,
+                                    &event_cell,
+                                    TurnEvent::GreenWrapup {
+                                        kind: owo_agent_protocol::GreenWrapupKind::Stop,
+                                        attempt,
+                                        max_attempts: max_fires,
+                                        message: msg.clone(),
+                                    },
+                                );
+                                self.audit
+                                    .lock()
+                                    .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                    .record(
+                                        &session.id,
+                                        "green_wrapup_stop",
+                                        None,
+                                        None,
+                                        msg.clone(),
+                                    );
+                                tracing::warn!(
+                                    session_id = %session.id,
+                                    turn_id = %turn_id,
+                                    attempt = attempt,
+                                    max_attempts = max_fires,
+                                    "{msg}"
+                                );
+                                green_wrapup_stopped = true;
+                                break;
+                            }
+                        }
+                    }
                     tool_calls_seen = tool_calls_seen.saturating_add(calls.len());
                     messages.push(
                         ChatMessage::assistant_tool_calls(calls.clone())
@@ -1112,6 +1218,55 @@ impl Agent {
                                 guard_error: Some(error),
                             });
                             continue;
+                        }
+                        // Opt-in (`OWO_AGENT_BLOCK_OFFICIAL_FIX=on`): block looking up or fetching
+                        // official upstream PRs/commits/patches across web_search, web_fetch, and
+                        // run_command while keeping ordinary docs and local workspace tools allowed.
+                        if self.config.block_official_fix {
+                            if let Some(blocked) = official_fix_guard::official_fix_lookup_block(
+                                &call.name,
+                                &call.arguments,
+                            ) {
+                                let error = official_fix_guard::format_official_fix_block_error(
+                                    &call.name,
+                                    &blocked.reason,
+                                );
+                                emit(
+                                    &mut events,
+                                    &event_cell,
+                                    TurnEvent::OfficialFixBlock {
+                                        tool: call.name.clone(),
+                                        reason: blocked.reason.clone(),
+                                        query: blocked.query.clone(),
+                                    },
+                                );
+                                self.audit
+                                    .lock()
+                                    .map_err(|_| AgentError::Session("审计锁中毒".into()))?
+                                    .record(
+                                        &session.id,
+                                        "official_fix_block",
+                                        Some(call.name.clone()),
+                                        Some(false),
+                                        format!(
+                                            "reason={} query={}",
+                                            blocked.reason, blocked.query
+                                        ),
+                                    );
+                                tracing::info!(
+                                    session_id = %session.id,
+                                    turn_id = %turn_id,
+                                    tool = %call.name,
+                                    reason = %blocked.reason,
+                                    "official_fix_block"
+                                );
+                                prepared.push(PreparedCall {
+                                    approval: None,
+                                    reason: error.clone(),
+                                    guard_error: Some(error),
+                                });
+                                continue;
+                            }
                         }
                         // Freeze acceptance before an ordinary file edit. A first plan
                         // registered after writes is deliberately rejected by ToolHost;
@@ -1614,7 +1769,8 @@ impl Agent {
                                 let fs_before = if call.name == "run_command"
                                     && ((self.config.no_progress_turns > 0
                                         && self.config.no_progress_count_fs_changes)
-                                        || self.config.completion_gate)
+                                        || self.config.completion_gate
+                                        || self.config.green_wrapup)
                                     && !chat_mode
                                     && !turn_policy.is_read_only()
                                 {
@@ -1675,7 +1831,9 @@ impl Agent {
                                             {
                                                 run_command_fs_changed = true;
                                             }
-                                            if self.config.completion_gate {
+                                            if self.config.completion_gate
+                                                || self.config.green_wrapup
+                                            {
                                                 for changed_path in
                                                     loop_guards::changed_paths_between(
                                                         &before, &after,
@@ -1762,7 +1920,9 @@ impl Agent {
                         if call.name == "run_command" {
                             if prep.approval.is_none() && prep.guard_error.is_none() {
                                 run_command_denied = true;
-                            } else if !is_blocked_or_command_not_found(call, prep, &result) {
+                            } else if prep.guard_error.is_none()
+                                && !is_blocked_or_command_not_found(call, prep, &result)
+                            {
                                 if call
                                     .arguments
                                     .get("command")
@@ -1775,6 +1935,9 @@ impl Agent {
                                     })
                                 {
                                     last_check_cmd_step = Some(steps);
+                                    if loop_guards::run_command_exited_zero(&result) {
+                                        last_green_check_step = Some(steps);
+                                    }
                                 }
                             }
                         }
@@ -2117,16 +2280,29 @@ impl Agent {
         }
 
         if final_text.is_none() {
-            let (wrap_prompt, wrap_target, is_repeat_guard_stop) =
+            let (wrap_prompt, wrap_target, is_repeat_guard_stop, is_green_wrapup_stop) =
                 if let Some((ref tool, count)) = repeat_guard_stop_reason {
                     (
                         loop_guards::format_repeat_guard_stop_prompt(tool, count),
                         "repeat_guard_wrap_up",
                         true,
+                        false,
+                    )
+                } else if green_wrapup_stopped {
+                    (
+                        loop_guards::GREEN_WRAPUP_STOP_PROMPT.to_string(),
+                        "green_wrapup_stop",
+                        false,
+                        true,
                     )
                 } else {
                     reached_model_turn_limit = true;
-                    (WRAP_UP_PROMPT.to_string(), "turn_limit_wrap_up", false)
+                    (
+                        WRAP_UP_PROMPT.to_string(),
+                        "turn_limit_wrap_up",
+                        false,
+                        false,
+                    )
                 };
             // 步数耗尽或重复守卫硬停不能只甩一句报错：再补一次不带工具的收尾总结，
             // 保证回合一定有可见结论（审查/分析类任务据此产出报告），
@@ -2277,6 +2453,11 @@ impl Agent {
                         &format!("工具 `{tool}` 重复调用达上限（{count} 次）且收尾总结未产出内容"),
                     )
                 }
+                Ok(_) if is_green_wrapup_stop => synthesize_fallback_reply(
+                    &messages,
+                    steps,
+                    "测试已通过且收敛提醒达上限，已停止工具调用且收尾总结未产出内容",
+                ),
                 Ok(_) => synthesize_fallback_reply(
                     &messages,
                     steps,
@@ -2298,6 +2479,13 @@ impl Agent {
                         ),
                     )
                 }
+                Err(error) if is_green_wrapup_stop => synthesize_fallback_reply(
+                    &messages,
+                    steps,
+                    &format!(
+                        "测试已通过且收敛提醒达上限，已停止工具调用且收尾总结调用失败：{error}"
+                    ),
+                ),
                 Err(error) => synthesize_fallback_reply(
                     &messages,
                     steps,

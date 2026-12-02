@@ -799,12 +799,10 @@ impl rustyline::highlight::Highlighter for ReplHelper {
         _default: bool,
     ) -> std::borrow::Cow<'b, str> {
         use colored::Colorize;
-        if prompt.starts_with("plan") {
-            std::borrow::Cow::Owned(prompt.yellow().to_string())
-        } else if prompt.starts_with("build") {
-            std::borrow::Cow::Owned(prompt.green().to_string())
-        } else {
-            std::borrow::Cow::Borrowed(prompt)
+        match prompt {
+            "plan ❯ " => std::borrow::Cow::Owned(format!("plan {} ", "❯".yellow())),
+            "build ❯ " => std::borrow::Cow::Owned(format!("build {} ", "❯".bright_magenta())),
+            _ => std::borrow::Cow::Borrowed(prompt),
         }
     }
 }

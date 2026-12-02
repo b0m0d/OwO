@@ -69,6 +69,26 @@ pub(crate) fn to_sse(event: &owo_agent_core::TurnEvent) -> Option<SseEvent> {
             max_continuations: *max_continuations,
             message: message.clone(),
         }),
+        owo_agent_core::TurnEvent::GreenWrapup {
+            kind,
+            attempt,
+            max_attempts,
+            message,
+        } => Some(SseEvent::GreenWrapup {
+            kind: *kind,
+            attempt: *attempt,
+            max_attempts: *max_attempts,
+            message: message.clone(),
+        }),
+        owo_agent_core::TurnEvent::OfficialFixBlock {
+            tool,
+            reason,
+            query,
+        } => Some(SseEvent::OfficialFixBlock {
+            tool: tool.clone(),
+            reason: reason.clone(),
+            query: query.clone(),
+        }),
         owo_agent_core::TurnEvent::PermissionRequest(request) => {
             let explain = owo_agent_core::permissions::describe_request(request);
             Some(SseEvent::PermissionRequest {
@@ -132,6 +152,8 @@ pub(crate) fn to_event(seq: Option<u64>, sse: SseEvent) -> Result<Event, Infalli
         SseEvent::RepeatGuard { .. } => "repeat_guard",
         SseEvent::CompletionGate { .. } => "completion_gate",
         SseEvent::LengthSalvage { .. } => "length_salvage",
+        SseEvent::GreenWrapup { .. } => "green_wrapup",
+        SseEvent::OfficialFixBlock { .. } => "official_fix_block",
         SseEvent::PermissionResolved { .. } => "permission_resolved",
         SseEvent::ReasoningDelta { .. } => "reasoning_delta",
         SseEvent::PlanUpdate { .. } => "plan_update",
@@ -331,5 +353,33 @@ mod media_tests {
         assert_eq!(ls_json["continuation"], 1);
         assert_eq!(ls_json["max_continuations"], 2);
         assert!(to_event(Some(11), ls_wire).is_ok());
+
+        let gw = owo_agent_core::TurnEvent::GreenWrapup {
+            kind: owo_agent_protocol::GreenWrapupKind::Nudge,
+            attempt: 1,
+            max_attempts: 1,
+            message: "green_wrapup_nudge attempt=1 max_attempts=1 tools=write_file".to_string(),
+        };
+        let gw_wire = to_sse(&gw).expect("green_wrapup must map to SseEvent::GreenWrapup");
+        let gw_json = serde_json::to_value(&gw_wire).unwrap();
+        assert_eq!(gw_json["type"], "green_wrapup");
+        assert_eq!(gw_json["kind"], "nudge");
+        assert_eq!(gw_json["attempt"], 1);
+        assert_eq!(gw_json["max_attempts"], 1);
+        assert!(to_event(Some(12), gw_wire).is_ok());
+
+        let ofb = owo_agent_core::TurnEvent::OfficialFixBlock {
+            tool: "web_fetch".to_string(),
+            reason: "blocked GitHub pull request URL".to_string(),
+            query: "https://github.com/org/repo/pull/123".to_string(),
+        };
+        let ofb_wire =
+            to_sse(&ofb).expect("official_fix_block must map to SseEvent::OfficialFixBlock");
+        let ofb_json = serde_json::to_value(&ofb_wire).unwrap();
+        assert_eq!(ofb_json["type"], "official_fix_block");
+        assert_eq!(ofb_json["tool"], "web_fetch");
+        assert_eq!(ofb_json["reason"], "blocked GitHub pull request URL");
+        assert_eq!(ofb_json["query"], "https://github.com/org/repo/pull/123");
+        assert!(to_event(Some(13), ofb_wire).is_ok());
     }
 }

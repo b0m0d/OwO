@@ -6,10 +6,13 @@ directories:
   output: ../../dist/electron
 
 extraResources:
+  - from: binaries/owo.exe
+    to: cli/owo.exe
   - from: binaries/owo-intent-gateway.exe
     to: owo-intent-gateway.exe
   - from: binaries/ime-gateway-build.json
     to: ime-gateway-build.json
 
 nsis:
+  include: assets/owo-cli-installer.nsh
   shortcutName: OwO Agent

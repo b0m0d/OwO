@@ -1144,6 +1144,14 @@ pub enum LengthSalvageKind {
     ContinueText,
 }
 
+/// 测试通过后收敛收尾事件类型（`SseEvent::GreenWrapup`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GreenWrapupKind {
+    Nudge,
+    Stop,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SseEvent {
@@ -1235,6 +1243,19 @@ pub enum SseEvent {
         continuation: usize,
         max_continuations: usize,
         message: String,
+    },
+    /// 代码改动后测试已通过（exit 0），模型仍继续调用工具时的收敛收尾事件。
+    GreenWrapup {
+        kind: GreenWrapupKind,
+        attempt: usize,
+        max_attempts: usize,
+        message: String,
+    },
+    /// 禁止查询官方 PR/commit/patch 补丁时的拦截事件。
+    OfficialFixBlock {
+        tool: String,
+        reason: String,
+        query: String,
     },
     /// 审批已解决（与提问的 `UserAnswered` 对称）：前端关闭审批卡行动区并显示结果。
     /// 此前只有 `PermissionRequest`，300s 超时/回合中止后卡片仍留在界面上可点。
@@ -1410,8 +1431,8 @@ mod health_build_tests {
 #[cfg(test)]
 mod turn_failed_completion_status_tests {
     use super::{
-        BudgetWrapupKind, CompletionStatusV1, LengthSalvageKind, RepeatGuardKind, SseEvent,
-        TaskCompletionRecordV1,
+        BudgetWrapupKind, CompletionStatusV1, GreenWrapupKind, LengthSalvageKind, RepeatGuardKind,
+        SseEvent, TaskCompletionRecordV1,
     };
 
     #[test]
@@ -1522,6 +1543,80 @@ mod turn_failed_completion_status_tests {
                 }
                 other => panic!("expected LengthSalvage, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn green_wrapup_and_official_fix_block_sse_events_round_trip() {
+        for (expected_kind, expected_kind_str, expected_attempt, expected_msg) in [
+            (
+                GreenWrapupKind::Nudge,
+                "nudge",
+                1usize,
+                "green_wrapup_nudge attempt=1 max_attempts=1 tools=write_file",
+            ),
+            (
+                GreenWrapupKind::Stop,
+                "stop",
+                2usize,
+                "green_wrapup_stop attempt=2 max_attempts=1 tools=edit_file",
+            ),
+        ] {
+            let ev = SseEvent::GreenWrapup {
+                kind: expected_kind,
+                attempt: expected_attempt,
+                max_attempts: 1,
+                message: expected_msg.to_string(),
+            };
+            let json = serde_json::to_value(&ev).unwrap();
+            assert_eq!(json["type"], "green_wrapup");
+            assert_eq!(json["kind"], expected_kind_str);
+            assert_eq!(json["attempt"], expected_attempt);
+            assert_eq!(json["max_attempts"], 1);
+            assert_eq!(json["message"], expected_msg);
+
+            let restored: SseEvent = serde_json::from_value(json).unwrap();
+            match restored {
+                SseEvent::GreenWrapup {
+                    kind,
+                    attempt,
+                    max_attempts,
+                    message,
+                } => {
+                    assert_eq!(kind, expected_kind);
+                    assert_eq!(attempt, expected_attempt);
+                    assert_eq!(max_attempts, 1);
+                    assert_eq!(message, expected_msg);
+                }
+                other => panic!("expected GreenWrapup, got {other:?}"),
+            }
+        }
+
+        let block = SseEvent::OfficialFixBlock {
+            tool: "web_fetch".to_string(),
+            reason: "blocked GitHub pull request URL".to_string(),
+            query: "https://github.com/org/repo/pull/123".to_string(),
+        };
+        let block_json = serde_json::to_value(&block).unwrap();
+        assert_eq!(block_json["type"], "official_fix_block");
+        assert_eq!(block_json["tool"], "web_fetch");
+        assert_eq!(block_json["reason"], "blocked GitHub pull request URL");
+        assert_eq!(
+            block_json["query"],
+            "https://github.com/org/repo/pull/123"
+        );
+        let restored_block: SseEvent = serde_json::from_value(block_json).unwrap();
+        match restored_block {
+            SseEvent::OfficialFixBlock {
+                tool,
+                reason,
+                query,
+            } => {
+                assert_eq!(tool, "web_fetch");
+                assert_eq!(reason, "blocked GitHub pull request URL");
+                assert_eq!(query, "https://github.com/org/repo/pull/123");
+            }
+            other => panic!("expected OfficialFixBlock, got {other:?}"),
         }
     }
 

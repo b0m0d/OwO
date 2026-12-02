@@ -59,13 +59,21 @@ pub(crate) async fn run(
         hinted_goal: None,
         team_id: None,
     };
-    println!(
-        "{} {}（daemon 模式 · {}）",
-        "OwO Agent".bold(),
-        env!("CARGO_PKG_VERSION").cyan(),
-        repl.workspace.display()
-    );
-    println!("输入 /help 查看命令；直接输入文字开始任务。");
+    if crate::terminal_ui::interactive_output() {
+        crate::terminal_ui::print_repl_welcome(
+            &repl.workspace,
+            repl.model.as_deref(),
+            repl.read_only,
+        );
+    } else {
+        println!(
+            "{} {}（daemon 模式 · {}）",
+            "OwO Agent".bold(),
+            env!("CARGO_PKG_VERSION").cyan(),
+            repl.workspace.display()
+        );
+        println!("输入 /help 查看命令；直接输入文字开始任务。");
+    }
     if std::io::stdin().is_terminal() {
         repl.run_terminal().await?;
     } else {
@@ -969,7 +977,7 @@ impl DaemonRepl {
             )
             .await?;
         let mut completion = crate::ui_output::TurnCompletion::default();
-        let mut printer = StreamPrinter::new();
+        let mut printer = StreamPrinter::for_repl();
         while let Some(event) = stream.next_event().await {
             let event = event?;
             completion.observe(&event);

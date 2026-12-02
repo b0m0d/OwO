@@ -6,14 +6,15 @@
 //! TUI 只是 `AgentClient` 的事件消费者（由 `tests/turn_path_guard_tests.rs` 守卫）。
 
 use crate::support::{display_path, ensure_daemon_client, ensure_data_root, AGENTS_TEMPLATE};
+use crate::terminal_ui::{fit_label, DEFAULT_MODEL, ICON, MARK, NAME};
 use crate::ui_output::parse_approval_response;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use owo_agent_client::AgentClient;
 use owo_agent_protocol::{PermissionResponse, SseEvent};
-use ratatui::layout::{Constraint, Direction, Layout};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
+use unicode_width::UnicodeWidthStr;
 #[path = "tui/keys.rs"]
 mod keys;
 mod reasoning;
@@ -204,11 +206,7 @@ impl TuiApp {
             question: None,
             event_rx: None,
             input: String::new(),
-            transcript: vec![(
-                "OwO Agent TUI — 输入文字开始任务，Tab 切换 build/plan，Ctrl+C 中止/退出，/help 查看命令"
-                    .to_string(),
-                dim(),
-            )],
+            transcript: Vec::new(),
             diff_view: Vec::new(),
             show_diff_panel: false,
             streaming: String::new(),
@@ -265,138 +263,208 @@ impl TuiApp {
     }
 
     fn draw(&self, frame: &mut Frame) {
-        let area = frame.area();
+        let waiting = self.approval.is_some() || self.question.is_some();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
-                Constraint::Min(8),
+                Constraint::Min(1),
                 Constraint::Length(3),
-                Constraint::Length(1),
+                Constraint::Length(if waiting { 3 } else { 1 }),
             ])
-            .split(area);
+            .split(frame.area());
 
-        let model_label = self.model.as_deref().unwrap_or("（默认）");
-        let title = Line::from(vec![
-            Span::styled(
-                " OwO Agent ",
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(self.theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                display_path(&self.workspace),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::raw(" | "),
-            Span::styled(model_label, Style::default().fg(Color::Blue)),
-            Span::raw(" | "),
-            Span::styled(
-                if self.read_only { "plan" } else { "build" },
-                Style::default().fg(if self.read_only {
-                    Color::Yellow
-                } else {
-                    Color::Green
-                }),
-            ),
-            Span::raw(" | "),
-            Span::styled(
-                if self.running {
-                    "● 运行中"
-                } else {
-                    "○ 空闲"
-                },
-                Style::default().fg(if self.running {
-                    Color::Red
-                } else {
-                    Color::Green
-                }),
-            ),
-            Span::raw(" | "),
-            Span::styled(
-                if self.show_diff_panel { "diff" } else { "chat" },
-                Style::default().fg(if self.show_diff_panel {
-                    Color::Yellow
-                } else {
-                    Color::DarkGray
-                }),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(title), chunks[0]);
+        self.draw_header(frame, chunks[0]);
 
         let source = if self.show_diff_panel {
             &self.diff_view
         } else {
             &self.transcript
         };
-        let mut visible = self
-            .visible_lines_of(source, chunks[1].height as usize)
-            .into_iter()
-            .collect::<Vec<_>>();
+        let mut visible = self.visible_lines_of(source, usize::from(chunks[1].height));
         if !self.streaming.is_empty() {
             visible.push((
                 format!("▍{}", self.streaming),
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(self.theme.accent)
                     .add_modifier(Modifier::ITALIC),
             ));
         }
-        let lines: Vec<Line> = visible
-            .iter()
-            .map(|(text, style)| Line::from(Span::styled(text.clone(), *style)))
-            .collect();
-        let transcript = Paragraph::new(lines)
-            .block(Block::default().borders(Borders::ALL).title(" 会话 "))
-            .wrap(Wrap { trim: false });
-        frame.render_widget(transcript, chunks[1]);
-
-        let mode_hint = if self.read_only {
-            "plan（只读）"
+        let lines = if visible.is_empty() && source.is_empty() && !self.show_diff_panel {
+            self.welcome_lines(chunks[1].width)
         } else {
-            "build"
+            visible
+                .into_iter()
+                .map(|(text, style)| Line::from(Span::styled(text, style)))
+                .collect()
         };
-        let input_title = if self.question.is_some() {
-            " 回答 Agent 的问题 ".to_string()
-        } else {
-            format!(" 输入（{mode_hint}） ")
-        };
-        let input_block = Block::default().borders(Borders::ALL).title(input_title);
         frame.render_widget(
-            Paragraph::new(self.input.as_str())
-                .block(input_block)
+            Paragraph::new(lines)
+                .block(Block::new().padding(Padding::new(2, 2, 1, 1)))
                 .wrap(Wrap { trim: false }),
-            chunks[2],
+            chunks[1],
         );
 
-        let status_text = if let Some((info, _)) = &self.approval {
-            format!(
-                "审批：{}（{}）{}——{} / Ctrl+C 取消",
-                info.tool,
-                info.level,
-                info.reason,
-                if info.level == "read" {
-                    "y 本次 / t 任务 / w 工作区 / n 拒绝"
-                } else {
-                    "y 本次 / n 拒绝（写和执行不创建长期授权）"
-                }
-            )
-        } else if self.question.is_some() {
-            "回答 Agent 的问题：输入序号或补充说明，Enter 提交；Ctrl+C 中止".to_string()
+        self.draw_input(frame, chunks[2]);
+        self.draw_footer(frame, chunks[3]);
+    }
+
+    fn draw_header(&self, frame: &mut Frame, area: Rect) {
+        let accent = Style::default().fg(self.theme.accent);
+        let (activity, activity_style) = if self.running {
+            ("● 运行中", accent)
         } else {
-            self.status.clone()
+            ("○ 空闲", dim())
         };
-        let status_line = Line::from(vec![
-            Span::styled(" Tab ", Style::default().fg(self.theme.accent)),
-            Span::raw("模式 "),
-            Span::styled(" Ctrl+C ", Style::default().fg(self.theme.accent)),
-            Span::raw("中止/退出 "),
-            Span::styled(" PgUp/PgDn ", Style::default().fg(self.theme.accent)),
-            Span::raw("滚动 | "),
-            Span::styled(status_text, Style::default().fg(Color::Yellow)),
+        let mode = if self.read_only { "plan" } else { "build" };
+        let mut title = Line::from(vec![
+            Span::raw("  "),
+            Span::styled(ICON, accent),
+            Span::raw(" "),
+            Span::styled(NAME, Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw("   "),
+            Span::styled(mode, self.mode_style()),
+            Span::styled(" · ", dim()),
+            Span::styled(activity, activity_style),
         ]);
-        frame.render_widget(Paragraph::new(status_line), chunks[3]);
+        if self.show_diff_panel {
+            title.spans.push(Span::styled(" · diff", accent));
+        }
+
+        let columns = usize::from(area.width);
+        let remaining = columns.saturating_sub(title.width());
+        if remaining >= 8 {
+            let model = self.model.as_deref().unwrap_or(DEFAULT_MODEL);
+            let model = fit_label(model, (remaining / 2).min(24));
+            title.spans.push(Span::raw("   "));
+            title.spans.push(Span::raw(model));
+        }
+        let remaining = columns.saturating_sub(title.width());
+        if remaining >= 8 {
+            let workspace = fit_label(&display_path(&self.workspace), remaining - 3);
+            title.spans.push(Span::raw("   "));
+            title.spans.push(Span::styled(workspace, dim()));
+        }
+        frame.render_widget(Paragraph::new(title), area);
+    }
+
+    fn welcome_lines(&self, width: u16) -> Vec<Line<'static>> {
+        let accent = Style::default().fg(self.theme.accent);
+        MARK.into_iter()
+            .zip([
+                (
+                    "输入任务开始",
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                ("/help       查看命令", dim()),
+                ("/sessions   最近会话", dim()),
+            ])
+            .map(|(mark, (text, style))| {
+                if width >= 43 {
+                    Line::from(vec![
+                        Span::styled(mark, accent),
+                        Span::raw("   "),
+                        Span::styled(text, style),
+                    ])
+                } else {
+                    Line::from(Span::styled(text, style))
+                }
+            })
+            .collect()
+    }
+
+    fn mode_style(&self) -> Style {
+        if self.read_only {
+            yellow()
+        } else {
+            Style::default().fg(self.theme.accent)
+        }
+    }
+
+    fn draw_input(&self, frame: &mut Frame, area: Rect) {
+        let input_title = if self.question.is_some() {
+            " 回答 Agent 的问题 "
+        } else if self.read_only {
+            " 输入（plan（只读）） "
+        } else {
+            " 输入（build） "
+        };
+        let block = Block::new()
+            .borders(Borders::TOP)
+            .border_style(dim())
+            .title(Span::styled(input_title, self.mode_style()))
+            .padding(Padding::horizontal(2));
+        let input_area = block.inner(area);
+        let text = if self.input.is_empty() {
+            Span::styled(
+                if self.question.is_some() {
+                    "输入序号或补充说明"
+                } else {
+                    "输入任务或 /help"
+                },
+                dim(),
+            )
+        } else {
+            Span::raw(self.input.as_str())
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("❯ ", self.mode_style()),
+                text,
+            ]))
+            .block(block)
+            .wrap(Wrap { trim: false }),
+            area,
+        );
+        let cursor_column = self.input.width() + 2;
+        if (!self.running || self.question.is_some())
+            && self.approval.is_none()
+            && input_area.height > 0
+            && cursor_column < usize::from(input_area.width)
+        {
+            frame.set_cursor_position((input_area.x + cursor_column as u16, input_area.y));
+        }
+    }
+
+    fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        let attention = if let Some((info, _)) = &self.approval {
+            let (actions, scope) = match (info.level.as_str(), area.width) {
+                ("read", 0..=53) => ("y 本次 / n 拒绝\nt 任务 / w 工作区 / Ctrl+C 取消", ""),
+                ("read", _) => ("y 本次 / n 拒绝 / t 任务 / w 工作区 / Ctrl+C 取消", ""),
+                _ => ("y 本次 / n 拒绝 / Ctrl+C 取消", " · 写与执行限单次授权"),
+            };
+            Some(format!(
+                "{actions}\n审批：{}（{}）{scope} {}",
+                info.tool, info.level, info.reason
+            ))
+        } else if self.question.is_some() {
+            Some("回答 Agent 的问题：输入序号或补充说明，Enter 提交；Ctrl+C 中止".to_string())
+        } else {
+            None
+        };
+        let gutter = Block::new().padding(Padding::horizontal(2));
+        if let Some(attention) = attention {
+            frame.render_widget(
+                Paragraph::new(Span::styled(attention, yellow()))
+                    .block(gutter)
+                    .wrap(Wrap { trim: true }),
+                area,
+            );
+            return;
+        }
+
+        let key = Style::default().fg(self.theme.accent);
+        let footer = Line::from(vec![
+            Span::raw(self.status.as_str()),
+            Span::styled("   ·   ", dim()),
+            Span::styled("Tab", key),
+            Span::styled(" 模式   ", dim()),
+            Span::styled("Ctrl+C", key),
+            Span::styled(" 中止/退出   ", dim()),
+            Span::styled("PgUp/PgDn", key),
+            Span::styled(" 滚动", dim()),
+        ]);
+        frame.render_widget(Paragraph::new(footer).block(gutter), area);
     }
 
     fn visible_lines_of(&self, source: &[(String, Style)], height: usize) -> Vec<(String, Style)> {
@@ -1689,11 +1757,12 @@ mod tests {
         assert!(cells.contains("build"), "build 模式芯片缺失");
         assert!(cells.contains("输入（build）"), "build 输入提示缺失");
         assert!(cells.contains("就绪"), "状态行缺失");
-        assert!(cells.contains("会话"), "会话面板标题缺失");
+        assert!(cells.contains(MARK[1]), "OwO 标志缺失");
+        assert!(cells.contains("/sessions"), "空会话的历史入口缺失");
         let rows: Vec<&str> = cells.split('\n').collect();
         assert_eq!(rows.len(), 24, "80×24 快照应恰好 24 行");
         assert!(rows[0].contains("○ 空闲"), "模式芯片必须位于标题行");
-        assert!(rows[0].contains("| build"), "build 芯片位于标题行");
+        assert!(rows[0].contains("build · ○ 空闲"), "build 与状态位于标题行");
         assert!(
             rows.iter().any(|r| r.contains("输入（build）")),
             "输入框标题独立成行"
@@ -1742,7 +1811,7 @@ mod tests {
         );
         assert!(rows[29].contains("滚动"), "状态栏位于最后一行");
         assert!(rows.iter().all(|r| !r.ends_with(' ')), "行尾空白必须去除");
-        assert!(rows[0].contains(" | "), "标题行内分隔空格必须保留");
+        assert!(rows[0].contains(" · "), "标题行内应分隔模式和状态");
     }
 
     #[test]
@@ -1755,6 +1824,35 @@ mod tests {
             "中文输入必须连续呈现，实际：{cells}"
         );
         assert!(!cells.contains("你 好"), "不得出现宽字符续格伪影");
+    }
+
+    #[test]
+    fn snapshot_compact_view_keeps_input_and_help() {
+        let app = test_app();
+        let cells = draw_to_buffer(&app, 35, 12);
+        assert!(cells.contains("OwO Agent"));
+        assert!(cells.contains("/help"));
+        assert!(cells.contains("输入（build）"));
+        assert!(!cells.contains(MARK[1]));
+    }
+
+    #[test]
+    fn snapshot_narrow_approval_keeps_choices_visible_with_a_long_reason() {
+        let mut app = test_app();
+        let (responder, _response) = tokio::sync::oneshot::channel();
+        app.approval = Some((
+            ApprovalInfo {
+                tool: "read_file".into(),
+                level: "read".into(),
+                reason: "需要查看工作区文件的详细信息。".repeat(10),
+                ..ApprovalInfo::default()
+            },
+            responder,
+        ));
+        let cells = draw_to_buffer(&app, 35, 12);
+        for action in ["y 本次", "n 拒绝", "t 任务", "w 工作区"] {
+            assert!(cells.contains(action), "{cells}");
+        }
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub const DEFAULT_REPEAT_GUARD_WINDOW: usize = 8;
 pub const DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS: usize = 2;
 /// Default max generic completion-gate firings per turn (`OWO_AGENT_COMPLETION_GATE_MAX_FIRES`, default `1`).
 pub const DEFAULT_COMPLETION_GATE_MAX_FIRES: usize = 1;
+/// Default max green-wrapup firings per turn (`OWO_AGENT_GREEN_WRAPUP_MAX_FIRES`, default `1`).
+pub const DEFAULT_GREEN_WRAPUP_MAX_FIRES: usize = 1;
 /// Default Stage 1 / Stage 2 budget wrap-up thresholds as fractions of `OWO_USAGE_TOKEN_BUDGET`
 /// (`0.60` / `0.80`; override via `OWO_AGENT_BUDGET_WRAPUP_RATIOS`, e.g. `"0.75,0.9"` for code-task harnesses).
 pub const DEFAULT_BUDGET_WRAPUP_RATIOS: (f64, f64) = (0.60, 0.80);
@@ -365,6 +367,11 @@ pub struct AgentConfig {
     /// Opt-in (`OWO_AGENT_PROMPT_ROOTFIX=1`): append concise root-cause fix and contract
     /// preservation principles to `PROMPT_V2` (only effective when `prompt_v2 == true`).
     pub prompt_rootfix: bool,
+    /// Opt-in (`OWO_AGENT_PROMPT_CONVERGE=on|off|1|0|true|false|yes|no`, default `false`):
+    /// append a concise convergence clause to `PROMPT_V2` (locate & reproduce first, minimal
+    /// local edits, no unrequested extra tests/changelogs/temp probe scripts, stop once relevant
+    /// tests pass; only effective when `prompt_v2 == true`).
+    pub prompt_converge: bool,
     /// Enabled by default (`OWO_AGENT_BUDGET_WRAPUP=on|off|1|0|true|false`, default `true`;
     /// unset/empty/unrecognised values keep it ON; set `off`/`0`/`false` to disable):
     /// inject staged wrap-up reminders as usage approaches `OWO_USAGE_TOKEN_BUDGET`
@@ -423,6 +430,18 @@ pub struct AgentConfig {
     /// Opt-in atomic edit rollback + fresh line-numbered context on failed edits
     /// (`OWO_AGENT_EDIT_FRESH_CONTEXT=on|off|1|0|true|false|yes|no`, default `false`).
     pub edit_fresh_context: bool,
+    /// Opt-in post-green-check wrap-up guard
+    /// (`OWO_AGENT_GREEN_WRAPUP=on|off|1|0|true|false|yes|no`, default `false`).
+    /// When ON, once a check/test command exits 0 after the last code-file edit, further tool
+    /// calls are intercepted with a convergence reminder (and hard-stopped past max fires).
+    pub green_wrapup: bool,
+    /// Max green-wrapup reminder firings per turn before hard-stopping tools
+    /// (`OWO_AGENT_GREEN_WRAPUP_MAX_FIRES=1..=3`, default `1`).
+    pub green_wrapup_max_fires: usize,
+    /// Opt-in guard blocking lookup/copying of official upstream PRs, commits, and patches
+    /// (`OWO_AGENT_BLOCK_OFFICIAL_FIX=on|off|1|0|true|false|yes|no`, default `false`).
+    /// Allows ordinary API/language/library documentation and local workspace operations.
+    pub block_official_fix: bool,
 }
 
 impl AgentConfig {
@@ -532,6 +551,9 @@ impl AgentConfig {
         if let Some(value) = env_bool("OWO_AGENT_PROMPT_ROOTFIX") {
             self.prompt_rootfix = value;
         }
+        if let Some(value) = env_bool("OWO_AGENT_PROMPT_CONVERGE") {
+            self.prompt_converge = value;
+        }
         if let Some(value) = env_bool("OWO_AGENT_BUDGET_WRAPUP") {
             self.budget_wrapup = value;
         }
@@ -590,6 +612,15 @@ impl AgentConfig {
         }
         if let Some(value) = env_bool("OWO_AGENT_EDIT_FRESH_CONTEXT") {
             self.edit_fresh_context = value;
+        }
+        if let Some(value) = env_bool("OWO_AGENT_GREEN_WRAPUP") {
+            self.green_wrapup = value;
+        }
+        if let Some(value) = env_usize("OWO_AGENT_GREEN_WRAPUP_MAX_FIRES") {
+            self.green_wrapup_max_fires = value.clamp(1, 3);
+        }
+        if let Some(value) = env_bool("OWO_AGENT_BLOCK_OFFICIAL_FIX") {
+            self.block_official_fix = value;
         }
         self
     }
@@ -672,6 +703,7 @@ impl Default for AgentConfig {
             nudge_soft: false,
             no_progress_skip_blocked: false,
             prompt_rootfix: false,
+            prompt_converge: false,
             budget_wrapup: true,
             budget_wrapup_ratios: DEFAULT_BUDGET_WRAPUP_RATIOS,
             context_trim: false,
@@ -689,6 +721,9 @@ impl Default for AgentConfig {
             completion_gate_max_fires: DEFAULT_COMPLETION_GATE_MAX_FIRES,
             completion_gate_commands: Vec::new(),
             edit_fresh_context: false,
+            green_wrapup: false,
+            green_wrapup_max_fires: DEFAULT_GREEN_WRAPUP_MAX_FIRES,
+            block_official_fix: false,
         }
     }
 }
@@ -1331,6 +1366,56 @@ mod env_limit_tests {
             assert_eq!(cfg.length_salvage_max_continuations, 5);
             assert_eq!(cfg.completion_gate_max_fires, 3);
             assert_eq!(cfg.repeat_guard_nudge, 4);
+        }
+    }
+
+    #[test]
+    fn prompt_converge_green_wrapup_and_block_official_fix_config_env_overrides() {
+        let _guard = AGENT_ENV_LOCK.blocking_lock();
+
+        let defaults = AgentConfig::default();
+        assert!(!defaults.prompt_converge);
+        assert!(!defaults.green_wrapup);
+        assert_eq!(defaults.green_wrapup_max_fires, 1);
+        assert!(!defaults.block_official_fix);
+
+        {
+            let _g1 = EnvVarGuard::set("OWO_AGENT_PROMPT_CONVERGE", Some("on"));
+            let _g2 = EnvVarGuard::set("OWO_AGENT_GREEN_WRAPUP", Some("yes"));
+            let _g3 = EnvVarGuard::set("OWO_AGENT_GREEN_WRAPUP_MAX_FIRES", Some("2"));
+            let _g4 = EnvVarGuard::set("OWO_AGENT_BLOCK_OFFICIAL_FIX", Some("true"));
+            let cfg = AgentConfig::default().with_env_overrides();
+            assert!(cfg.prompt_converge);
+            assert!(cfg.green_wrapup);
+            assert_eq!(cfg.green_wrapup_max_fires, 2);
+            assert!(cfg.block_official_fix);
+        }
+
+        {
+            let _g1 = EnvVarGuard::set("OWO_AGENT_PROMPT_CONVERGE", Some("0"));
+            let _g2 = EnvVarGuard::set("OWO_AGENT_GREEN_WRAPUP", Some("off"));
+            let _g3 = EnvVarGuard::set("OWO_AGENT_GREEN_WRAPUP_MAX_FIRES", Some("99"));
+            let _g4 = EnvVarGuard::set("OWO_AGENT_BLOCK_OFFICIAL_FIX", Some("no"));
+            let cfg = AgentConfig {
+                prompt_converge: true,
+                green_wrapup: true,
+                block_official_fix: true,
+                ..Default::default()
+            }
+            .with_env_overrides();
+            assert!(!cfg.prompt_converge);
+            assert!(!cfg.green_wrapup);
+            assert_eq!(cfg.green_wrapup_max_fires, 3, "max fires clamps to 1..=3");
+            assert!(!cfg.block_official_fix);
+        }
+
+        // Zero / invalid values preserve default.
+        {
+            let _g1 = EnvVarGuard::set("OWO_AGENT_GREEN_WRAPUP_MAX_FIRES", Some("0"));
+            let _g2 = EnvVarGuard::set("OWO_AGENT_BLOCK_OFFICIAL_FIX", Some("maybe"));
+            let cfg = AgentConfig::default().with_env_overrides();
+            assert_eq!(cfg.green_wrapup_max_fires, 1);
+            assert!(!cfg.block_official_fix);
         }
     }
 }

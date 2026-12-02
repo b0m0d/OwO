@@ -1,0 +1,190 @@
+# Cloud release workflow for OwO Agent Windows installer (NSIS + owo CLI + auto-updater manifest).
+name: Release - Windows Installer (OwO Agent)
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Release notes (pipe-separated, optional)'
+        required: false
+        default: ''
+  push:
+    branches:
+      - 'release/**'
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build Windows Installer (x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain (1.97.1)
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: '1.97.1'
+
+      - name: Restore Cargo caches
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ./agent-sdk -> ./agent-sdk/target
+            ./gateway -> ./gateway/target
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent-sdk/desktop/electron/package-lock.json
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prime ONNX Runtime cache
+        working-directory: agent-sdk
+        run: .\scripts\ci-gate.ps1 -Step ort-prime -EnsureOrt -LogDir "$env:RUNNER_TEMP\ci-logs"
+
+      - name: Read Electron package version
+        id: meta
+        working-directory: agent-sdk/desktop/electron
+        run: |
+          $pkg = Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json
+          "version=$($pkg.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Target release version: $($pkg.version)"
+
+      - name: Build release owo-agent.exe and owo.exe
+        working-directory: agent-sdk
+        env:
+          OWO_CI_MIN_FREE_GB: '2'
+          OWO_CI_MAX_USED_PERCENT: '92'
+        run: |
+          $sdk = (Get-Location).Path
+          . .\scripts\resolve-ort.ps1
+          $null = Resolve-OwoOrtEnv -NoDownload
+          . .\scripts\ci-shared.ps1
+          Initialize-CiPath
+          Invoke-CiCargo -Arguments @('build', '--locked', '-p', 'owo-agent-cli', '--release', '--bins') `
+            -Cwd $sdk -TimeoutSec 3600 -HeartbeatSec 30 -Label 'gh-release-cli' -PolicyMode strict
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $agentVer = (& .\target\release\owo-agent.exe --version 2>&1 | Out-String).Trim()
+          $cliVer = (& .\target\release\owo.exe --version 2>&1 | Out-String).Trim()
+          Write-Host "owo-agent: $agentVer"
+          Write-Host "owo cli  : $cliVer"
+          if (-not $cliVer -or $cliVer -ne $agentVer) { throw "CLI/Core version mismatch" }
+          $help = (& .\target\release\owo.exe --help 2>&1 | Out-String)
+          if ($help -notmatch '\btui\b') { throw "owo.exe --help missing tui subcommand" }
+
+      - name: Stage sidecar, CLI launcher, IME gateway, and OwOBot runtime
+        working-directory: agent-sdk
+        env:
+          OWO_CI_MIN_FREE_GB: '2'
+          OWO_CI_MAX_USED_PERCENT: '92'
+        run: |
+          .\scripts\stage-desktop-sidecar.ps1 -Configuration release -NoBuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\stage-ime-gateway.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\stage-owobot.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Electron dependencies and run unit tests
+        working-directory: agent-sdk/desktop/electron
+        run: |
+          npm ci
+          node --test tests/app-updater.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test ../web/tests/update-panel.test.mjs ../web/tests/ui-baseline-restore.test.mjs ../web/tests/model-routing.test.mjs ../web/tests/content-visualization.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows NSIS installer
+        working-directory: agent-sdk/desktop/electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          & .\node_modules\.bin\electron-builder.cmd --win --x64 --publish never --config electron-builder.yml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify bundled binaries and generate latest.json manifest
+        working-directory: agent-sdk
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $distDir = Join-Path (Get-Location).Path "dist\electron"
+          $unpacked = Join-Path $distDir "win-unpacked"
+          $setupExe = Join-Path $distDir "OwO Agent-Setup-$version.exe"
+          if (-not (Test-Path -LiteralPath $setupExe -PathType Leaf)) {
+            throw "Missing built installer: $setupExe"
+          }
+
+          $cliExe = Join-Path $unpacked "resources\cli\owo.exe"
+          $agentExe = Join-Path $unpacked "resources\owo-agent.exe"
+          if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) { throw "Missing bundled cli/owo.exe" }
+          $cliOut = (& $cliExe --version 2>&1 | Out-String).Trim()
+          $agentOut = (& $agentExe --version 2>&1 | Out-String).Trim()
+          if ($cliOut -ne $agentOut) { throw "Bundled owo.exe ($cliOut) != owo-agent.exe ($agentOut)" }
+          $cliHelp = (& $cliExe --help 2>&1 | Out-String)
+          if ($cliHelp -notmatch '\btui\b') { throw "Bundled owo.exe --help missing tui" }
+
+          $vi = (Get-Item -LiteralPath (Join-Path $unpacked "OwO Agent.exe")).VersionInfo
+          Write-Host "Packaged EXE: ProductName=$($vi.ProductName) FileVersion=$($vi.FileVersion)"
+          if ($vi.FileVersion -ne $version) { throw "FileVersion $($vi.FileVersion) != $version" }
+
+          $outDir = Join-Path $env:RUNNER_TEMP "release-out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $outName = "OwO-Agent-Setup-$version-x64.exe"
+          $outExe = Join-Path $outDir $outName
+          Copy-Item -LiteralPath $setupExe -Destination $outExe -Force
+
+          $sha = (Get-FileHash -LiteralPath $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $outExe).Length
+          $releasedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+
+          $rawNotes = "${{ inputs.notes }}"
+          $notesList = if ($rawNotes.Trim()) {
+            @($rawNotes.Split('|') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          } else {
+            @(
+              "安装器内置终端命令 owo，重开 PowerShell / CMD 后输入 owo 进入交互终端、输入 owo tui 打开全屏 TUI",
+              "重复覆盖安装自动复用 PATH 条目，卸载桌面端时自动清理",
+              "模型选择器右侧统一显示积分倍率与 DeepSeek 闲时折扣，并优化用量页面与内置自动更新"
+            )
+          }
+
+          $manifest = [ordered]@{
+            version     = $version
+            released_at = $releasedAt
+            url         = "https://owo.dafeiyu.homes/downloads/$outName"
+            sha256      = $sha
+            size        = [int64]$size
+            notes       = $notesList
+          }
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path $outDir "latest.json"), ($manifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+          [System.IO.File]::WriteAllText((Join-Path $outDir "SHA256SUMS.txt"), "$sha  $outName`n", $utf8NoBom)
+          Write-Host "Release artifact ready: $outExe ($size bytes, sha256=$sha)"
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: owo-agent-windows-v${{ steps.meta.outputs.version }}
+          path: ${{ runner.temp }}/release-out/*
+          retention-days: 30
+          if-no-files-found: error

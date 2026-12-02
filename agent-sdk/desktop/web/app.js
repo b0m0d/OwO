@@ -3790,7 +3790,13 @@ function openModelMenu() {
     const connection = item.custom && customModels.find(model => model.id === id);
     const preset = connection ? ModelRouting.findProviderPreset("", catalog.presets, connection.baseUrl) : item.preset;
     const free = window.OwoProviderPresets?.freeBadge?.(preset || catalog.activePreset, id);
-    return { id, name, tags: free ? [...tags, free] : tags };
+    const pricing = item.custom ? null : (display.pricing?.(id) || null);
+    const modelTags = [...tags];
+    if (pricing?.offPeakDiscount && pricing.badgeText) {
+      modelTags.push({ text: pricing.badgeText, tone: "discount" });
+    }
+    if (free) modelTags.push(free);
+    return { id, name, tags: modelTags, pricing };
   });
   const trigger = $("modelChip");
   const menu = document.createElement("div");
@@ -7555,6 +7561,14 @@ async function boot() {
   syncProjectChip();
   initGlobalStatusBar();
   showAccountTrialPrompt();
+  window.OwoUpdatePanel?.mount?.({
+    updater: window.owo?.updater,
+    openSettings: tab => {
+      setSettingsPageVisible(true);
+      setSettingsTab(tab || "general");
+    },
+    esc,
+  });
   if (await needsSetup()) {
     renderSetupGuide();
     return;
@@ -7567,6 +7581,7 @@ async function boot() {
   else if (!imeTaskRef) await restoreLastSession();
   refreshWorkspaceTrust();
   shellHydrated = true;
+  void accountUsageView?.refresh?.();
 
   // 初始深链要等服务水合/恢复完成再打开，避免面板请求早于授权与 ready。
   applyDeepLink();

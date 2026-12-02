@@ -16,6 +16,19 @@ contextBridge.exposeInMainWorld("owo", {
       return () => ipcRenderer.removeListener("account:state", listener);
     },
   },
+  updater: {
+    status: () => ipcRenderer.invoke("updater:status"),
+    check: () => ipcRenderer.invoke("updater:check"),
+    download: () => ipcRenderer.invoke("updater:download"),
+    install: () => ipcRenderer.invoke("updater:install"),
+    setAutoCheck: enabled => ipcRenderer.invoke("updater:set-auto-check", Boolean(enabled)),
+    openDownload: () => ipcRenderer.invoke("updater:open-download"),
+    onStatus: handler => {
+      const listener = (_event, state) => handler(state);
+      ipcRenderer.on("updater:state", listener);
+      return () => ipcRenderer.removeListener("updater:state", listener);
+    },
+  },
   pendingFeed: () => ipcRenderer.invoke('pet:feed:pending'),
   onOpenFeed: handler => {const fn=(_event,ref)=>handler(ref);ipcRenderer.on('pet:feed:open-run',fn);return ()=>ipcRenderer.removeListener('pet:feed:open-run',fn);},
   onImeSession: handler => { const listener = (_event, ref) => handler(ref); ipcRenderer.on("ime:open-session", listener); return () => ipcRenderer.removeListener("ime:open-session", listener); },

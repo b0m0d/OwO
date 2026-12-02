@@ -67,10 +67,19 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 const { DesktopAccount, OPEN_LINK, SCHEME, readLaunchLink, selectAccountOrigin } = require("./account-session.js");
+const { DesktopUpdater, selectUpdateOrigin } = require("./app-updater.js");
 
 const ACCOUNT_PAGE = path.join(__dirname, "account", "index.html");
 const ACCOUNT_URL = pathToFileURL(ACCOUNT_PAGE).href;
 let desktopAccount = null;
+let desktopUpdater = null;
+let updateCheckTimer = null;
+
+function notifyUpdaterState(state) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("updater:state", state);
+  }
+}
 
 function accountAuthorized() {
   return desktopAccount?.authorized() === true;
@@ -1582,6 +1591,7 @@ function refreshTrayMenu() {
   // 2026-10-31 用户要求对齐 Claude：托盘只保留两项，核心状态只在悬停提示里看。
   const menu = Menu.buildFromTemplate([
     { label: "显示桌面", click: () => showWorkspace() },
+    { label: "检查更新…", click: () => { showWorkspace(); void desktopUpdater?.check({ manual: true }); } },
     { label: "退出", click: () => quitApp() },
   ]);
   tray.setContextMenu(menu);
@@ -1653,6 +1663,15 @@ ipcMain.handle("account:sign-out", () => desktopAccount.signOut());
 ipcMain.handle("account:usage-summary", (_event, days) => desktopAccount.usageSummary(days));
 ipcMain.handle("account:start-trial", () => desktopAccount.startTrial());
 ipcMain.handle("account:take-trial-prompt", () => desktopAccount.takeTrialPrompt());
+
+ipcMain.handle("updater:status", () => (desktopUpdater ? desktopUpdater.status() : null));
+ipcMain.handle("updater:check", () => (desktopUpdater ? desktopUpdater.check({ manual: true }) : null));
+ipcMain.handle("updater:download", () => (desktopUpdater ? desktopUpdater.download() : null));
+ipcMain.handle("updater:install", () => (desktopUpdater ? desktopUpdater.install() : null));
+ipcMain.handle("updater:set-auto-check", (_event, enabled) => (
+  desktopUpdater ? desktopUpdater.setAutoCheck(Boolean(enabled)) : null
+));
+ipcMain.handle("updater:open-download", () => (desktopUpdater ? desktopUpdater.openDownload() : null));
 
 ipcMain.handle("core:get", () => coreState);
 ipcMain.handle("core:restart", async () => {
@@ -2341,6 +2360,23 @@ app.whenReady().then(async () => {
     openExternal: url => shell.openExternal(url),
     onChange: onAccountChange,
   });
+  desktopUpdater = new DesktopUpdater({
+    currentVersion: app.getVersion(),
+    origin: selectUpdateOrigin(app.isPackaged, process.env.OWO_UPDATE_DEV_ORIGIN),
+    userDataDir: app.getPath("userData"),
+    downloadDir: path.join(app.getPath("temp"), "owo-updates"),
+    openExternal: url => shell.openExternal(url),
+    launchInstaller: filePath => {
+      const child = spawn(filePath, [], { detached: true, stdio: "ignore" });
+      child.unref();
+    },
+    onBeforeInstall: () => {
+      shuttingDown = true;
+      killCore();
+      app.quit();
+    },
+    onChange: notifyUpdaterState,
+  });
   try {
     if (app.isPackaged) {
       app.setAsDefaultProtocolClient(SCHEME);
@@ -2362,6 +2398,11 @@ app.whenReady().then(async () => {
   accountReady = true;
   await handleAccountLaunch();
   accountValidation = setInterval(() => { void desktopAccount.validate(); }, 30_000);
+  updateCheckTimer = setTimeout(() => {
+    if (desktopUpdater?.autoCheckEnabled() && !shuttingDown) {
+      void desktopUpdater.check({ manual: false });
+    }
+  }, 8000);
 });
 
 app.on("window-all-closed", () => {
@@ -2375,6 +2416,7 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   shuttingDown = true;
+  clearTimeout(updateCheckTimer);
   clearInterval(accountValidation);
   clearInterval(petWatchdog);
   clearTimeout(petWindowStart);

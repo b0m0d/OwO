@@ -1,5 +1,6 @@
 [package]
 name = "owo-agent-cli"
+default-run = "owo-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -33,8 +34,7 @@ reqwest.workspace = true
 ratatui = "0.29"
 crossterm = "0.28"
 
-# §5.3 TUI 快照测试：宽字符续格识别（unicode-width 与 ratatui 同源，避免宽度口径漂移）。
-[dev-dependencies]
+# 终端布局与 TUI 快照使用相同的显示列宽。
 unicode-width = "0.2"
 
 [[bin]]
@@ -46,4 +46,5 @@ path = "src/main.rs"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
 ] }

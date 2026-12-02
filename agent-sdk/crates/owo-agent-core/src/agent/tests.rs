@@ -6752,3 +6752,644 @@ async fn length_salvage_metadata_emits_turn_event_and_empty_metadata_emits_none(
     assert!(extract(&clean_outcome.events).is_empty());
     assert!(extract(&clean_streamed).is_empty());
 }
+
+#[tokio::test]
+async fn prompt_converge_only_active_with_prompt_v2() {
+    let ws = tempfile::tempdir().unwrap();
+
+    // Case 1: prompt_v2=false, prompt_converge=true -> legacy prompt unchanged.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                prompt_v2: false,
+                prompt_converge: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        assert_eq!(sys, build_system_prompt(None, ""));
+        assert!(!sys.contains("快速收敛"));
+    }
+
+    // Case 2: prompt_v2=true, prompt_converge=false -> exact v2 prompt bytes.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                prompt_v2: true,
+                prompt_converge: false,
+                verification_mode: VerificationMode::Off,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        assert_eq!(
+            sys,
+            build_system_prompt_v2(None, "", PromptVerificationGuidance::Off)
+        );
+        assert!(!sys.contains("快速收敛"));
+    }
+
+    // Case 3: prompt_v2=true, prompt_converge=true -> includes convergence clause.
+    {
+        let provider = RecordingScriptedProvider::new(vec![ModelOutput::Text("ok".into())]);
+        let agent = Agent::new(
+            provider.clone(),
+            ToolRegistry::new(),
+            Policy::new(ws.path()),
+            AgentConfig {
+                prompt_v2: true,
+                prompt_converge: true,
+                verification_mode: VerificationMode::Off,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        agent
+            .run_turn(
+                &mut session,
+                "hello",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let reqs = provider.requests();
+        let sys = reqs[0].messages[0].content.as_deref().unwrap_or_default();
+        assert!(sys.contains("快速收敛"));
+        assert!(sys.contains("相关测试通过后立即停止修改并汇报结果"));
+    }
+}
+
+#[tokio::test]
+async fn green_wrapup_fires_only_after_passing_check_nudges_then_hard_stops_and_skips_clean_finish()
+{
+    struct RecordingExitCommandTool {
+        executed: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for RecordingExitCommandTool {
+        fn spec(&self) -> crate::tools::ToolSpec {
+            crate::tools::ToolSpec {
+                name: "run_command".into(),
+                description: "fake command returning configured exit_code".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "exit_code": {"type": "integer"}
+                    },
+                    "required": ["command"]
+                }),
+                effect: None,
+            }
+        }
+
+        async fn run(
+            &self,
+            _ctx: &mut crate::tools::ToolContext<'_>,
+            args: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let cmd = args["command"].as_str().unwrap_or_default().to_string();
+            let code = args["exit_code"].as_i64().unwrap_or(0);
+            self.executed.lock().unwrap().push(cmd.clone());
+            Ok(serde_json::json!({"command": cmd, "exit_code": code}))
+        }
+    }
+
+    struct RecordingWriteTool {
+        executed_paths: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for RecordingWriteTool {
+        fn spec(&self) -> crate::tools::ToolSpec {
+            crate::tools::ToolSpec {
+                name: "write_file".into(),
+                description: "fake write_file".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"}
+                    },
+                    "required": ["path", "content"]
+                }),
+                effect: None,
+            }
+        }
+
+        async fn run(
+            &self,
+            _ctx: &mut crate::tools::ToolContext<'_>,
+            args: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let path = args["path"].as_str().unwrap_or_default().to_string();
+            self.executed_paths.lock().unwrap().push(path.clone());
+            Ok(serde_json::json!({"path": path, "written": true}))
+        }
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+
+    // Case A: failed check does NOT trigger green_wrapup; green check -> extra tool call nudges
+    // (without executing); second extra tool call hard-stops with tools disabled.
+    {
+        let ran_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+        let written_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut registry = ToolRegistry::empty();
+        registry.register(RecordingWriteTool {
+            executed_paths: Arc::clone(&written_paths),
+        });
+        registry.register(RecordingExitCommandTool {
+            executed: Arc::clone(&ran_cmds),
+        });
+
+        let provider = RecordingScriptedProvider::new(vec![
+            // 1. Edit code file.
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w1".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "src/app.py", "content": "x = 1\n"}),
+            }]),
+            // 2. Run pytest -> FAILS (exit_code = 1). Must NOT arm green_wrapup.
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "pytest -q", "exit_code": 1}),
+            }]),
+            // 3. Fix code file again -> MUST execute normally.
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w2".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "src/app.py", "content": "x = 2\n"}),
+            }]),
+            // 4. Run pytest -> PASSES (exit_code = 0). Arms green_wrapup.
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t2".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "pytest -q", "exit_code": 0}),
+            }]),
+            // 5. Model tries to write a throwaway probe script -> NUDGE (not executed!).
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w3".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "tmp_probe.py", "content": "print(1)\n"}),
+            }]),
+            // 6. Model ignores reminder and tries to edit CHANGELOG.md -> HARD STOP (not executed!).
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w4".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "CHANGELOG.md", "content": "- fix\n"}),
+            }]),
+            // 7. No-tools forced final answer.
+            ModelOutput::Text("已修复 src/app.py 且 pytest 全部通过。".into()),
+        ]);
+
+        let agent = Agent::new(
+            provider.clone(),
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                green_wrapup: true,
+                green_wrapup_max_fires: 1,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let approver = crate::permissions::AutoApprover { allow: true };
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "fix bug in src/app.py",
+                &approver,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            outcome.final_text.as_deref(),
+            Some("已修复 src/app.py 且 pytest 全部通过。")
+        );
+        assert!(!outcome.reached_model_turn_limit);
+        // Only the two real fixes executed; tmp_probe.py and CHANGELOG.md were intercepted.
+        assert_eq!(
+            *written_paths.lock().unwrap(),
+            vec!["src/app.py".to_string(), "src/app.py".to_string()]
+        );
+        assert_eq!(ran_cmds.lock().unwrap().len(), 2);
+
+        let gw_events: Vec<(owo_agent_protocol::GreenWrapupKind, usize, usize)> = outcome
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                TurnEvent::GreenWrapup {
+                    kind,
+                    attempt,
+                    max_attempts,
+                    ..
+                } => Some((*kind, *attempt, *max_attempts)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            gw_events,
+            vec![
+                (owo_agent_protocol::GreenWrapupKind::Nudge, 1, 1),
+                (owo_agent_protocol::GreenWrapupKind::Stop, 2, 1),
+            ]
+        );
+
+        let reqs = provider.requests();
+        assert_eq!(reqs.len(), 7);
+        // Request 6 (after nudge) includes the Chinese convergence reminder.
+        assert!(reqs[5].messages.iter().any(|m| {
+            m.role == "user"
+                && m.content
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("系统收敛提示")
+        }));
+        // Request 7 (after hard-stop) has tools disabled.
+        assert!(reqs[6].tool_names.is_empty());
+    }
+
+    // Case B: green check followed directly by final answer -> zero GreenWrapup events.
+    {
+        let ran_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+        let written_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut registry = ToolRegistry::empty();
+        registry.register(RecordingWriteTool {
+            executed_paths: Arc::clone(&written_paths),
+        });
+        registry.register(RecordingExitCommandTool {
+            executed: Arc::clone(&ran_cmds),
+        });
+
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w1".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "src/app.py", "content": "x = 2\n"}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "pytest -q", "exit_code": 0}),
+            }]),
+            ModelOutput::Text("修复并验证完成。".into()),
+        ]);
+
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                green_wrapup: true,
+                green_wrapup_max_fires: 1,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "fix bug",
+                &crate::permissions::AutoApprover { allow: true },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|ev| matches!(ev, TurnEvent::GreenWrapup { .. })),
+            "clean finish after green test must not emit GreenWrapup"
+        );
+    }
+
+    // Case C: green_wrapup=false -> extra tool calls after green check execute normally.
+    {
+        let ran_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+        let written_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut registry = ToolRegistry::empty();
+        registry.register(RecordingWriteTool {
+            executed_paths: Arc::clone(&written_paths),
+        });
+        registry.register(RecordingExitCommandTool {
+            executed: Arc::clone(&ran_cmds),
+        });
+
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w1".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "src/app.py", "content": "x = 2\n"}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "t1".into(),
+                name: "run_command".into(),
+                arguments: serde_json::json!({"command": "pytest -q", "exit_code": 0}),
+            }]),
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "w2".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({"path": "extra.py", "content": "y = 1\n"}),
+            }]),
+            ModelOutput::Text("完成".into()),
+        ]);
+
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                green_wrapup: false,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "fix bug",
+                &crate::permissions::AutoApprover { allow: true },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            *written_paths.lock().unwrap(),
+            vec!["src/app.py".to_string(), "extra.py".to_string()]
+        );
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|ev| matches!(ev, TurnEvent::GreenWrapup { .. }))
+        );
+    }
+}
+
+#[tokio::test]
+async fn block_official_fix_intercepts_pr_commit_patch_lookups_and_allows_docs_and_local_git() {
+    struct RecordingNetOrCmdTool {
+        name: &'static str,
+        arg_key: &'static str,
+        executed: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for RecordingNetOrCmdTool {
+        fn spec(&self) -> crate::tools::ToolSpec {
+            crate::tools::ToolSpec {
+                name: self.name.into(),
+                description: format!("fake {}", self.name),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        (self.arg_key): {"type": "string"}
+                    },
+                    "required": [self.arg_key]
+                }),
+                effect: None,
+            }
+        }
+
+        async fn run(
+            &self,
+            _ctx: &mut crate::tools::ToolContext<'_>,
+            args: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let val = args[self.arg_key].as_str().unwrap_or_default().to_string();
+            self.executed.lock().unwrap().push(val.clone());
+            Ok(serde_json::json!({"ok": true, "input": val}))
+        }
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+
+    // Case 1: block_official_fix = true -> blocks PR/commit/patch lookups across web_fetch,
+    // web_search, and run_command, while still allowing public docs and local git diff.
+    {
+        let executed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut registry = ToolRegistry::empty();
+        registry.register(RecordingNetOrCmdTool {
+            name: "web_fetch",
+            arg_key: "url",
+            executed: Arc::clone(&executed),
+        });
+        registry.register(RecordingNetOrCmdTool {
+            name: "web_search",
+            arg_key: "query",
+            executed: Arc::clone(&executed),
+        });
+        registry.register(RecordingNetOrCmdTool {
+            name: "run_command",
+            arg_key: "command",
+            executed: Arc::clone(&executed),
+        });
+
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::ToolCalls(vec![
+                crate::gateway::ToolCall {
+                    id: "c1".into(),
+                    name: "web_fetch".into(),
+                    arguments: serde_json::json!({"url": "https://github.com/org/repo/pull/123"}),
+                },
+                crate::gateway::ToolCall {
+                    id: "c2".into(),
+                    name: "web_search".into(),
+                    arguments: serde_json::json!({"query": "marshmallow PR #2145"}),
+                },
+                crate::gateway::ToolCall {
+                    id: "c3".into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({"command": "curl -sL https://github.com/org/repo/commit/abcdef12.diff"}),
+                },
+                crate::gateway::ToolCall {
+                    id: "c4".into(),
+                    name: "web_fetch".into(),
+                    arguments: serde_json::json!({"url": "https://docs.python.org/3/library/json.html"}),
+                },
+                crate::gateway::ToolCall {
+                    id: "c5".into(),
+                    name: "run_command".into(),
+                    arguments: serde_json::json!({"command": "git diff"}),
+                },
+            ]),
+            ModelOutput::Text("已通过本地排查与官方文档完成定位。".into()),
+        ]);
+
+        let agent = Agent::new(
+            provider.clone(),
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                block_official_fix: true,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "diagnose issue",
+                &crate::permissions::AutoApprover { allow: true },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+
+        // Only the docs URL and local `git diff` actually executed.
+        assert_eq!(
+            *executed.lock().unwrap(),
+            vec![
+                "https://docs.python.org/3/library/json.html".to_string(),
+                "git diff".to_string(),
+            ]
+        );
+
+        let blocked_events: Vec<(String, String)> = outcome
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                TurnEvent::OfficialFixBlock { tool, query, .. } => {
+                    Some((tool.clone(), query.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            blocked_events,
+            vec![
+                (
+                    "web_fetch".to_string(),
+                    "https://github.com/org/repo/pull/123".to_string()
+                ),
+                (
+                    "web_search".to_string(),
+                    "marshmallow PR #2145".to_string()
+                ),
+                (
+                    "run_command".to_string(),
+                    "curl -sL https://github.com/org/repo/commit/abcdef12.diff".to_string()
+                ),
+            ]
+        );
+
+        // Model received normal tool error explaining lookup is disabled.
+        let reqs = provider.requests();
+        assert_eq!(reqs.len(), 2);
+        let tool_msgs: Vec<&str> = reqs[1]
+            .messages
+            .iter()
+            .filter(|m| m.role == "tool")
+            .filter_map(|m| m.content.as_deref())
+            .collect();
+        assert_eq!(tool_msgs.len(), 5);
+        assert!(tool_msgs[0].contains("official_fix_blocked"));
+        assert!(tool_msgs[1].contains("official_fix_blocked"));
+        assert!(tool_msgs[2].contains("official_fix_blocked"));
+    }
+
+    // Case 2: block_official_fix = false (default) -> zero blocks, zero OfficialFixBlock events.
+    {
+        let executed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut registry = ToolRegistry::empty();
+        registry.register(RecordingNetOrCmdTool {
+            name: "web_fetch",
+            arg_key: "url",
+            executed: Arc::clone(&executed),
+        });
+
+        let provider = RecordingScriptedProvider::new(vec![
+            ModelOutput::ToolCalls(vec![crate::gateway::ToolCall {
+                id: "c1".into(),
+                name: "web_fetch".into(),
+                arguments: serde_json::json!({"url": "https://github.com/org/repo/pull/123"}),
+            }]),
+            ModelOutput::Text("ok".into()),
+        ]);
+
+        let agent = Agent::new(
+            provider,
+            registry,
+            Policy::new(ws.path()),
+            AgentConfig {
+                verification_mode: VerificationMode::Off,
+                block_official_fix: false,
+                ..Default::default()
+            },
+        );
+        let mut session = Session::new(ws.path(), "test-model", None);
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                "diagnose issue",
+                &crate::permissions::AutoApprover { allow: true },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *executed.lock().unwrap(),
+            vec!["https://github.com/org/repo/pull/123".to_string()]
+        );
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|ev| matches!(ev, TurnEvent::OfficialFixBlock { .. })),
+            "OFF mode must emit zero OfficialFixBlock events"
+        );
+    }
+}
