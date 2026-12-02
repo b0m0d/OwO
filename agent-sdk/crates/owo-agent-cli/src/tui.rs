@@ -1216,6 +1216,14 @@ impl TuiApp {
                 self.flush_streaming();
                 self.push_line(format!("  ↻（截断抢救：{message}）"), yellow());
             }
+            SseEvent::GreenWrapup { message, .. } => {
+                self.flush_streaming();
+                self.push_line(format!("  ✓（收敛收尾：{message}）"), yellow());
+            }
+            SseEvent::OfficialFixBlock { tool, reason, .. } => {
+                self.flush_streaming();
+                self.push_line(format!("  ⚠（补丁拦截/{tool}：{reason}）"), yellow());
+            }
             SseEvent::PermissionRequest { .. } => {}
             SseEvent::PermissionResolved { .. } => {}
             SseEvent::UserQuestion { .. } => {}
