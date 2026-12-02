@@ -239,12 +239,7 @@ pub fn build_system_prompt_v2(
     rules: &str,
     verification: PromptVerificationGuidance,
 ) -> String {
-    build_system_prompt_v2_with_flags(
-        configured,
-        rules,
-        verification,
-        PromptV2Options::default(),
-    )
+    build_system_prompt_v2_with_flags(configured, rules, verification, PromptV2Options::default())
 }
 
 /// Opt-in (`OWO_AGENT_PROMPT_V2=1` + `OWO_AGENT_PROMPT_ROOTFIX=1`) 结构化静态系统提示词：

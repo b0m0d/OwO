@@ -1601,10 +1601,7 @@ mod turn_failed_completion_status_tests {
         assert_eq!(block_json["type"], "official_fix_block");
         assert_eq!(block_json["tool"], "web_fetch");
         assert_eq!(block_json["reason"], "blocked GitHub pull request URL");
-        assert_eq!(
-            block_json["query"],
-            "https://github.com/org/repo/pull/123"
-        );
+        assert_eq!(block_json["query"], "https://github.com/org/repo/pull/123");
         let restored_block: SseEvent = serde_json::from_value(block_json).unwrap();
         match restored_block {
             SseEvent::OfficialFixBlock {

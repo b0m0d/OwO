@@ -81,8 +81,7 @@ pub fn list_flows(data_root: &Path) -> Result<FlowListing, String> {
 
 /// 宽松解析：serde 失败给出可读错误（不 panic、不吞）。
 pub fn parse_flow_document(raw: &str) -> Result<FlowDocument, String> {
-    serde_json::from_str::<FlowDocument>(raw)
-        .map_err(|error| format!("流文档 JSON 无效：{error}"))
+    serde_json::from_str::<FlowDocument>(raw).map_err(|error| format!("流文档 JSON 无效：{error}"))
 }
 
 /// 保存（upsert）：版本自增 = 已存 version + 1（不存在则 1）；
@@ -98,8 +97,7 @@ pub fn save_flow(data_root: &Path, doc: &FlowDocument) -> Result<FlowDocument, S
         .unwrap_or(1);
     let mut saved = doc.clone();
     saved.version = next_version;
-    let raw = serde_json::to_string_pretty(&saved)
-        .map_err(|e| format!("序列化流文档失败：{e}"))?;
+    let raw = serde_json::to_string_pretty(&saved).map_err(|e| format!("序列化流文档失败：{e}"))?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, raw.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("落盘失败：{e}"))?;
@@ -142,7 +140,10 @@ mod tests {
                 kind: NodeKind::Input,
                 title: None,
                 inputs: vec![],
-                outputs: vec![PortDef { name: "v".into(), ty: "text".into() }],
+                outputs: vec![PortDef {
+                    name: "v".into(),
+                    ty: "text".into(),
+                }],
                 params: serde_json::json!({}),
                 position: None,
             }],
@@ -162,7 +163,10 @@ mod tests {
         let first = save_flow(root, &sample_doc("demo")).unwrap();
         assert_eq!(first.version, 1);
         let second = save_flow(root, &sample_doc("demo")).unwrap();
-        assert_eq!(second.version, 2, "客户端传入的 version 必须被服务端自增覆盖");
+        assert_eq!(
+            second.version, 2,
+            "客户端传入的 version 必须被服务端自增覆盖"
+        );
         // 无 .tmp 残留。
         let leftovers: Vec<_> = std::fs::read_dir(flows_dir(root))
             .unwrap()
@@ -170,7 +174,10 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .filter(|n| n.ends_with(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "原子写不应留下 tmp 残留：{leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "原子写不应留下 tmp 残留：{leftovers:?}"
+        );
         // 删除后列表为空。
         assert!(delete_flow(root, "demo").unwrap());
         assert!(list_flows(root).unwrap().flows.is_empty());
@@ -178,7 +185,15 @@ mod tests {
 
     #[test]
     fn invalid_ids_are_rejected_including_reserved_run() {
-        for bad in ["", "run", "1abc", "UPPER", "has space", "中文", &"x".repeat(65)] {
+        for bad in [
+            "",
+            "run",
+            "1abc",
+            "UPPER",
+            "has space",
+            "中文",
+            &"x".repeat(65),
+        ] {
             assert!(validate_flow_id(bad).is_err(), "{bad:?} 不应通过");
         }
         assert!(validate_flow_id("seg-demo-01").is_ok());
@@ -193,6 +208,11 @@ mod tests {
         std::fs::write(flows_dir(root).join("bad.json"), "not json").unwrap();
         let listing = list_flows(root).unwrap();
         assert_eq!(listing.flows.len(), 1);
-        assert_eq!(listing.broken.len(), 1, "损坏文件必须如实上报：{:?}", listing.broken);
+        assert_eq!(
+            listing.broken.len(),
+            1,
+            "损坏文件必须如实上报：{:?}",
+            listing.broken
+        );
     }
 }

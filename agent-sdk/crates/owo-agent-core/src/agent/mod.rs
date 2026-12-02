@@ -62,9 +62,9 @@ pub use config::{
     BudgetWrapupStage, ToolProfile, TurnExecutionOptions, VerificationMode,
     BUDGET_EXHAUSTED_MARKER, CHAT_MODE_TOOLS, DEFAULT_AUTO_COMPACT_PCT,
     DEFAULT_BUDGET_WRAPUP_RATIOS, DEFAULT_COMPLETION_GATE_MAX_FIRES,
-    DEFAULT_GREEN_WRAPUP_MAX_FIRES, DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS, DEFAULT_REPEAT_GUARD_NUDGE,
-    DEFAULT_REPEAT_GUARD_STOP, DEFAULT_REPEAT_GUARD_WINDOW, DEFAULT_TRIM_KEEP_RECENT,
-    DEFAULT_TRIM_MAX_CHARS, DEFAULT_TRIM_STUB_AFTER,
+    DEFAULT_GREEN_WRAPUP_MAX_FIRES, DEFAULT_LENGTH_SALVAGE_MAX_CONTINUATIONS,
+    DEFAULT_REPEAT_GUARD_NUDGE, DEFAULT_REPEAT_GUARD_STOP, DEFAULT_REPEAT_GUARD_WINDOW,
+    DEFAULT_TRIM_KEEP_RECENT, DEFAULT_TRIM_MAX_CHARS, DEFAULT_TRIM_STUB_AFTER,
 };
 
 /// 达到最大回合数后的收尾指令：不再调用工具，强制产出可见结论
@@ -1049,11 +1049,10 @@ impl Agent {
         if !self.config.compaction_enabled {
             return Ok(None);
         }
-        let auto_trigger_budget = self.config.auto_compact_pct.map(|pct| {
-            ((self.config.token_budget as f64) * pct)
-                .floor()
-                .max(1.0) as usize
-        });
+        let auto_trigger_budget = self
+            .config
+            .auto_compact_pct
+            .map(|pct| ((self.config.token_budget as f64) * pct).floor().max(1.0) as usize);
         if self.config.compaction_v2 {
             let estimated = estimate_tokens_with_tools(messages, tools);
             let over_limit = match auto_trigger_budget {

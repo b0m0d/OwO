@@ -574,8 +574,8 @@ impl AgentConfig {
         if let Some(value) = env_usize("OWO_AGENT_TRIM_MAX_CHARS") {
             self.trim_max_chars = value.max(256);
         }
-        if let Some(pct_opt) = env_value("OWO_AGENT_AUTO_COMPACT_PCT")
-            .and_then(|raw| parse_auto_compact_pct(&raw))
+        if let Some(pct_opt) =
+            env_value("OWO_AGENT_AUTO_COMPACT_PCT").and_then(|raw| parse_auto_compact_pct(&raw))
         {
             self.auto_compact_pct = pct_opt;
         }

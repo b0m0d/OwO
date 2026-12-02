@@ -106,11 +106,7 @@ pub(super) fn extract_modified_paths_from_tool_call(name: &str, args: &Value) ->
             };
             let mut paths = Vec::new();
             for line in patch.lines() {
-                for prefix in [
-                    "*** Update File: ",
-                    "*** Add File: ",
-                    "*** Delete File: ",
-                ] {
+                for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
                     if let Some(rest) = line.strip_prefix(prefix) {
                         let norm = normalize_rel_path(rest);
                         if !norm.is_empty() {

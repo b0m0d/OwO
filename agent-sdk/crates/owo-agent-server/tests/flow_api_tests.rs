@@ -165,10 +165,11 @@ async fn flows_crud_roundtrip_and_validation_gate() {
     let (status, errors) = call(&state, "POST", "/flows", Some(&bad)).await;
     assert_eq!(status, 422, "非法流必须 422：{errors}");
     assert!(
-        errors["errors"].as_array().unwrap().iter().any(|e| e
-            .as_str()
-            .unwrap_or("")
-            .contains("类型不相容")),
+        errors["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str().unwrap_or("").contains("类型不相容")),
         "应报告类型错误：{errors}"
     );
     let (status, _) = call(&state, "GET", "/flows/bad-flow", None).await;
@@ -207,10 +208,7 @@ async fn flow_run_executes_nodes_streams_events_and_writes_artifacts() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert_eq!(
-        summary["ok"], true,
-        "三节点链应全绿：{summary}"
-    );
+    assert_eq!(summary["ok"], true, "三节点链应全绿：{summary}");
     assert_eq!(summary["succeeded"], 3);
     assert_eq!(summary["failed"], 0);
     assert_eq!(summary["skipped"], 0);
@@ -224,13 +222,22 @@ async fn flow_run_executes_nodes_streams_events_and_writes_artifacts() {
         .join("content.json");
     let saved = std::fs::read_to_string(&artifact)
         .unwrap_or_else(|e| panic!("工件应落盘 {}：{e}", artifact.display()));
-    assert!(saved.contains("\"count\": 2"), "工件内容应来自模型输出：{saved}");
+    assert!(
+        saved.contains("\"count\": 2"),
+        "工件内容应来自模型输出：{saved}"
+    );
 
     // run 级 SSE：历史重放应包含全部节点事件与终态帧。
     let sse = sse_history(&state, &run_id).await;
     assert!(sse.contains("node_running"), "SSE 应含 node_running：{sse}");
-    assert!(sse.contains("node_succeeded"), "SSE 应含 node_succeeded：{sse}");
-    assert!(sse.contains("flow_finished"), "SSE 应含 flow_finished：{sse}");
+    assert!(
+        sse.contains("node_succeeded"),
+        "SSE 应含 node_succeeded：{sse}"
+    );
+    assert!(
+        sse.contains("flow_finished"),
+        "SSE 应含 flow_finished：{sse}"
+    );
 
     // 未知 run → 404（路由在、资源不在）。
     let (status, _) = call(&state, "GET", "/flows/run/no-such-run", None).await;

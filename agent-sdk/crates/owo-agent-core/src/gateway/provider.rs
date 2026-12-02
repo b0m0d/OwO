@@ -1024,7 +1024,9 @@ impl OpenAiCompatibleProvider {
                         ),
                     });
                     let msgs = working_messages.get_or_insert_with(|| messages.to_vec());
-                    msgs.push(ChatMessage::user(LENGTH_SALVAGE_TOOL_RETRY_NOTE.to_string()));
+                    msgs.push(ChatMessage::user(
+                        LENGTH_SALVAGE_TOOL_RETRY_NOTE.to_string(),
+                    ));
                 }
                 StreamOnceOutcome::LengthTruncatedText {
                     partial_text,
@@ -1664,10 +1666,7 @@ mod stream_wait_contract_tests {
 
     async fn spawn_sse_sequence_server(
         bodies: Vec<String>,
-    ) -> (
-        std::net::SocketAddr,
-        tokio::task::JoinHandle<Vec<String>>,
-    ) {
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
@@ -1715,7 +1714,11 @@ mod stream_wait_contract_tests {
             .await
             .expect("complete tool call JSON must be salvaged when finish_reason=length");
         let requests = handle.await.unwrap();
-        assert_eq!(requests.len(), 1, "complete tool call needs no continuation");
+        assert_eq!(
+            requests.len(),
+            1,
+            "complete tool call needs no continuation"
+        );
         assert_eq!(observed.metadata.length_salvage.len(), 1);
         assert_eq!(
             observed.metadata.length_salvage[0].kind,
@@ -1850,7 +1853,9 @@ mod stream_wait_contract_tests {
             .expect("truncated text should continue and merge");
         let requests = handle.await.unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(matches!(observed.output, ModelOutput::Text(ref t) if t == "第一部分，第二部分完成。"));
+        assert!(
+            matches!(observed.output, ModelOutput::Text(ref t) if t == "第一部分，第二部分完成。")
+        );
         assert_eq!(streamed, "第一部分，第二部分完成。");
         assert_eq!(observed.metadata.length_salvage.len(), 1);
         assert_eq!(

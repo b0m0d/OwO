@@ -5566,7 +5566,8 @@ fn trim_tiered_truncation_stubs_stale_reads_preserves_recent_errors_and_cas_and_
         make_call("c1", "read_file", serde_json::json!({"path": "src/a.py"})),
         ChatMessage::tool(
             "c1".into(),
-            serde_json::json!({"path": "src/a.py", "content": big_body, "sha256": "h1"}).to_string(),
+            serde_json::json!({"path": "src/a.py", "content": big_body, "sha256": "h1"})
+                .to_string(),
         ),
         // Turn 2 (error result -> NEVER trimmed)
         make_call("c2", "run_command", serde_json::json!({"command": "bad"})),
@@ -5621,7 +5622,10 @@ fn trim_tiered_truncation_stubs_stale_reads_preserves_recent_errors_and_cas_and_
     // KV-cache stability: running trim again with same messages mutates ZERO entries.
     let snapshot = messages.clone();
     let changed_again = context_trim::trim_old_tool_results(&mut messages, &[], cfg);
-    assert_eq!(changed_again, 0, "trimmed entries must stay byte-stable across requests");
+    assert_eq!(
+        changed_again, 0,
+        "trimmed entries must stay byte-stable across requests"
+    );
     for (a, b) in snapshot.iter().zip(messages.iter()) {
         assert_eq!(a.content, b.content);
     }
@@ -5664,7 +5668,10 @@ fn trim_off_matches_legacy_aging_identically() {
 
     assert_eq!(cfg_off_msgs.len(), legacy_msgs.len());
     for (a, b) in cfg_off_msgs.iter().zip(legacy_msgs.iter()) {
-        assert_eq!(a.content, b.content, "OFF mode must match legacy aging byte-for-byte");
+        assert_eq!(
+            a.content, b.content,
+            "OFF mode must match legacy aging byte-for-byte"
+        );
     }
 }
 
@@ -5672,7 +5679,10 @@ fn trim_off_matches_legacy_aging_identically() {
 fn trim_integrates_with_batched_and_on_pressure_aging_policies() {
     let big = "A".repeat(4_000);
     let build_msgs = || {
-        let mut msgs = vec![ChatMessage::system("sys".into()), ChatMessage::user("u".into())];
+        let mut msgs = vec![
+            ChatMessage::system("sys".into()),
+            ChatMessage::user("u".into()),
+        ];
         for idx in 0..6 {
             let id = format!("t{idx}");
             msgs.push(ChatMessage::assistant_tool_calls(vec![
@@ -5733,7 +5743,10 @@ fn trim_integrates_with_batched_and_on_pressure_aging_policies() {
             token_budget: 60_000,
         },
     );
-    assert_eq!(changed_batched, 0, "Batched policy quantizes cutoff to stride multiples");
+    assert_eq!(
+        changed_batched, 0,
+        "Batched policy quantizes cutoff to stride multiples"
+    );
 }
 
 #[tokio::test]
@@ -5777,7 +5790,10 @@ async fn auto_compact_triggers_at_configured_pct_and_falls_back_deterministicall
         ChatMessage::tool("c2".into(), "recent ok".into()),
     ];
     let before_tokens = estimate_tokens(&messages);
-    assert!(before_tokens >= 1_700 && before_tokens <= 2_500, "{before_tokens}");
+    assert!(
+        before_tokens >= 1_700 && before_tokens <= 2_500,
+        "{before_tokens}"
+    );
 
     let agent = Agent::new(
         Arc::new(FailingSummaryProvider),
@@ -5794,16 +5810,18 @@ async fn auto_compact_triggers_at_configured_pct_and_falls_back_deterministicall
         .maybe_compact_with_tools(&mut messages, &[], &[], "sess-ac-1", false)
         .await
         .expect("deterministic fallback must succeed instead of failing");
-    assert!(summary.is_some(), "auto-compact fallback must fire at >= 85%");
+    assert!(
+        summary.is_some(),
+        "auto-compact fallback must fire at >= 85%"
+    );
     assert!(
         estimate_tokens(&messages) < before_tokens,
         "deterministic trimming/dropping must reduce estimated tokens"
     );
 
     // Also test when summarising model returns a still-oversized summary -> fallback trims/drops.
-    let huge_summary_provider = RecordingScriptedProvider::new(vec![ModelOutput::Text(
-        "摘要".repeat(3_000),
-    )]);
+    let huge_summary_provider =
+        RecordingScriptedProvider::new(vec![ModelOutput::Text("摘要".repeat(3_000))]);
     let agent2 = Agent::new(
         huge_summary_provider,
         ToolRegistry::empty(),
@@ -6076,23 +6094,35 @@ async fn repeat_guard_nudges_then_hard_stops_with_forced_final_answer_and_events
     assert_eq!(
         rg_events,
         vec![
-            (owo_agent_protocol::RepeatGuardKind::Nudge, "probe_a".into(), 2),
-            (owo_agent_protocol::RepeatGuardKind::Stop, "probe_a".into(), 4),
+            (
+                owo_agent_protocol::RepeatGuardKind::Nudge,
+                "probe_a".into(),
+                2
+            ),
+            (
+                owo_agent_protocol::RepeatGuardKind::Stop,
+                "probe_a".into(),
+                4
+            ),
         ]
     );
     // Verify Chinese nudge was injected after 2nd call (visible in 3rd request)
     let seen = provider.seen_messages();
     assert_eq!(seen.len(), 5);
     assert!(
-        seen[2]
-            .iter()
-            .any(|m| m.role == "user" && m.content.as_deref().unwrap_or("").contains("重复调用工具 probe_a 2 次")),
+        seen[2].iter().any(|m| m.role == "user"
+            && m.content
+                .as_deref()
+                .unwrap_or("")
+                .contains("重复调用工具 probe_a 2 次")),
         "3rd model request must include Chinese repeat-guard nudge"
     );
     assert!(
-        seen[4]
-            .iter()
-            .any(|m| m.role == "user" && m.content.as_deref().unwrap_or("").contains("已停止继续执行工具")),
+        seen[4].iter().any(|m| m.role == "user"
+            && m.content
+                .as_deref()
+                .unwrap_or("")
+                .contains("已停止继续执行工具")),
         "final no-tools request must include hard-stop wrap-up instruction"
     );
 }
@@ -6292,9 +6322,9 @@ async fn completion_gate_fires_once_after_code_edit_without_check_and_passes_aft
     let seen = provider.seen_messages();
     assert_eq!(seen.len(), 4);
     assert!(
-        seen[2]
-            .iter()
-            .any(|m| m.role == "user" && m.content.as_deref().unwrap_or("").contains("系统完成检查")),
+        seen[2].iter().any(
+            |m| m.role == "user" && m.content.as_deref().unwrap_or("").contains("系统完成检查")
+        ),
         "3rd model request must include completion gate reminder"
     );
 }
@@ -7043,11 +7073,7 @@ async fn green_wrapup_fires_only_after_passing_check_nudges_then_hard_stops_and_
         assert_eq!(reqs.len(), 7);
         // Request 6 (after nudge) includes the Chinese convergence reminder.
         assert!(reqs[5].messages.iter().any(|m| {
-            m.role == "user"
-                && m.content
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("系统收敛提示")
+            m.role == "user" && m.content.as_deref().unwrap_or("").contains("系统收敛提示")
         }));
         // Request 7 (after hard-stop) has tools disabled.
         assert!(reqs[6].tool_names.is_empty());
@@ -7166,12 +7192,10 @@ async fn green_wrapup_fires_only_after_passing_check_nudges_then_hard_stops_and_
             *written_paths.lock().unwrap(),
             vec!["src/app.py".to_string(), "extra.py".to_string()]
         );
-        assert!(
-            !outcome
-                .events
-                .iter()
-                .any(|ev| matches!(ev, TurnEvent::GreenWrapup { .. }))
-        );
+        assert!(!outcome
+            .events
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::GreenWrapup { .. })));
     }
 }
 
@@ -7313,10 +7337,7 @@ async fn block_official_fix_intercepts_pr_commit_patch_lookups_and_allows_docs_a
                     "web_fetch".to_string(),
                     "https://github.com/org/repo/pull/123".to_string()
                 ),
-                (
-                    "web_search".to_string(),
-                    "marshmallow PR #2145".to_string()
-                ),
+                ("web_search".to_string(), "marshmallow PR #2145".to_string()),
                 (
                     "run_command".to_string(),
                     "curl -sL https://github.com/org/repo/commit/abcdef12.diff".to_string()

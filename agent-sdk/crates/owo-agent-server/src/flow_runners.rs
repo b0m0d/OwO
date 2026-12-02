@@ -38,7 +38,12 @@ impl ServerFlowRunner {
         run_dir: PathBuf,
         handle: tokio::runtime::Handle,
     ) -> Self {
-        Self { provider, model_override, run_dir, handle }
+        Self {
+            provider,
+            model_override,
+            run_dir,
+            handle,
+        }
     }
 
     fn outputs_dir(&self) -> PathBuf {
@@ -175,7 +180,12 @@ impl ServerFlowRunner {
             .params
             .get("values")
             .and_then(Value::as_object)
-            .ok_or_else(|| format!("input 节点 {} 缺少 params.values（按输出端口名给值）", node.id))?;
+            .ok_or_else(|| {
+                format!(
+                    "input 节点 {} 缺少 params.values（按输出端口名给值）",
+                    node.id
+                )
+            })?;
         let mut out = PortValues::new();
         for port in &node.outputs {
             let entry = values.get(&port.name).ok_or_else(|| {
@@ -293,7 +303,11 @@ impl ServerFlowRunner {
                 return Err(format!("模型节点 {} 返回了工具调用（不支持）", node.id))
             }
             Ok(Err(error)) => {
-                return Err(format!("模型节点 {} 调用失败：{}", node.id, truncate_detail(&error)))
+                return Err(format!(
+                    "模型节点 {} 调用失败：{}",
+                    node.id,
+                    truncate_detail(&error)
+                ))
             }
             Err(_) => {
                 return Err(format!(
@@ -323,9 +337,12 @@ impl ServerFlowRunner {
                 .get(&port.name)
                 .ok_or_else(|| format!("模型节点 {} 的返回缺少端口「{}」", node.id, port.name))?;
             if port.ty == "text" {
-                let text = value
-                    .as_str()
-                    .ok_or_else(|| format!("模型节点 {} 端口「{}」要求 text，返回了非字符串", node.id, port.name))?;
+                let text = value.as_str().ok_or_else(|| {
+                    format!(
+                        "模型节点 {} 端口「{}」要求 text，返回了非字符串",
+                        node.id, port.name
+                    )
+                })?;
                 out.insert(port.name.clone(), PortValue::Text(text.to_string()));
             } else {
                 out.insert(port.name.clone(), PortValue::Json(value.clone()));
@@ -370,8 +387,7 @@ impl ServerFlowRunner {
         let timeout = Duration::from_secs(timeout_secs);
         let output = self.handle.block_on(async {
             use tokio::io::AsyncWriteExt;
-            let mut child =
-                spawn_python_with_candidates(python_candidates(), &script_path, &dir)?;
+            let mut child = spawn_python_with_candidates(python_candidates(), &script_path, &dir)?;
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(&payload_bytes).await;
                 let _ = stdin.shutdown().await;
@@ -406,9 +422,9 @@ impl ServerFlowRunner {
 
         let mut out = PortValues::new();
         for port in &node.outputs {
-            let entry = outputs_object.get(&port.name).ok_or_else(|| {
-                format!("code 节点 {} 的返回缺少端口「{}」", node.id, port.name)
-            })?;
+            let entry = outputs_object
+                .get(&port.name)
+                .ok_or_else(|| format!("code 节点 {} 的返回缺少端口「{}」", node.id, port.name))?;
             out.insert(port.name.clone(), port_value_from_json(entry)?);
         }
         Ok(out)
@@ -418,7 +434,7 @@ impl ServerFlowRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use owo_agent_flow::{FlowEdge, FlowDocument, PortDef};
+    use owo_agent_flow::{FlowDocument, FlowEdge, PortDef};
 
     struct CannedProvider;
 
@@ -449,10 +465,19 @@ mod tests {
             id: "vlm".into(),
             kind: NodeKind::Model,
             title: Some("分割".into()),
-            inputs: vec![PortDef { name: "image".into(), ty: "image".into() }],
+            inputs: vec![PortDef {
+                name: "image".into(),
+                ty: "image".into(),
+            }],
             outputs: vec![
-                PortDef { name: "summary".into(), ty: "json".into() },
-                PortDef { name: "label".into(), ty: "text".into() },
+                PortDef {
+                    name: "summary".into(),
+                    ty: "json".into(),
+                },
+                PortDef {
+                    name: "label".into(),
+                    ty: "text".into(),
+                },
             ],
             params: json!({ "prompt": "找出所有实例" }),
             position: None,
@@ -463,7 +488,10 @@ mod tests {
         let mut inputs = PortValues::new();
         inputs.insert(
             "image".into(),
-            PortValue::Image { mime: "image/png".into(), data_b64: "aGk=".into() },
+            PortValue::Image {
+                mime: "image/png".into(),
+                data_b64: "aGk=".into(),
+            },
         );
         inputs
     }
@@ -476,7 +504,10 @@ mod tests {
             kind: NodeKind::Input,
             title: None,
             inputs: vec![],
-            outputs: vec![PortDef { name: "v".into(), ty: "text".into() }],
+            outputs: vec![PortDef {
+                name: "v".into(),
+                ty: "text".into(),
+            }],
             params: json!({ "values": { "v": { "type": "text", "text": "你好" } } }),
             position: None,
         };
@@ -492,11 +523,16 @@ mod tests {
             kind: NodeKind::Input,
             title: None,
             inputs: vec![],
-            outputs: vec![PortDef { name: "v".into(), ty: "text".into() }],
+            outputs: vec![PortDef {
+                name: "v".into(),
+                ty: "text".into(),
+            }],
             params: json!({ "values": {} }),
             position: None,
         };
-        let error = runner(&temp).execute(&node, &PortValues::new()).unwrap_err();
+        let error = runner(&temp)
+            .execute(&node, &PortValues::new())
+            .unwrap_err();
         assert!(error.contains("缺少输出端口「v」"), "实际：{error}");
     }
 
@@ -511,8 +547,7 @@ mod tests {
         let handle = tokio::runtime::Handle::current();
         let run_dir = temp.path().join("run-1").to_path_buf();
         let out = tokio::task::spawn_blocking(move || {
-            let mut runner =
-                ServerFlowRunner::new(Arc::new(CannedProvider), None, run_dir, handle);
+            let mut runner = ServerFlowRunner::new(Arc::new(CannedProvider), None, run_dir, handle);
             runner.execute(&node, &inputs)
         })
         .await
@@ -533,8 +568,14 @@ mod tests {
             kind: NodeKind::Output,
             title: None,
             inputs: vec![
-                PortDef { name: "content".into(), ty: "json".into() },
-                PortDef { name: "shot".into(), ty: "image".into() },
+                PortDef {
+                    name: "content".into(),
+                    ty: "json".into(),
+                },
+                PortDef {
+                    name: "shot".into(),
+                    ty: "image".into(),
+                },
             ],
             outputs: vec![],
             params: json!({}),
@@ -544,7 +585,10 @@ mod tests {
         inputs.insert("content".into(), PortValue::Json(json!({ "a": 1 })));
         inputs.insert(
             "shot".into(),
-            PortValue::Image { mime: "image/png".into(), data_b64: "aGk=".into() },
+            PortValue::Image {
+                mime: "image/png".into(),
+                data_b64: "aGk=".into(),
+            },
         );
         runner(&temp).execute(&node, &inputs).unwrap();
         let outputs = temp.path().join("run-1").join("outputs");
@@ -561,8 +605,14 @@ mod tests {
             id: "post".into(),
             kind: NodeKind::Code,
             title: None,
-            inputs: vec![PortDef { name: "boxes".into(), ty: "json".into() }],
-            outputs: vec![PortDef { name: "count".into(), ty: "json".into() }],
+            inputs: vec![PortDef {
+                name: "boxes".into(),
+                ty: "json".into(),
+            }],
+            outputs: vec![PortDef {
+                name: "count".into(),
+                ty: "json".into(),
+            }],
             params: json!({
                 "source": r#"
 import json, sys
@@ -595,7 +645,10 @@ print(json.dumps({ "outputs": { "count": { "type": "json", "json": { "n": len(bo
             kind: NodeKind::Code,
             title: None,
             inputs: vec![],
-            outputs: vec![PortDef { name: "v".into(), ty: "json".into() }],
+            outputs: vec![PortDef {
+                name: "v".into(),
+                ty: "json".into(),
+            }],
             params: json!({ "source": "print('not json')" }),
             position: None,
         };
@@ -637,9 +690,18 @@ print(json.dumps({ "outputs": { "count": { "type": "json", "json": { "n": len(bo
         )
         .expect_err("全部候选缺失时应返回错误");
         assert!(error.contains("启动 python 失败"), "实际：{error}");
-        assert!(error.contains("definitely-missing-python-owo-1"), "实际：{error}");
-        assert!(error.contains("definitely-missing-python-owo-2"), "实际：{error}");
-        assert!(error.contains("代码节点需要本机 python 可用"), "实际：{error}");
+        assert!(
+            error.contains("definitely-missing-python-owo-1"),
+            "实际：{error}"
+        );
+        assert!(
+            error.contains("definitely-missing-python-owo-2"),
+            "实际：{error}"
+        );
+        assert!(
+            error.contains("代码节点需要本机 python 可用"),
+            "实际：{error}"
+        );
     }
 
     #[tokio::test]
@@ -656,7 +718,10 @@ print(json.dumps({ "outputs": { "count": { "type": "json", "json": { "n": len(bo
                     kind: NodeKind::Input,
                     title: None,
                     inputs: vec![],
-                    outputs: vec![PortDef { name: "image".into(), ty: "image".into() }],
+                    outputs: vec![PortDef {
+                        name: "image".into(),
+                        ty: "image".into(),
+                    }],
                     params: json!({
                         "values": { "image": { "type": "image", "mime": "image/png", "data_b64": "aGk=" } }
                     }),
@@ -667,22 +732,34 @@ print(json.dumps({ "outputs": { "count": { "type": "json", "json": { "n": len(bo
                     id: "save".into(),
                     kind: NodeKind::Output,
                     title: None,
-                    inputs: vec![PortDef { name: "content".into(), ty: "json".into() }],
+                    inputs: vec![PortDef {
+                        name: "content".into(),
+                        ty: "json".into(),
+                    }],
                     outputs: vec![],
                     params: json!({}),
                     position: None,
                 },
             ],
             edges: vec![
-                FlowEdge { from: "img".into(), from_port: "image".into(), to: "vlm".into(), to_port: "image".into() },
-                FlowEdge { from: "vlm".into(), from_port: "summary".into(), to: "save".into(), to_port: "content".into() },
+                FlowEdge {
+                    from: "img".into(),
+                    from_port: "image".into(),
+                    to: "vlm".into(),
+                    to_port: "image".into(),
+                },
+                FlowEdge {
+                    from: "vlm".into(),
+                    from_port: "summary".into(),
+                    to: "save".into(),
+                    to_port: "content".into(),
+                },
             ],
         };
         let handle = tokio::runtime::Handle::current();
         let run_dir = temp.path().join("run-2").to_path_buf();
         let summary = tokio::task::spawn_blocking(move || {
-            let mut runner =
-                ServerFlowRunner::new(Arc::new(CannedProvider), None, run_dir, handle);
+            let mut runner = ServerFlowRunner::new(Arc::new(CannedProvider), None, run_dir, handle);
             execute_flow(&doc, &mut runner, |_| {})
         })
         .await

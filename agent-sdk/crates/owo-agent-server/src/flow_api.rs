@@ -21,7 +21,9 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Json;
-use owo_agent_flow::{execute_flow, validate_flow, FlowDocument, FlowEvent, FlowRunSummary, NodeState};
+use owo_agent_flow::{
+    execute_flow, validate_flow, FlowDocument, FlowEvent, FlowRunSummary, NodeState,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,7 +47,8 @@ type FlowRunRegistry = Arc<Mutex<BTreeMap<String, Arc<FlowRunEntry>>>>;
 
 fn runs_registry() -> FlowRunRegistry {
     static RUNS: OnceLock<FlowRunRegistry> = OnceLock::new();
-    RUNS.get_or_init(|| Arc::new(Mutex::new(BTreeMap::new()))).clone()
+    RUNS.get_or_init(|| Arc::new(Mutex::new(BTreeMap::new())))
+        .clone()
 }
 
 fn flow_summary_row(doc: &FlowDocument) -> Value {
@@ -90,8 +93,8 @@ async fn upsert_flow(
 ) -> ApiResult<Value> {
     let raw = serde_json::to_string(&body)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("请求体无效：{e}")))?;
-    let doc: FlowDocument = flow_store::parse_flow_document(&raw)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let doc: FlowDocument =
+        flow_store::parse_flow_document(&raw).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     let errors = validate_flow(&doc);
     if !errors.is_empty() {
         return Err((
@@ -115,7 +118,10 @@ async fn delete_flow(
     let existed = flow_store::delete_flow(&state.data_root, &flow_id)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     if !existed {
-        return Err(api_err(StatusCode::NOT_FOUND, format!("流不存在：{flow_id}")));
+        return Err(api_err(
+            StatusCode::NOT_FOUND,
+            format!("流不存在：{flow_id}"),
+        ));
     }
     Ok(Json(json!({ "ok": true, "flow_id": flow_id })))
 }
@@ -135,22 +141,24 @@ async fn run_flow(
             Json(json!({ "error": "流文档校验未通过，先修复再运行", "errors": errors })),
         ));
     }
-    let model_override = body
-        .map(|Json(value)| value)
-        .and_then(|value| {
-            value
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_string)
-        });
+    let model_override = body.map(|Json(value)| value).and_then(|value| {
+        value
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+    });
 
     let run_id = format!("run-{}", uuid::Uuid::new_v4().simple());
     let run_dir = state.data_root.join("flow-runs").join(&run_id);
     for sub in ["outputs", "code"] {
-        std::fs::create_dir_all(run_dir.join(sub))
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("创建运行目录失败：{e}")))?;
+        std::fs::create_dir_all(run_dir.join(sub)).map_err(|e| {
+            api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("创建运行目录失败：{e}"),
+            )
+        })?;
     }
 
     let entry = Arc::new(FlowRunEntry {
@@ -290,9 +298,8 @@ async fn run_events(
             .map(|frame| Ok(axum::response::sse::Event::default().data(frame))),
     )
     .chain(
-        tokio_stream::wrappers::BroadcastStream::new(receiver).map(|item| {
-            Ok(axum::response::sse::Event::default().data(item.unwrap_or_default()))
-        }),
+        tokio_stream::wrappers::BroadcastStream::new(receiver)
+            .map(|item| Ok(axum::response::sse::Event::default().data(item.unwrap_or_default()))),
     );
     Ok(axum::response::Sse::new(stream).keep_alive(
         axum::response::sse::KeepAlive::new().interval(std::time::Duration::from_secs(15)),

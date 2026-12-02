@@ -1640,7 +1640,9 @@ impl Tool for ApplyPatchTool {
                         }
                     };
                     if !matches_snapshot {
-                        Err(format!("删除冲突：{path} 已在 Agent 记录的文件状态后再次变化"))
+                        Err(format!(
+                            "删除冲突：{path} 已在 Agent 记录的文件状态后再次变化"
+                        ))
                     } else {
                         Ok(())
                     }
@@ -1663,22 +1665,19 @@ impl Tool for ApplyPatchTool {
                     Err(err) => Err(err),
                 }
             } else {
-                ctx.session
-                    .snapshots
-                    .entry(key.clone())
-                    .or_insert_with(|| crate::session::SnapshotEntry {
+                ctx.session.snapshots.entry(key.clone()).or_insert_with(|| {
+                    crate::session::SnapshotEntry {
                         original_b64: base.as_deref().map(|bytes| BASE64.encode(bytes)),
                         expected_after_sha256: None,
                         turn: ctx.session.messages.len(),
-                    });
-                write_file_body(ctx, &path, &abs, &content)
-                    .await
-                    .map(|_| {
-                        json!(format!(
-                            "sha256:{}",
-                            crate::CasStore::hash_of(content.as_bytes())
-                        ))
-                    })
+                    }
+                });
+                write_file_body(ctx, &path, &abs, &content).await.map(|_| {
+                    json!(format!(
+                        "sha256:{}",
+                        crate::CasStore::hash_of(content.as_bytes())
+                    ))
+                })
             };
             let result_hash = match op_result {
                 Ok(hash) => {
@@ -2163,7 +2162,8 @@ mod enhanced_edit_read_tests {
 
         let dir = std::env::temp_dir().join(format!("owo-edit-atomic-me-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let original = "def alpha():\n    return 1\n\ndef beta():\n    value = 42\n    return value\n";
+        let original =
+            "def alpha():\n    return 1\n\ndef beta():\n    value = 42\n    return value\n";
         std::fs::write(dir.join("app.py"), original).unwrap();
 
         let policy = Policy::new(&dir);
@@ -2200,11 +2200,23 @@ mod enhanced_edit_read_tests {
             .expect_err("multi_edit with failing edits must fail atomically");
 
         // Disk content must be completely untouched (edit 0 did not partially persist).
-        assert_eq!(std::fs::read_to_string(dir.join("app.py")).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("app.py")).unwrap(),
+            original
+        );
         assert!(err.contains("整批已回滚"), "{err}");
-        assert!(err.contains("edits[1]"), "must report first failed edit: {err}");
-        assert!(err.contains("edits[2]"), "must report second failed edit: {err}");
-        assert!(err.contains("5\t    value = 42"), "must include fresh numbered line context: {err}");
+        assert!(
+            err.contains("edits[1]"),
+            "must report first failed edit: {err}"
+        );
+        assert!(
+            err.contains("edits[2]"),
+            "must report second failed edit: {err}"
+        );
+        assert!(
+            err.contains("5\t    value = 42"),
+            "must include fresh numbered line context: {err}"
+        );
         assert!(err.contains("无需重新 read_file"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2263,7 +2275,10 @@ mod enhanced_edit_read_tests {
         assert_eq!(std::fs::read_to_string(dir.join("b.rs")).unwrap(), b_orig);
         assert!(err.contains("整批已回滚"), "{err}");
         assert!(err.contains("b.rs"), "{err}");
-        assert!(err.contains("2\t    2"), "fresh context must include b.rs line 2: {err}");
+        assert!(
+            err.contains("2\t    2"),
+            "fresh context must include b.rs line 2: {err}"
+        );
         assert!(err.contains("无需重新 read_file"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2304,7 +2319,10 @@ mod enhanced_edit_read_tests {
                 questioner: None,
             };
             WriteFileTool
-                .run(&mut setup_ctx, json!({"path": "b.py", "content": "beta = 1\n"}))
+                .run(
+                    &mut setup_ctx,
+                    json!({"path": "b.py", "content": "beta = 1\n"}),
+                )
                 .await
                 .unwrap();
         }
@@ -2352,17 +2370,17 @@ mod enhanced_edit_read_tests {
             !dir.join("c.py").exists(),
             "newly added c.py must be removed on rollback"
         );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("b.py")).unwrap(),
-            b_orig
-        );
+        assert_eq!(std::fs::read_to_string(dir.join("b.py")).unwrap(), b_orig);
         let a_abs = dir.join("a.py").canonicalize().unwrap();
         assert!(
             !session.snapshots.contains_key(&snapshot_key(&a_abs)),
             "a.py snapshot entry created during aborted batch must be rolled back"
         );
         assert!(err.contains("已回滚本批全部已修改文件"), "{err}");
-        assert!(err.contains("1\tbeta = 2"), "must include fresh context of b.py: {err}");
+        assert!(
+            err.contains("1\tbeta = 2"),
+            "must include fresh context of b.py: {err}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2373,7 +2391,8 @@ mod enhanced_edit_read_tests {
         let _off = EnvGuard::set("OWO_AGENT_EDIT_FRESH_CONTEXT", Some("off"));
         let _enh = EnvGuard::set("OWO_TOOL_EDIT_ENHANCED", None);
 
-        let dir = std::env::temp_dir().join(format!("owo-edit-atomic-off-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("owo-edit-atomic-off-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("demo.py"), "x = 1\ny = 2\n").unwrap();
 

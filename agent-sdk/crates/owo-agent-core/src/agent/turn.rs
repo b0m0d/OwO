@@ -858,14 +858,15 @@ impl Agent {
                             || model_turns < self.config.max_turns)
                             && (self.config.turn_deadline.is_none()
                                 || budget.remaining(Phase::Model).is_ok());
-                        let has_token_budget = usage_token_budget_cap_from_env().is_none_or(|cap| {
-                            let used = self
-                                .provider
-                                .usage_snapshot()
-                                .total_tokens
-                                .max(usage.total_tokens);
-                            used.saturating_mul(100) < cap.saturating_mul(85)
-                        });
+                        let has_token_budget =
+                            usage_token_budget_cap_from_env().is_none_or(|cap| {
+                                let used = self
+                                    .provider
+                                    .usage_snapshot()
+                                    .total_tokens
+                                    .max(usage.total_tokens);
+                                used.saturating_mul(100) < cap.saturating_mul(85)
+                            });
                         if completion_gate_fires < max_fires
                             && needs_check
                             && has_model_budget
@@ -1839,9 +1840,8 @@ impl Agent {
                                                         &before, &after,
                                                     )
                                                 {
-                                                    if loop_guards::is_code_file_path(
-                                                        &changed_path,
-                                                    ) {
+                                                    if loop_guards::is_code_file_path(&changed_path)
+                                                    {
                                                         run_command_changed_code_files
                                                             .push(changed_path);
                                                     }
@@ -1914,9 +1914,7 @@ impl Agent {
                         }
                     }
                     let mut had_workspace_write_progress = run_command_fs_changed;
-                    for ((call, prep), result) in
-                        calls.iter().zip(prepared.iter()).zip(results)
-                    {
+                    for ((call, prep), result) in calls.iter().zip(prepared.iter()).zip(results) {
                         if call.name == "run_command" {
                             if prep.approval.is_none() && prep.guard_error.is_none() {
                                 run_command_denied = true;
@@ -2137,7 +2135,12 @@ impl Agent {
                     // Keep the batch the model is about to read intact; only
                     // compress observations that are already outside the recent window
                     // according to the configured aging policy / tiered trimming config.
-                    age_old_observations_with_config(&mut messages, &tools, calls.len(), &self.config);
+                    age_old_observations_with_config(
+                        &mut messages,
+                        &tools,
+                        calls.len(),
+                        &self.config,
+                    );
                     // 无进展强制收敛（opt-in，默认 no_progress_turns == 0 关闭）：
                     // 成功的工作区文件写入会重置连续计数与阶段；否则累计连续无进展模型调用次数，
                     // 分别在 N（阶段一）与 N+M（阶段二）各注入一条收敛提示，且始终保持工具可用。

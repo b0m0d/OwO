@@ -75,9 +75,12 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
 /// Split host and path from an `http(s)://...` or bare `host/path` token.
 /// Returns `(lowercase_host, lowercase_path_without_query_or_fragment)`.
 fn parse_host_and_path(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw
-        .trim()
-        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'));
+    let trimmed = raw.trim().trim_matches(|c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+        )
+    });
     let lower = trimmed.to_ascii_lowercase();
     let without_scheme = if let Some(rest) = lower.strip_prefix("https://") {
         rest
@@ -174,7 +177,11 @@ fn blocked_url_reason(url: &str) -> Option<String> {
     }
 
     if host == "github.com" || host == "www.github.com" {
-        if path.contains("/pull/") || path.ends_with("/pull") || path.contains("/pulls/") || path.ends_with("/pulls") {
+        if path.contains("/pull/")
+            || path.ends_with("/pull")
+            || path.contains("/pulls/")
+            || path.ends_with("/pulls")
+        {
             return Some("blocked GitHub pull request URL".to_string());
         }
         if path.contains("/commit/")
@@ -187,10 +194,7 @@ fn blocked_url_reason(url: &str) -> Option<String> {
         if path.contains("/compare/") || path.ends_with("/compare") {
             return Some("blocked GitHub compare URL".to_string());
         }
-        if path.contains("/archive/")
-            || path.contains("/zipball/")
-            || path.contains("/tarball/")
-        {
+        if path.contains("/archive/") || path.contains("/zipball/") || path.contains("/tarball/") {
             return Some("blocked GitHub commit archive/zipball URL".to_string());
         }
     }
@@ -248,7 +252,10 @@ fn blocked_url_reason(url: &str) -> Option<String> {
 fn extract_candidate_tokens(text: &str) -> Vec<&str> {
     text.split(|c: char| {
         c.is_whitespace()
-            || matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';')
+            || matches!(
+                c,
+                '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';'
+            )
     })
     .filter(|tok| !tok.is_empty())
     .collect()
@@ -256,7 +263,16 @@ fn extract_candidate_tokens(text: &str) -> Vec<&str> {
 
 fn tokenize_words(lower: &str) -> Vec<&str> {
     lower
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':' || c == '.' || c == '/' || c == '#' || c == '!'))
+        .split(|c: char| {
+            !(c.is_ascii_alphanumeric()
+                || c == '_'
+                || c == '-'
+                || c == ':'
+                || c == '.'
+                || c == '/'
+                || c == '#'
+                || c == '!')
+        })
         .filter(|tok| !tok.is_empty())
         .collect()
 }
@@ -288,17 +304,20 @@ fn has_pr_or_mr_number_reference(lower: &str) -> bool {
         let mut pos = 0usize;
         while let Some(offset) = lower[pos..].find(marker) {
             let idx = pos + offset;
-            let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'_';
+            let left_ok =
+                idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'_';
             let after = idx + marker.len();
             if left_ok && after < bytes.len() {
                 let rest = &lower[after..];
                 let trimmed = rest.trim_start();
-                if let Some(after_sigil) = trimmed
-                    .strip_prefix('#')
-                    .or_else(|| (marker == "mr").then(|| trimmed.strip_prefix('!')).flatten())
-                {
+                if let Some(after_sigil) = trimmed.strip_prefix('#').or_else(|| {
+                    (marker == "mr")
+                        .then(|| trimmed.strip_prefix('!'))
+                        .flatten()
+                }) {
                     if after_sigil.is_empty()
-                        || after_sigil.starts_with(|c: char| c.is_ascii_digit() || c.is_whitespace())
+                        || after_sigil
+                            .starts_with(|c: char| c.is_ascii_digit() || c.is_whitespace())
                     {
                         return true;
                     }
@@ -495,8 +514,7 @@ fn looks_like_patch_or_diff_artifact(token: &str, has_vcs_context: bool) -> bool
         // Dotted API identifier such as `unittest.mock.patch` or `pandas.dataframe.diff`.
         return false;
     }
-    let is_numeric_or_sha =
-        stem.bytes().all(|b| b.is_ascii_digit()) || is_hex_sha(stem, 7, 40);
+    let is_numeric_or_sha = stem.bytes().all(|b| b.is_ascii_digit()) || is_hex_sha(stem, 7, 40);
     if is_numeric_or_sha {
         return true;
     }
@@ -619,7 +637,10 @@ fn blocked_shell_command_reason(command: &str) -> Option<String> {
         }
 
         // `gh browse` pointing to commit/PR.
-        if prog == "gh" && second == "browse" && (third.contains("pull") || third.contains("commit")) {
+        if prog == "gh"
+            && second == "browse"
+            && (third.contains("pull") || third.contains("commit"))
+        {
             return Some("blocked gh browse PR/commit command".to_string());
         }
     }
@@ -704,7 +725,10 @@ mod tests {
             "https://github.com/org/repo/pull/99",
         ] {
             let hit = official_fix_lookup_block("web_search", &json!({ "query": query }));
-            assert!(hit.is_some(), "expected web_search query to be blocked: {query}");
+            assert!(
+                hit.is_some(),
+                "expected web_search query to be blocked: {query}"
+            );
         }
     }
 
@@ -779,10 +803,6 @@ mod tests {
             &json!({ "path": "https://github.com/org/repo/pull/123" })
         )
         .is_none());
-        assert!(official_fix_lookup_block(
-            "grep",
-            &json!({ "pattern": "pull request" })
-        )
-        .is_none());
+        assert!(official_fix_lookup_block("grep", &json!({ "pattern": "pull request" })).is_none());
     }
 }
