@@ -55,9 +55,10 @@
     error.hidden = !message;
   }
 
-  async function api(path, { method = "GET", body } = {}) {
+  async function api(path, { method = "GET", body, signal } = {}) {
     const response = await fetch("/account/api/" + path, {
       method,
+      signal,
       credentials: "same-origin",
       cache: "no-store",
       ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
@@ -67,6 +68,86 @@
       throw Object.assign(new Error(), { status: response.status, code: failure.error });
     }
     return response.json();
+  }
+
+  const shell = document.querySelector(".account-shell");
+  const overview = byId("account-overview");
+  const usage = byId("account-usage");
+  const usageState = byId("usage-state");
+  const usagePeriod = byId("usage-period");
+  const usageMetrics = byId("usage-metrics");
+  const usageRetry = byId("retry-usage");
+  const periodButtons = new Map([[7, byId("usage-week")], [30, byId("usage-month")]]);
+  let usageDays = 7;
+  let usageRequest = 0;
+  let usageController;
+  const usageNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
+
+  function clearUsage() {
+    usageRequest += 1;
+    usageController?.abort();
+    for (const id of ["usage-credits", "usage-input", "usage-output", "usage-cached"]) byId(id).textContent = "";
+    usagePeriod.textContent = "";
+    usagePeriod.hidden = true;
+    usageMetrics.hidden = true;
+    usageRetry.hidden = true;
+    usageState.textContent = "";
+    usage.removeAttribute("aria-busy");
+  }
+
+  function usageValue(rows, key) {
+    if (!rows.every(row => typeof row?.[key] === "number" && Number.isFinite(row[key]) && row[key] >= 0)) return "未提供";
+    return usageNumber.format(rows.reduce((total, row) => total + row[key], 0));
+  }
+
+  function showUsage(data) {
+    if (!Array.isArray(data.by_day)) throw new Error("invalid_usage_summary");
+    const rows = data.by_day;
+    if ([rows[0]?.date, rows.at(-1)?.date].every(date => typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date))) {
+      usagePeriod.textContent = rows[0].date + " 至 " + rows.at(-1).date + " · " +
+        (data.timezone === "Asia/Shanghai" ? "北京时间" : (data.timezone || "按服务器日期"));
+      usagePeriod.hidden = false;
+    }
+    const hasRecords = rows.some(row => typeof row?.calls === "number" && row.calls > 0);
+    if (!hasRecords) {
+      usageState.textContent = data.metering_enabled === false ? "用量计量尚未启用，暂无可显示的记录。"
+        : data.metering_enabled === true ? "这段时间没有已记录的用量。" : "当前无法确认用量计量状态。";
+      return;
+    }
+    const booked = rows.filter(row => typeof row?.calls === "number" && row.calls > 0);
+    for (const [id, metric] of [
+      ["usage-credits", "credits"], ["usage-input", "prompt_tokens"],
+      ["usage-output", "completion_tokens"], ["usage-cached", "cached_prompt_tokens"],
+    ]) byId(id).textContent = usageValue(booked, metric);
+    usageMetrics.hidden = false;
+    usageState.textContent = data.metering_enabled === false ? "当前计量未启用；以下只显示已记录的历史用量。"
+      : "仅统计 OwO 已记录的用量。缓存命中包含在输入 Token 内，不另外累加。";
+  }
+
+  async function loadUsage(days = usageDays) {
+    if (!signedInUser || usage.hidden) return;
+    clearUsage();
+    const request = usageRequest;
+    usageDays = days;
+    usageController = new AbortController();
+    for (const [period, button] of periodButtons) button.setAttribute("aria-pressed", String(period === days));
+    usageState.textContent = "正在加载用量…";
+    usage.setAttribute("aria-busy", "true");
+    try {
+      const data = await api("usage/summary?days=" + days, { signal: usageController.signal });
+      if (request === usageRequest) showUsage(data);
+    } catch (failure) {
+      if (request !== usageRequest) return;
+      if (failure.status === 401) {
+        render(null);
+        showError("网页登录已过期，请重新登录。");
+      } else {
+        usageState.textContent = failure.status === 404 ? "当前服务器暂未提供用量明细。" : "暂时无法加载用量，请重试。";
+        usageRetry.hidden = false;
+      }
+    } finally {
+      if (request === usageRequest) usage.removeAttribute("aria-busy");
+    }
   }
 
   function showPlan(data) {
@@ -107,6 +188,12 @@
 
   function render(user) {
     signedInUser = user;
+    const showOverview = Boolean(user) && !handoff;
+    shell.classList.toggle("account-shell--overview", showOverview);
+    clearUsage();
+    overview.hidden = usage.hidden = !showOverview;
+    byId("account-email").textContent = showOverview ? user.email : "";
+    if (showOverview) void loadUsage(7);
     planRequest += 1;
     if (!user) {
       trialHandoffPending = false;
@@ -121,9 +208,9 @@
     mode.textContent = registering ? "已有账号？去登录" : "注册账号";
     if (user || !registering) registrationStatus.hidden = true;
     signedIn.hidden = !user;
-    title.textContent = registering && !user ? "注册 OwO" : user ? "已登录 OwO" : "登录 OwO";
+    title.textContent = registering && !user ? "注册 OwO" : user ? (handoff ? "已登录 OwO" : "账户中心") : "登录 OwO";
     description.textContent = user
-      ? user.email
+      ? (handoff ? user.email : "查看个人资料、用量与当前套餐。")
       : registering ? "验证邮箱后设置密码。" : handoff
         ? "登录后继续使用 OwO 桌面客户端。"
         : "使用你的 OwO 账号登录。";
@@ -329,6 +416,8 @@
       signOut.disabled = false;
     }
   });
+  for (const [days, button] of periodButtons) button.addEventListener("click", () => void loadUsage(days));
+  usageRetry.addEventListener("click", () => void loadUsage());
   retryPlan.addEventListener("click", () => void loadPlan());
   retry.addEventListener("click", loadSession);
   void loadSession();

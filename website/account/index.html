@@ -11,8 +11,8 @@
   <link rel="icon" href="/assets/img/icon-32.png" type="image/png">
   <link rel="preload" href="/assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/assets/css/tokens.css?v=20261202r3">
-  <link rel="stylesheet" href="/assets/css/account.css?v=20261202r8">
-  <script src="/assets/js/account.js?v=20261202r9" defer></script>
+  <link rel="stylesheet" href="/assets/css/account.css?v=20261203u1">
+  <script src="/assets/js/account.js?v=20261203u1" defer></script>
 </head>
 <body class="account-page">
   <div class="account-orbits" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -90,10 +90,40 @@
         <p class="account-notice" id="register-status" role="status" hidden></p>
         <p class="account-error" id="account-error" role="alert" hidden></p>
 
+        <section class="account-overview" id="account-overview" aria-labelledby="account-profile-title" hidden>
+          <div class="account-section-heading">
+            <h2 id="account-profile-title">个人资料</h2>
+            <span class="account-profile-state">已登录</span>
+          </div>
+          <dl class="account-profile">
+            <dt>登录邮箱</dt>
+            <dd id="account-email"></dd>
+          </dl>
+        </section>
+
+        <section class="account-usage" id="account-usage" aria-labelledby="account-usage-title" hidden>
+          <div class="account-section-heading">
+            <h2 id="account-usage-title">用量</h2>
+            <div class="account-periods" role="group" aria-label="用量统计区间">
+              <button type="button" id="usage-week" aria-pressed="true">近 7 天</button>
+              <button type="button" id="usage-month" aria-pressed="false">近 30 天</button>
+            </div>
+          </div>
+          <p class="account-usage-state" id="usage-state" role="status"></p>
+          <p class="account-usage-period" id="usage-period" hidden></p>
+          <dl class="account-usage-metrics" id="usage-metrics" hidden>
+            <div><dt>用量积分</dt><dd id="usage-credits"></dd></div>
+            <div><dt>输入 Token</dt><dd id="usage-input"></dd></div>
+            <div><dt>输出 Token</dt><dd id="usage-output"></dd></div>
+            <div><dt>缓存命中</dt><dd id="usage-cached"></dd></div>
+          </dl>
+          <button type="button" class="account-secondary" id="retry-usage" hidden>重试加载用量</button>
+        </section>
+
         <section class="account-plan" id="account-plan" aria-labelledby="account-plan-title" hidden>
           <header>
             <h2 id="account-plan-title">套餐与积分</h2>
-            <a href="/pricing/">比较套餐 ↗</a>
+            <a href="/pricing/">可选套餐：Free / Pro / Ultra ↗</a>
           </header>
           <strong id="account-plan-name" hidden></strong>
           <p id="account-plan-status" role="status"></p>
