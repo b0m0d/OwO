@@ -265,6 +265,7 @@ pub fn build_system_prompt_v2_with_options(
 /// Opt-in (`OWO_AGENT_PROMPT_V2=1` + 扩展选项) 结构化静态系统提示词：
 /// - `prompt_rootfix=true`：在“方案与最小修改”段补充源头修正与契约保持原则（<150 tokens）；
 /// - `prompt_converge=true`：在“工作流程”段补充快速收敛条款（<200 tokens）；
+///
 /// 两个开关均为 `false` 时输出与 [`build_system_prompt_v2`] 字节完全一致。
 pub fn build_system_prompt_v2_with_flags(
     configured: Option<&str>,

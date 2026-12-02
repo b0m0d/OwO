@@ -199,15 +199,14 @@ fn blocked_url_reason(url: &str) -> Option<String> {
         }
     }
 
-    if host == "api.github.com" {
-        if path.contains("/pulls")
+    if host == "api.github.com"
+        && (path.contains("/pulls")
             || path.contains("/commits")
             || path.contains("/compare/")
             || path.contains("/zipball")
-            || path.contains("/tarball")
-        {
-            return Some("blocked GitHub API PR/commit/archive URL".to_string());
-        }
+            || path.contains("/tarball"))
+    {
+        return Some("blocked GitHub API PR/commit/archive URL".to_string());
     }
 
     if host == "raw.githubusercontent.com" {
@@ -222,27 +221,25 @@ fn blocked_url_reason(url: &str) -> Option<String> {
         }
     }
 
-    if host == "gitlab.com" || host == "www.gitlab.com" || host.starts_with("gitlab.") {
-        if path.contains("/-/merge_requests")
+    if (host == "gitlab.com" || host == "www.gitlab.com" || host.starts_with("gitlab."))
+        && (path.contains("/-/merge_requests")
             || path.contains("/-/commit/")
             || path.ends_with("/-/commit")
             || path.contains("/-/commits/")
             || path.ends_with("/-/commits")
             || path.contains("/-/compare/")
-            || path.contains("/-/archive/")
-        {
-            return Some("blocked GitLab merge request/commit/archive URL".to_string());
-        }
+            || path.contains("/-/archive/"))
+    {
+        return Some("blocked GitLab merge request/commit/archive URL".to_string());
     }
 
-    if host == "bitbucket.org" || host == "www.bitbucket.org" {
-        if path.contains("/pull-requests")
+    if (host == "bitbucket.org" || host == "www.bitbucket.org")
+        && (path.contains("/pull-requests")
             || path.contains("/commits/")
             || path.ends_with("/commits")
-            || path.contains("/diff/")
-        {
-            return Some("blocked Bitbucket pull request/commit URL".to_string());
-        }
+            || path.contains("/diff/"))
+    {
+        return Some("blocked Bitbucket pull request/commit URL".to_string());
     }
 
     None
@@ -581,9 +578,9 @@ fn blocked_shell_command_reason(command: &str) -> Option<String> {
         let lower = segment.to_ascii_lowercase();
         let mut tokens: Vec<&str> = lower.split_whitespace().collect();
         while let Some(first) = tokens.first() {
-            if first.contains('=') && !first.starts_with('-') {
-                tokens.remove(0);
-            } else if matches!(bare_program(first), "env" | "time" | "sudo") {
+            if (first.contains('=') && !first.starts_with('-'))
+                || matches!(bare_program(first), "env" | "time" | "sudo")
+            {
                 tokens.remove(0);
             } else {
                 break;

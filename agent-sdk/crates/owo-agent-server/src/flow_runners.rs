@@ -2,9 +2,9 @@
 //!
 //! * `input`  产值：params.values[端口] → PortValue（text/json/image）。
 //! * `model`  调模型网关：输入值（含图像）+ 输出端口契约 → 一次非流式调用，
-//!            模型按契约返回 JSON（键=端口名）；图像走多模态 data URL。
+//!   模型按契约返回 JSON（键=端口名）；图像走多模态 data URL。
 //! * `code`   Python 子进程：stdin JSON（inputs）→ stdout JSON（outputs），
-//!            `-I` 隔离模式、独立 scratch 目录、超时上限 300s、kill_on_drop。
+//!   `-I` 隔离模式、独立 scratch 目录、超时上限 300s、kill_on_drop。
 //! * `output` 收工件：输入值落 `run_dir/outputs/`（image 解码为二进制文件）。
 //!
 //! 引擎 trait 是同步的：模型/子进程经 `Handle::block_on` 桥到 tokio 运行时

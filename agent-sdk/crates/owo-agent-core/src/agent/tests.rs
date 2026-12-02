@@ -4791,8 +4791,10 @@ impl Drop for TestEnvVarGuard {
     }
 }
 
+type BudgetWrapupStep = Result<(ModelOutput, Option<TokenUsage>), String>;
+
 struct BudgetWrapupScriptedProvider {
-    steps: Mutex<VecDeque<Result<(ModelOutput, Option<TokenUsage>), String>>>,
+    steps: Mutex<VecDeque<BudgetWrapupStep>>,
     seen_messages: Mutex<Vec<Vec<ChatMessage>>>,
     cumulative_usage: Mutex<TokenUsage>,
 }
@@ -5790,10 +5792,7 @@ async fn auto_compact_triggers_at_configured_pct_and_falls_back_deterministicall
         ChatMessage::tool("c2".into(), "recent ok".into()),
     ];
     let before_tokens = estimate_tokens(&messages);
-    assert!(
-        before_tokens >= 1_700 && before_tokens <= 2_500,
-        "{before_tokens}"
-    );
+    assert!((1_700..=2_500).contains(&before_tokens), "{before_tokens}");
 
     let agent = Agent::new(
         Arc::new(FailingSummaryProvider),

@@ -628,7 +628,7 @@ fn precise_segments(command: &str) -> Vec<Vec<PreciseToken>> {
                 tok_started = true;
             }
             '#' if !tok_started => {
-                while let Some(c) = chars.next() {
+                for c in chars.by_ref() {
                     if c == '\n' {
                         flush_seg(&mut segments, &mut current_seg);
                         break;
@@ -838,14 +838,14 @@ fn precise_dangerous_command_match(
         if matches!(prog.as_str(), "rm" | "remove-item" | "ri") {
             let recursive = unquoted_args.iter().any(|t| is_rm_recursive_flag(t));
             let forced = unquoted_args.iter().any(|t| is_rm_force_flag(t));
-            if recursive && forced {
-                if !(allow_tmp_rm
+            if recursive
+                && forced
+                && !(allow_tmp_rm
                     && depth == 0
                     && prog == "rm"
                     && validate_tmp_rm_chain_rm_parts(command).is_some())
-                {
-                    return Some("rm -rf".to_string());
-                }
+            {
+                return Some("rm -rf".to_string());
             }
             if has_unquoted("-recurse") {
                 return Some("remove-item -recurse".to_string());

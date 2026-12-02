@@ -227,8 +227,8 @@ impl Agent {
         let mut tool_calls_seen = 0usize;
         let mut call_signatures: HashMap<String, usize> = HashMap::new();
         // Opt-in (`OWO_AGENT_DEDUP_READS=1`): (path, offset, limit, number_opt) -> (step, sha256).
-        let mut read_dedup_cache: HashMap<(String, u64, u64, Option<bool>), (usize, String)> =
-            HashMap::new();
+        type ReadDedupKey = (String, u64, u64, Option<bool>);
+        let mut read_dedup_cache: HashMap<ReadDedupKey, (usize, String)> = HashMap::new();
         // 事件出口共享单元：嵌套子代理（subagent/explore）要能在父回合 await 期间
         // **即时**回传工具进度与审批请求（审批卡必须立刻到达客户端，否则子代理会
         // 一直等一个到不了的决定，直到审批超时——"卡死"的根因）。
@@ -1920,8 +1920,7 @@ impl Agent {
                                 run_command_denied = true;
                             } else if prep.guard_error.is_none()
                                 && !is_blocked_or_command_not_found(call, prep, &result)
-                            {
-                                if call
+                                && call
                                     .arguments
                                     .get("command")
                                     .and_then(serde_json::Value::as_str)
@@ -1931,11 +1930,10 @@ impl Agent {
                                             &self.config.completion_gate_commands,
                                         )
                                     })
-                                {
-                                    last_check_cmd_step = Some(steps);
-                                    if loop_guards::run_command_exited_zero(&result) {
-                                        last_green_check_step = Some(steps);
-                                    }
+                            {
+                                last_check_cmd_step = Some(steps);
+                                if loop_guards::run_command_exited_zero(&result) {
+                                    last_green_check_step = Some(steps);
                                 }
                             }
                         }

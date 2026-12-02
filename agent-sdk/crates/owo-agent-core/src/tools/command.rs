@@ -563,7 +563,6 @@ mod tests {
     };
     use crate::tools::Tool;
     use std::io::Write;
-    use std::path::PathBuf;
 
     #[test]
     fn cmd_preflight_catches_bash_pipeline_pieces_but_allows_cmd_redirection() {
@@ -627,12 +626,12 @@ mod tests {
         let (script_path, script, cmd) =
             build_background_shell(&log_dir, &log_path, "id-1", "echo hi", policy, cwd);
         if cfg!(windows) {
-            assert_eq!(script_path, PathBuf::from(log_dir.join("id-1.cmd")));
+            assert_eq!(script_path, log_dir.join("id-1.cmd"));
             assert!(script.starts_with("@echo off"));
             assert_eq!(cmd.program, "cmd");
             assert_eq!(cmd.args[0], "/C");
         } else {
-            assert_eq!(script_path, PathBuf::from(log_dir.join("id-1.sh")));
+            assert_eq!(script_path, log_dir.join("id-1.sh"));
             assert!(script.starts_with("#!/bin/sh\nexec > '"));
             assert!(script.contains("echo hi\n"));
             assert_eq!(cmd.program, "sh");

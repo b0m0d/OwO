@@ -1170,12 +1170,14 @@ where
     hits
 }
 
+type AppliedPatch = (String, Option<(usize, usize)>);
+
 /// 逐段应用补丁（支持可选 3 级渐进匹配与 `@@ <anchor>` 定位），返回（更新文本，首个改动行范围）。
 fn apply_parsed_hunks(
     original: &str,
     hunks: &[ParsedPatchHunk],
     enhanced: bool,
-) -> Result<(String, Option<(usize, usize)>), String> {
+) -> Result<AppliedPatch, String> {
     let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
     let trailing_newline = original.ends_with('\n');
     let mut first_span: Option<(usize, usize)> = None;
@@ -1278,7 +1280,7 @@ fn apply_parsed_hunks_collecting_fresh_context(
     original: &str,
     hunks: &[ParsedPatchHunk],
     enhanced: bool,
-) -> Result<(String, Option<(usize, usize)>), Vec<String>> {
+) -> Result<AppliedPatch, Vec<String>> {
     let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
     let trailing_newline = original.ends_with('\n');
     let mut first_span: Option<(usize, usize)> = None;

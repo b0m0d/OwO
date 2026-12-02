@@ -269,9 +269,9 @@ fn segment_is_check_or_test(segment: &str) -> bool {
     let mut tokens: Vec<&str> = segment.split_whitespace().collect();
     // Strip leading environment assignments like `RUST_BACKTRACE=1` or `PYTHONPATH=src`.
     while let Some(first) = tokens.first() {
-        if first.contains('=') && !first.starts_with('-') {
-            tokens.remove(0);
-        } else if matches!(bare_program_name(first), "env" | "time" | "sudo") {
+        if (first.contains('=') && !first.starts_with('-'))
+            || matches!(bare_program_name(first), "env" | "time" | "sudo")
+        {
             tokens.remove(0);
         } else {
             break;
@@ -371,7 +371,7 @@ fn segment_is_check_or_test(segment: &str) -> bool {
         }
         "mvn" | "mvnw" | "gradle" | "gradlew" | "dotnet" | "swift" | "mix" | "sbt" | "zig"
         | "bazel" | "buck2" => matches!(second, "test" | "check" | "verify" | "build"),
-        "black" | "isort" => tokens.iter().any(|t| *t == "--check"),
+        "black" | "isort" => tokens.contains(&"--check"),
         _ => false,
     }
 }
