@@ -363,6 +363,8 @@ test("website trial dialog starts through the web session and waits for the PKCE
       addEventListener(event, listener) { this[event] = listener; },
       focus() { this.focused = true; },
       reset() {},
+      setAttribute() {},
+      removeAttribute() {},
     }]));
     const dialog = nodes.get("trial-ready");
     dialog.open = false;
@@ -381,6 +383,7 @@ test("website trial dialog starts through the web session and waits for the PKCE
       switch (path) {
         case "/account/api/session": return Response.json({ user: null, registrationEnabled: true });
         case "/account/api/register": return Response.json({ user, trial });
+        case "/account/api/usage/summary?days=7": return Response.json({ by_day: [], metering_enabled: false });
         case "/account/api/plan": return Response.json({ plan: "free", trial, weekly: { limit: 50 }, monthly: { limit: 100 } });
         case startPath:
           assert.equal(options.method, "POST");
@@ -396,8 +399,8 @@ test("website trial dialog starts through the web session and waits for the PKCE
       }
     };
     vm.runInNewContext(script, {
-      fetch, URL, URLSearchParams,
-      document: { getElementById: id => nodes.get(id) },
+      fetch, URL, URLSearchParams, AbortController,
+      document: { getElementById: id => nodes.get(id), querySelector: () => ({ classList: { toggle() {} } }) },
       window: { location: { search: query, assign(value) { target = value; } } },
     });
     await new Promise(resolve => setImmediate(resolve));
@@ -412,7 +415,7 @@ test("website trial dialog starts through the web session and waits for the PKCE
   const normal = await registerThroughPage("?mode=register&trial=pro");
   assert.equal(normal.dialog.open, true);
   assert.equal(normal.nodes.get("trial-ready-registered").hidden, false);
-  assert.deepEqual(normal.requests, ["/account/api/session", "/account/api/register", "/account/api/plan"]);
+  assert.deepEqual(normal.requests, ["/account/api/session", "/account/api/register", "/account/api/usage/summary?days=7", "/account/api/plan"]);
   await normal.nodes.get("trial-ready-later").click();
   assert.equal(normal.dialog.open, false);
   assert.equal(normal.nodes.get("open-app").focused, true);
