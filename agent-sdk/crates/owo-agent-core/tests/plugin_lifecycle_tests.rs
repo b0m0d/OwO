@@ -365,7 +365,10 @@ fn update_success_backs_up_old_version() {
     let activated =
         std::fs::read_to_string(data.join("plugins").join("q").join("server.py")).unwrap();
     assert!(activated.contains("v2"), "激活位应为新版：{activated}");
-    assert!(backup.join("q-2.0.0").join("manifest.json").exists());
+    let backup_manifest =
+        std::fs::read_to_string(backup.join("q-1.0.0").join("manifest.json")).unwrap();
+    let manifest: PluginManifest = serde_json::from_str(&backup_manifest).unwrap();
+    assert_eq!(manifest.version, "1.0.0");
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -871,6 +871,7 @@ async fn context_compaction_summarizes_old_history() {
         token_budget: 1,
         keep_recent: 2,
         compaction_enabled: true,
+        auto_compact_pct: None,
         ..Default::default()
     };
     let agent = Agent::new(Arc::new(provider), registry, policy, config);
