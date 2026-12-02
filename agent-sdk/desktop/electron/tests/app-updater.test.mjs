@@ -23,7 +23,7 @@ function makeTempDirs(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "owo-updater-test-"));
   const userDataDir = path.join(root, "user");
   const downloadDir = path.join(root, "downloads");
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return { root, userDataDir, downloadDir };
 }
 
