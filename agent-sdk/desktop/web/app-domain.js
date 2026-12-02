@@ -4428,6 +4428,7 @@ async function createComputerTask() {
 // OwOBot 整窗模式：入口把当前窗口整体切换为 OwOBot——不嵌在工作台工作区里，
 // 也不新开系统窗口。panelRoot 移出侧栏成为 body 直下的全屏容器，菜单栏提供返回入口；退出时还原父节点、标题与会话视图。浏览器与桌面壳行为一致。
 let owobotModeActive = false;
+let refreshSessionNavigation = () => {};
 let owobotModeHome = null;
 
 const PANEL_EMPTY_STATE_HTML = '<div class="panel-empty-state"><strong>选择工具面板</strong><span>需要查看项目状态或管理能力时，再从上方选择对应面板。</span></div>';
@@ -4443,6 +4444,7 @@ function enterOwobotMode(task) {
   owobotModeActive = true;
   owobotModeHome = { parent: root.parentNode, next: root.nextSibling, title: BASE_DOC_TITLE };
   document.body.classList.add("owobot-mode");
+  refreshSessionNavigation();
   document.title = "OwOBot";
   document.body.appendChild(root);
   // 主题层用 !important 锁死 #panelRoot 的 1080px 居中盒模型（chatgpt-theme /
@@ -4460,6 +4462,7 @@ function exitOwobotMode() {
   const home = owobotModeHome;
   owobotModeHome = null;
   document.body.classList.remove("owobot-mode");
+  refreshSessionNavigation();
   // 先走视图状态机：dispose 当前面板、收起工具视图并清掉 #owobot 路由。
   setToolsVisible(false);
   const root = $("panelRoot");
@@ -4558,7 +4561,7 @@ function panelHelpers() {
       return {
         home: getHomeModel(catalog),
         entries: window.OwoModelDisplay.orderEntries(catalog.entries)
-          .map(item => ({ ...item, label: window.OwoModelDisplay.label(item.id) })),
+          .map(item => ({ ...item, label: window.OwoModelDisplay.label(item.id, item.label) })),
       };
     },
     setHomeModel: rememberHomeModel,

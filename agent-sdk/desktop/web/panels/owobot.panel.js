@@ -89,11 +89,11 @@
   function showModelPicker(host, helpers, task, error, failedModel) {
     const { home, entries } = helpers.owobotModels();
     const pane = document.createElement("div");
-    pane.className = "owobot-panel-state";
+    pane.className = "owobot-settings-page";
     const form = document.createElement("form");
     form.className = "owobot-launch";
     const title = document.createElement("h1");
-    title.textContent = "配置 OwOBot";
+    title.textContent = "OwOBot 模型设置";
     const icon = document.createElement("div");
     icon.className = "owobot-launch-icon";
     icon.setAttribute("aria-hidden", "true");
@@ -101,10 +101,16 @@
     const header = document.createElement("header");
     header.className = "owobot-launch-heading";
     header.append(icon, title);
-    form.append(header);
+    const layout = document.createElement("div");
+    layout.className = "owobot-settings-layout";
+    const intro = document.createElement("div");
+    intro.className = "owobot-settings-intro";
+    const sectionTitle = document.createElement("h2");
+    sectionTitle.textContent = "默认模型";
+    intro.append(sectionTitle);
     const description = document.createElement("p");
     description.textContent = entries.length ? "选择 OwOBot 和新会话使用的默认模型。" : "先在设置里添加一个模型连接。";
-    form.append(description);
+    intro.append(description);
     if (error) {
       const message = document.createElement("p");
       message.className = "owobot-launch-error";
@@ -119,12 +125,13 @@
     settings.className = entries.length ? "secondary" : "primary";
     settings.textContent = entries.length ? "管理模型" : "配置模型";
     settings.addEventListener("click", helpers.openModelSettings);
-    actions.append(settings);
+    if (entries.length) intro.append(settings);
+    else actions.append(settings);
     if (entries.length) {
       const choices = document.createElement("fieldset");
       choices.className = "owobot-launch-models";
       const legend = document.createElement("legend");
-      legend.textContent = "默认模型";
+      legend.textContent = "可用模型";
       choices.append(legend);
       const initial = [home !== failedModel ? home : "", ...entries.filter(item => item.id !== failedModel).map(item => item.id), home]
         .find(id => entries.some(item => item.id === id));
@@ -149,7 +156,15 @@
         const indicator = document.createElement("span");
         indicator.className = "owobot-launch-model-indicator";
         indicator.setAttribute("aria-hidden", "true");
-        row.append(mark, model, indicator);
+        const identity = document.createElement("span");
+        identity.className = "owobot-model-identity";
+        identity.append(model);
+        if (id !== name) {
+          const identifier = document.createElement("small");
+          identifier.textContent = id;
+          identity.append(identifier);
+        }
+        row.append(mark, identity, indicator);
         label.append(radio, row);
         choices.append(label);
       }
@@ -165,7 +180,8 @@
       });
     }
     form.append(actions);
-    pane.append(form);
+    layout.append(intro, form);
+    pane.append(header, layout);
     host.replaceChildren(pane);
   }
 

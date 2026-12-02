@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F6F5F2">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="robots" content="noindex">
+  <title>登录 · OwO Agent</title>
+  <link rel="icon" href="/assets/img/icon-32.png" type="image/png">
+  <link rel="preload" href="/assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/css/tokens.css?v=20261202r3">
+  <link rel="stylesheet" href="/assets/css/account.css?v=20261202r8">
+  <script src="/assets/js/account.js?v=20261202r9" defer></script>
+</head>
+<body class="account-page">
+  <div class="account-orbits" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="account-header">
+    <a class="account-brand" href="/" aria-label="OwO Agent 首页">
+      <svg class="account-logo" viewBox="0 0 800 440" aria-hidden="true">
+        <g class="lg-k">
+          <circle class="lg-n" cx="158" cy="160" r="42" pathLength="1"/>
+          <path class="lg-arm" d="M198 186 L272 222" pathLength="1"/>
+          <path class="lg-w" d="M150 206 C164 282 188 366 244 366 C316 366 372 44 424 44 C462 44 480 150 492 212" pathLength="1"/>
+          <path class="lg-w2" d="M506 288 C522 336 548 372 588 372 C638 372 676 288 704 204" pathLength="1"/>
+          <circle class="lg-n2" cx="715" cy="160" r="42" pathLength="1"/>
+        </g>
+        <path class="lg-orbit" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278" pathLength="1"/>
+        <path class="lg-bar" d="M360 278 C460 250 560 228 640 206" pathLength="1"/>
+        <path class="lg-star" d="M590 14 C596 44 604 52 632 58 C604 64 596 72 590 102 C584 72 576 64 548 58 C576 52 584 44 590 14Z"/>
+      </svg>
+      <span class="account-wordmark">OwO <span>Agent</span></span>
+    </a>
+    <nav class="account-nav" aria-label="主导航">
+      <a href="/pricing/">定价</a>
+      <a class="account-home" href="/">返回官网 <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  <main class="account-main">
+    <div class="account-shell">
+      <section class="account-card" aria-labelledby="account-title">
+        <div class="account-card__top">
+          <span class="account-pill">
+            <i class="account-dot" aria-hidden="true"></i>
+            <em>OwO 通行证</em>
+            <span>·</span>
+            <span>桌面与网页统一认证</span>
+          </span>
+          <img class="account-emblem" src="/assets/img/icon-32.png" width="24" height="24" alt="">
+        </div>
+
+        <h1 id="account-title">登录 OwO</h1>
+        <p class="account-description" id="account-description">正在检查登录状态…</p>
+
+        <form id="login-form" method="post" hidden>
+          <div class="account-field">
+            <label for="email">邮箱</label>
+            <input id="email" name="email" type="email" maxlength="254" autocomplete="username" placeholder="name@example.com" required>
+          </div>
+          <div class="account-field">
+            <label for="password">密码</label>
+            <input id="password" name="password" type="password" maxlength="128" autocomplete="current-password" placeholder="输入你的登录密码" required>
+          </div>
+          <button class="account-button" id="login-button" type="submit">登录</button>
+        </form>
+
+        <form id="register-form" method="post" hidden>
+          <div class="account-field">
+            <label for="register-email">邮箱</label>
+            <input id="register-email" name="email" type="email" maxlength="254" autocomplete="username" placeholder="name@example.com" required>
+          </div>
+          <div class="account-field">
+            <label for="register-code">邮箱验证码</label>
+            <div class="account-code-row">
+              <input id="register-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字" required>
+              <button class="account-secondary account-code-btn" id="send-code" type="button">发送验证码</button>
+            </div>
+          </div>
+          <div class="account-field">
+            <label for="register-password">设置密码</label>
+            <input id="register-password" name="password" type="password" minlength="15" maxlength="128" autocomplete="new-password" placeholder="至少 15 个字符" required>
+          </div>
+          <p class="account-notice">注册即可获得 14 天 Pro 试用资格，可在网页或 OwO 客户端的「用量与计费」开启。</p>
+          <button class="account-button" id="register-button" type="submit">注册</button>
+        </form>
+
+        <p class="account-notice" id="register-status" role="status" hidden></p>
+        <p class="account-error" id="account-error" role="alert" hidden></p>
+
+        <section class="account-plan" id="account-plan" aria-labelledby="account-plan-title" hidden>
+          <header>
+            <h2 id="account-plan-title">套餐与积分</h2>
+            <a href="/pricing/">比较套餐 ↗</a>
+          </header>
+          <strong id="account-plan-name" hidden></strong>
+          <p id="account-plan-status" role="status"></p>
+          <dl id="account-plan-limits" hidden>
+            <div><dt>每周额度</dt><dd id="account-weekly"></dd></div>
+            <div><dt>本月额度</dt><dd id="account-monthly"></dd></div>
+          </dl>
+          <button class="account-button" id="account-plan-start-trial" type="button" hidden>开始 14 天 Pro 试用</button>
+          <button class="account-secondary" id="retry-plan" type="button" hidden>重试加载套餐</button>
+        </section>
+
+        <div class="account-actions" id="signed-in" hidden>
+          <a class="account-button" id="open-app" href="homes.dafeiyu.owo://auth/open">打开 OwO 客户端</a>
+          <button class="account-button" id="continue-app" type="button" hidden>继续在 OwO 客户端登录</button>
+          <button class="account-secondary" id="sign-out" type="button">退出网页登录</button>
+        </div>
+
+        <button class="account-secondary" id="retry" type="button" hidden>重试</button>
+        <button class="account-secondary account-switch" id="account-mode" type="button" hidden>注册账号</button>
+        <noscript class="account-noscript">请启用 JavaScript 后重新加载页面。</noscript>
+      </section>
+    </div>
+
+    <footer class="account-foot">
+      <span>PKCE 单次桌面授权</span>
+      <i aria-hidden="true">·</i>
+      <span>系统级加密存储</span>
+      <i aria-hidden="true">·</i>
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2026069738号-1</a>
+    </footer>
+  </main>
+
+  <dialog class="account-trial-dialog" id="trial-ready" aria-modal="true" aria-labelledby="trial-ready-title" aria-describedby="trial-ready-description">
+    <header>
+      <h2 id="trial-ready-title">Pro 试用资格已就绪</h2>
+      <button type="button" class="account-dialog-close" id="trial-ready-close" aria-label="关闭试用提示">×</button>
+    </header>
+    <p id="trial-ready-description"><span id="trial-ready-registered">注册成功！</span>现在可以免费开启 14 天 Pro 试用（每月 1,000 积分，每周最多 500 积分，无需绑卡，到期自动回到 Free）。也可以稍后在定价页或 OwO 桌面端「用量与计费」领取。</p>
+    <p id="trial-ready-status" role="status"></p>
+    <div class="account-dialog-actions">
+      <button class="account-button" id="trial-ready-start" type="button">开始 14 天 Pro 试用</button>
+      <button class="account-secondary" id="trial-ready-later" type="button" autofocus>暂不需要</button>
+    </div>
+  </dialog>
+</body>
+</html>

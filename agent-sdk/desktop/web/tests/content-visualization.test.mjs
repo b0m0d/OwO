@@ -252,3 +252,215 @@ test("relative time uses shared durations and falls back to the local date", () 
     assert.equal(format(day), OwoLocalTime.short(day, now));
   }
 });
+
+function mountAccountUsage(account) {
+  const names = ["status", "start-trial", "trial-feedback", "quotas", "pricing", "period", "rates",
+    "range", "days", "trend", "models", "model-rows"];
+  const elements = Object.fromEntries(names.map(name => [name, {
+    hidden: true,
+    addEventListener(event, listener) { this[event] = listener; },
+    replaceChildren() { this.innerHTML = ""; },
+  }]));
+  elements.days.value = "14";
+  const root = {
+    querySelector: selector => selector === "#credit-start-trial"
+      ? elements["start-trial"] : elements[selector.slice("[data-credit-".length, -1)],
+  };
+  const window = {};
+  vm.runInNewContext(readFileSync(new URL("../views/usage-panel.view.js", import.meta.url), "utf8"), { window });
+  return { elements, view: window.OwoAccountUsage.mount(root, { account, esc: String }) };
+}
+
+test("账号积分趋势、模型明细和 DeepSeek 报价保留最新范围，计量缺失显示为未知", async () => {
+  const quota = { limit: 500, used: 0, reserved: 0, remaining: 500, resets_at: "2026-12-06T16:00:00.000Z" };
+  const summary = days => ({
+    status: "ready",
+    usage: {
+      plan: "pro", trial: { status: "active", ends_at: "2026-12-16T04:00:00.000Z" },
+      weekly: quota, monthly: { ...quota, limit: 1000, remaining: 1000 },
+      by_day: Array.from({ length: days }, () => ({
+        date: "2026-12-02", credits: 0, calls: 0, prompt_tokens: 0, cached_prompt_tokens: 0, completion_tokens: 0,
+      })),
+      metering_enabled: false,
+      by_model: [],
+      deepseek_pricing: {
+        period: "off_peak", as_of: "2026-12-02T00:59:00.000Z", next_change_at: "2026-12-02T01:00:00.000Z",
+        model_multipliers: { "deepseek-v4.1-flash-economy": 0.10, "deepseek-v4.1-flash": 0.15 },
+      },
+    },
+  });
+  let completeOldRequest;
+  const account = {
+    usageSummary(days) {
+      if (days === 14) return new Promise(resolve => { completeOldRequest = resolve; });
+      const response = summary(days);
+      response.usage.metering_enabled = true;
+      response.usage.weekly = { ...quota, used: 25, reserved: 2, remaining: 473 };
+      response.usage.deepseek_pricing = {
+        period: "peak", as_of: "2026-12-02T01:00:00.000Z", next_change_at: "2026-12-02T04:00:00.000Z",
+        model_multipliers: { "deepseek-v4.1-flash-economy": 0.20, "deepseek-v4.1-flash": 0.30 },
+      };
+      response.usage.by_day[0] = { date: "2026-11-03", credits: 0.43, calls: 1, prompt_tokens: 12000, cached_prompt_tokens: 2000, completion_tokens: 1000 };
+      response.usage.by_model = [{
+        model: "deepseek-v4.1-flash", credits: 0.43, calls: 1, total_tokens: 13000,
+        prompt_tokens: 12000, cached_prompt_tokens: 2000, completion_tokens: 1000,
+      }];
+      return Promise.resolve(response);
+    },
+  };
+  const { elements, view } = mountAccountUsage(account);
+  const first = view.refresh();
+  completeOldRequest(summary(14));
+  await first;
+  assert.match(elements.quotas.innerHTML, /—/);
+  assert.equal(elements.range.hidden, true);
+  assert.equal(elements.models.hidden, true);
+  assert.match(elements.period.textContent, /DeepSeek 低峰.*下次切换/);
+  assert.match(elements.rates.textContent, /0\.10×.*0\.15×/);
+
+  const pending = view.refresh();
+  elements.days.value = "30";
+  elements.days.change();
+  completeOldRequest(summary(14));
+  await pending;
+  assert.equal(elements.range.hidden, false);
+  assert.match(elements.status.textContent, /Pro/);
+  assert.match(elements.quotas.innerHTML, /本周已用/);
+  assert.match(elements.quotas.innerHTML, /本月已用/);
+  assert.match(elements.quotas.innerHTML, /剩余 473\.00 · 预留 2\.00 · 北京时间/);
+  assert.match(elements.quotas.innerHTML, /5%/);
+  assert.match(elements.period.textContent, /DeepSeek 高峰.*下次切换/);
+  assert.match(elements.rates.textContent, /0\.20×.*0\.30×/);
+  assert.equal((elements.trend.innerHTML.match(/class="credit-bar"/g) || []).length, 30);
+  assert.match(elements.trend.innerHTML, /0\.43 积分.*缓存命中 2,000/);
+  assert.equal(elements.models.hidden, false);
+  assert.match(elements["model-rows"].innerHTML, /deepseek-v4\.1-flash/);
+  assert.match(elements["model-rows"].innerHTML, /<td>0\.43<\/td><td>1<\/td>/);
+  assert.match(elements["model-rows"].innerHTML, /<td>13,000<\/td><td>12,000<\/td>/);
+  assert.match(elements.quotas.innerHTML, /0\.00/);
+});
+
+test("桌面套餐页仅在用户点击时开启试用，成功后展示新额度和到期时间", async () => {
+  assert.match(read("index.html"), /<button id="credit-start-trial" type="button" hidden>开启 14 天 Pro 试用<\/button>/);
+  let trialStatus = "eligible";
+  let attempts = 0;
+  const quota = { limit: 50, used: 0, reserved: 0, remaining: 50, resets_at: "2026-12-06T16:00:00.000Z" };
+  const account = {
+    async usageSummary(days) {
+      const active = trialStatus === "active";
+      return { status: "ready", usage: {
+        plan: active ? "pro" : "free",
+        trial: { status: trialStatus, ends_at: active ? "2026-12-16T04:00:00.000Z" : null },
+        weekly: active ? { ...quota, limit: 500, remaining: 500 } : quota,
+        monthly: active ? { ...quota, limit: 1000, remaining: 1000 } : { ...quota, limit: 100, remaining: 100 },
+        by_day: Array.from({ length: days }, () => ({ calls: 0 })),
+        metering_enabled: false,
+      } };
+    },
+    async startTrial() {
+      attempts += 1;
+      if (attempts === 1) return { status: "unavailable" };
+      trialStatus = "active";
+      return { status: "ready" };
+    },
+  };
+  const { elements, view } = mountAccountUsage(account);
+  const button = elements["start-trial"];
+  await view.refresh();
+  assert.match(elements.status.textContent, /Free.*可开启 14 天 Pro 试用/);
+  assert.equal(button.hidden, false);
+  assert.equal(attempts, 0);
+  const first = button.click();
+  assert.equal(button.disabled, true);
+  await button.click();
+  await first;
+  assert.equal(attempts, 1);
+  assert.match(elements["trial-feedback"].textContent, /重试/);
+  assert.equal(button.disabled, false);
+  await button.click();
+  assert.equal(button.hidden, true);
+  await button.click();
+  assert.equal(attempts, 2);
+  assert.match(elements.status.textContent, /Pro 试用中.*到期/);
+  assert.match(elements.quotas.innerHTML, /1,000\.00/);
+
+  trialStatus = "expired";
+  await view.refresh();
+  assert.equal(button.hidden, true);
+  await button.click();
+  assert.equal(attempts, 2);
+  assert.match(elements.status.textContent, /Free.*试用已结束/);
+});
+
+test("桌面试用对话框只在首次提示时打开，暂不需要不激活，开始试用支持重试", async () => {
+  const html = read("index.html");
+  assert.match(html, /<dialog id="accountTrialPrompt" class="modal-card" aria-modal="true"/);
+  assert.match(html, /id="accountTrialStart" class="primary">开始 14 天 Pro 试用<\/button>/);
+  assert.match(html, /id="accountTrialLater" class="ghost" autofocus>暂不需要<\/button>/);
+  assert.match(app, /async function boot\(\) \{[\s\S]*?showAccountTrialPrompt\(\);/);
+  assert.match(app, /function showAccountTrialPrompt\(\) \{\s*void window\.OwoAccountUsage\?\.showTrialPrompt\(\$\("accountTrialPrompt"\), \{\s*account: window\.owo\?\.account/);
+
+  const window = {};
+  vm.runInNewContext(read("views/usage-panel.view.js"), { window });
+  const show = window.OwoAccountUsage.showTrialPrompt;
+  function makeDialog() {
+    const elements = Object.fromEntries(["Start", "Later", "Close", "Status"].map(name => ["#accountTrial" + name, {
+      addEventListener(type, listener) { this[type] = listener; },
+      focus() {},
+    }]));
+    return {
+      open: false,
+      shows: 0,
+      querySelector: selector => elements[selector],
+      showModal() { this.open = true; this.shows += 1; },
+      close() { this.open = false; },
+    };
+  }
+  let offered = false;
+  let attempts = 0;
+  let activated = 0;
+  const account = {
+    async takeTrialPrompt() {
+      if (offered) return false;
+      offered = true;
+      return true;
+    },
+    async startTrial() {
+      attempts += 1;
+      return attempts === 1 ? { status: "unavailable" } : {
+        status: "ready",
+        trial: { status: "active", ends_at: "2026-12-16T04:00:00.000Z" },
+      };
+    },
+  };
+  const dialog = makeDialog();
+  await show(dialog, { account });
+  assert.equal(dialog.open, true);
+  dialog.querySelector("#accountTrialLater").click();
+  assert.equal(dialog.open, false);
+  await show(dialog, { account });
+  assert.equal(dialog.shows, 1);
+  assert.equal(attempts, 0);
+
+  offered = false;
+  const nextAccount = makeDialog();
+  await show(nextAccount, { account, onActivated: () => { activated += 1; } });
+  const start = nextAccount.querySelector("#accountTrialStart");
+  const status = nextAccount.querySelector("#accountTrialStatus");
+  const failed = start.click();
+  assert.equal(start.disabled, true);
+  await start.click();
+  await failed;
+  assert.equal(start.disabled, false);
+  assert.equal(nextAccount.open, true);
+  assert.match(status.textContent, /无法开启 Pro 试用.*重试/);
+  assert.equal(attempts, 1);
+  assert.equal(activated, 0);
+
+  await start.click();
+  assert.match(status.textContent, /^Pro 试用已开启，北京时间 .*12:00 到期$/);
+  assert.equal(start.hidden, true);
+  assert.equal(nextAccount.open, true);
+  assert.equal(activated, 1);
+  assert.equal(attempts, 2);
+});

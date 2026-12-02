@@ -26,6 +26,13 @@ const CODE_SIDEBAR_PREFIX_HASH = "ff928b316582c870e82a8c3d1c067a20c9056d6aaf854a
 // 这些哈希都对应同一套冻结结构/样式：后者只多了 2026-11-02 的 logo 与
 // UI 精修增量（单独 CSS 文件、不改主结构）。哈希是回退保险，不是禁止增量。
 const ALLOWED_PREFIX_HASHES = new Set([
+  "5819e36c42ca0f20335cf2207f4b5b300f10ca6ec79d535d85e4ed04fc67da99", // 用量区的试用按钮使用固定 ID。
+  "b896d6d368369c26da2a78b615530bc4f42c78c80035359c6cc29143d329bc4b", // 用量区包含按模型汇总。
+  "336d992c1181df1dda529d43a06fd2ebd0532b09ca1f3663dcc4d22e3491a76f", // 试用状态和计费时段位于设置正文。
+  "a149a1f4fe1163b86775bffa4064ae8457addd0f8caef09729a1d86acbb2f3d9", // 积分与本机用量设置面板。
+  "3679d4174e90b1864688024b1e010b9019503cf600546e1de14753531ce79ef0", // Text-only brand and the authenticated account card.
+  "c803e3d036e425f206ded273ebb787e560c9a2a7ae4bf6f3c6dda9a3a9f38409", // Restore the welcome composer before the first turn.
+  "b8c73291b98f0f9a1a1eb45c6d37f6ab85cf20830819323e6d31a136ec35ec92", // OwOBot shares the workbench title bar and navigation.
   "6a1e2be74d38d6bec4250d69ac106d4cf2d7c9e3b74684a835bf63720f961847", // Flow Studio header and composer controls.
   "3e2ec7ef66837ed786787f517a28e812dac19c2f048d9aa7c5c5cf46db07b766", // WorkBuddy 风格输入面板与上下文托盘。
   BASELINE_HASH,

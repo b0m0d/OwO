@@ -1,0 +1,63 @@
+# OwO 账号服务
+
+官网的登录页位于 /account/。本服务处理 /account/api/ 下的账号请求，通过 SQLite 保存账号、会话和短效桌面授权码。支持由管理员创建账号，也可在配置 SMTP 后启用邮箱验证码自助注册。Windows 客户端在主进程验证会话后启动核心。
+
+## 邮箱验证码注册
+
+账号服务默认提供邮箱加密码登录。配置以下服务端环境变量，并重新启动账号服务，即可显示自助注册入口。可以使用车管家现有的发信邮箱和 SMTP 服务。通过服务器的私有环境配置注入凭证，页面和仓库均无需存放邮箱授权码。
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `OWO_ACCOUNT_REGISTRATION` | 设为 `1` 时开放自助注册 |
+| `OWO_ACCOUNT_SMTP_HOST` | 邮箱服务商的 SMTP 主机 |
+| `OWO_ACCOUNT_SMTP_PORT` | 默认为 `465`（隐式 TLS），也支持 `587`（强制 STARTTLS） |
+| `OWO_ACCOUNT_SMTP_USER` | 发信邮箱的 SMTP 登录账号 |
+| `OWO_ACCOUNT_SMTP_PASSWORD` | 邮箱服务商签发的 SMTP 授权码或应用专用密码 |
+| `OWO_ACCOUNT_SMTP_FROM` | 发信地址，默认取 SMTP 登录账号 |
+| `OWO_ACCOUNT_REGISTRATION_KEY` | 账号服务专用的 64 字符十六进制随机值，用于保护验证码存储，可用 `openssl rand -hex 32` 生成 |
+
+在服务器的账号服务目录放置这次更新的 `package.json`、`package-lock.json` 和 `mailer.mjs`，执行 `npm ci --omit=dev` 安装 SMTP 依赖。验证码为 6 位数字，有效期 10 分钟，同一邮箱 60 秒内只发送一次。累计输错 5 次后该码失效。注册成功后直接建立网页登录会话，试用状态为 `eligible`。注册成功对话框提供「开始 14 天 Pro 试用」和「暂不需要」。由桌面发起的注册在试用开启成功或用户关闭对话框后继续 PKCE 授权。
+
+## 套餐、试用与积分
+
+通过 `GET /account/api/plan` 和 `GET /account/api/usage/summary` 可读取当前套餐、试用状态、周/月额度和按日用量。用量响应以 `by_day` 和 `by_model` 返回同一日期窗口的已入账积分、调用次数和 Token，并提供按服务器时间计算的 DeepSeek 峰谷、倍率和下一次已知切换时间。北京时间每周一 00:00 重置周额度，每月 1 日 00:00 重置月额度。
+
+网页账号页、桌面首次试用提示和「用量与计费」的试用按钮都调用 `POST /account/api/trial/start`。接口支持同源网页会话和有效桌面 Bearer 会话。试用起止时间保存在账号 SQLite 文件中，同一账号的重复请求沿用原时间。请求失败时可再次点击。
+
+可信托管服务使用 `OWO_ACCOUNT_USAGE_TOKEN` 调用 `POST /account/api/usage/authorize` 和 `POST /account/api/usage/record`，分别预留额度和结算。配置值为 32 字节随机数据的 Base64URL 表示，仅在服务端注入。拒绝授权时停止上游请求。接口及调用链见 [OwO 套餐与积分](../../../docs/pricing-credits.md)。
+
+## 验证
+
+在仓库根目录用 Node.js 22.13 或更新版本运行：
+
+~~~sh
+node --test agent-sdk/services/accounts/accounts.test.mjs agent-sdk/services/accounts/pricing.test.mjs
+~~~
+
+## 上线
+
+1. 将 website/ 里的静态站点文件同步到现有官网目录。将本目录中的运行时 .mjs 文件、pricing.json 及依赖清单部署到 Web 根目录之外。
+2. 以独立服务账号运行 server.mjs。设置 OWO_ACCOUNT_ORIGIN 为 https://owo.dafeiyu.homes，设置 OWO_ACCOUNT_DB 为独立、可持久化的私有 SQLite 文件绝对路径。服务默认监听 127.0.0.1:8790。
+3. 在现有 HTTPS 虚拟主机中添加以下规则，使用现有站点根目录和 TLS 配置。现有其他路径继续使用当前反代配置。
+
+~~~nginx
+location /account/api/ {
+    proxy_pass http://127.0.0.1:8790;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_cache off;
+    client_max_body_size 4k;
+}
+location /account/ {
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Cache-Control no-store always;
+    try_files $uri $uri/ =404;
+}
+~~~
+
+启用上述 IP 覆写后可设置 OWO_ACCOUNT_TRUST_PROXY=1，让登录限速按真实客户端 IP 生效。在重载前执行 nginx -t，先测试 /account/api/health，再在官网和 Windows 客户端完成登录与退出验证。
+
+4. 在服务端交互式终端以服务账号运行 node admin.mjs 用户邮箱，使用与服务相同的 OWO_ACCOUNT_DB。输入初始密码时屏幕不会回显。重新设置该账号的密码会撤销既有会话。
+
+服务及站点测试可用 OWO_ACCOUNT_PREVIEW=1 在回环地址直接提供网页。开发模式下客户端可用 OWO_ACCOUNT_DEV_ORIGIN 指向相同的本地 HTTP 源，发布包固定使用官网 HTTPS。

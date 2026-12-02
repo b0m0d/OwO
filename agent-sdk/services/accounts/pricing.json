@@ -1,0 +1,70 @@
+{
+  "version": "2026-12-02-r2",
+  "timezone": "Asia/Shanghai",
+  "utc_offset_minutes": 480,
+  "trial_days": 14,
+  "plans": {
+    "free": {
+      "monthly_credits": 100,
+      "weekly_credits": 50
+    },
+    "pro": {
+      "monthly_credits": 1000,
+      "weekly_credits": 500
+    },
+    "ultra": {
+      "monthly_credits": 3000,
+      "weekly_credits": 1500
+    }
+  },
+  "tokens_per_credit": 10000,
+  "weights": {
+    "uncached_input": 1,
+    "cached_input": 0.1,
+    "output": 4
+  },
+  "models": {
+    "deepseek-v4.1-flash-economy": {
+      "multiplier": 0.1,
+      "peak_multiplier": 2
+    },
+    "deepseek-v4.1-flash": {
+      "multiplier": 0.15,
+      "peak_multiplier": 2
+    },
+    "kimi-k3.1-pro": {
+      "multiplier": 1,
+      "peak_multiplier": 1
+    }
+  },
+  "peak_hours_local": [
+    {
+      "start": "09:00",
+      "end": "12:00"
+    },
+    {
+      "start": "14:00",
+      "end": "18:00"
+    }
+  ],
+  "public_holidays": {
+    "2026": [
+      ["2026-01-01", "2026-01-03"],
+      ["2026-02-15", "2026-02-23"],
+      ["2026-04-04", "2026-04-06"],
+      ["2026-05-01", "2026-05-05"],
+      ["2026-06-19", "2026-06-21"],
+      ["2026-09-25", "2026-09-27"],
+      ["2026-10-01", "2026-10-07"]
+    ],
+    "2027": [
+      ["2027-01-01", "2027-01-03"],
+      ["2027-02-05", "2027-02-13"],
+      ["2027-04-03", "2027-04-05"],
+      ["2027-05-01", "2027-05-05"],
+      ["2027-06-09", "2027-06-09"],
+      ["2027-09-15", "2027-09-15"],
+      ["2027-10-01", "2027-10-07"]
+    ]
+  }
+}

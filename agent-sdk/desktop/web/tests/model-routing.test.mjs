@@ -4,6 +4,8 @@ import routing from "../core/model-routing.js";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
+const modelDisplaySource = readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8");
+
 function mountModelPickerInTest(context, entry) {
   for (const source of ["../core/model-display.js", "../core/markdown.js", "../views/model-picker.view.js"]) {
     runInNewContext(readFileSync(new URL(source, import.meta.url), "utf8"), context);
@@ -92,9 +94,11 @@ test("settings model list adds supported options and marks only the incompatible
     refreshComposerModelChip: () => {},
     $: (id) => id === "settingsModel" ? select : id === "modelCompatibilityHint" ? hint : null,
   };
+  runInNewContext(modelDisplaySource, context);
   const sync = runInNewContext(match[0] + "\nsyncProviderModels;", context);
   sync();
   const byId = (id) => select.options.find((item) => item.value === id);
+  assert.equal(byId("glm-5.3-flash").textContent, "GLM-5.3-Flash");
   assert.equal(byId("glm-5.3-flash").hidden, false);
   assert.equal(byId("qwen3.7-max").hidden, true);
   assert.equal(byId("qwen3.8-max").hidden, false);
@@ -136,10 +140,12 @@ test("Qwen runtime alias filters composer/settings choices even when endpoint ca
     refreshComposerModelChip: () => {},
     $: (id) => id === "settingsModel" ? select : null,
   };
+  runInNewContext(modelDisplaySource, context);
   runInNewContext(match[0] + "\nsyncProviderModels();", context);
   const byId = (id) => select.options.find((item) => item.value === id);
   assert.equal(byId("qwen3.8-max").hidden, false);
   assert.equal(byId("qwen3.8-max").disabled, false);
+  assert.equal(byId("qwen3.8-flash").textContent, "Qwen3.8-Flash");
   assert.equal(byId("qwen3.8-flash").hidden, false);
   assert.equal(byId("deepseek-v4-pro-0813").hidden, true);
   assert.equal(byId("glm-5.2").hidden, true);
@@ -227,7 +233,7 @@ test("composer menu flags the unsupported current model and keeps details collap
   // 当前模型不在可用目录里：给出可读提示，但不把它当成一个可选项再列一遍。
   assert.match(menuHtml, /当前模型不可用/);
   assert.match(menuHtml, /没有可用连接/);
-  assert.match(menuHtml, /Qwen3\.8 Max/i);
+  assert.match(menuHtml, /Qwen3\.8-Max/i);
   assert.doesNotMatch(menuHtml, /data-model="qwen3\.8-max"/);
   assert.match(menuHtml, /glm-5\.3-flash/);
   assert.match(menuHtml, /my-local-model/);
@@ -358,7 +364,7 @@ test("model menu keeps a way back when the current model has no connection", () 
   const menuHtml = mountModelPickerInTest(context, catalogSource + "\n" + match[0]);
   // 当前模型没有连接时，菜单仍打开并给出切回可用模型的入口。
   assert.match(menuHtml, /当前模型不可用/);
-  assert.match(menuHtml, /DeepSeek Chat 没有可用连接/);
+  assert.match(menuHtml, /DeepSeek-Chat 没有可用连接/);
   assert.doesNotMatch(menuHtml, /data-model="deepseek-chat"/);
   assert.match(menuHtml, /data-model="deepseek-flash"/);
 });
@@ -438,17 +444,22 @@ test("configured provider model is selectable even when the provider has no pres
 test("model display formats raw IDs without changing their routing or capability declarations", () => {
   const context = { window: {} };
   runInNewContext(readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8"), context);
-  const { describe } = context.window.OwoModelDisplay;
+  const { describe, label } = context.window.OwoModelDisplay;
   for (const [raw, name, tags] of [
-    ["deepseek-v4.1-flash-economy", "DeepSeek V4.1flash（经济）", []],
-    ["kimi-k3.1-pro", "Kimik3.1pro", []],
-    ["deepseek-v4.1-flash", "DeepSeek V4.1flash", []],
-    ["vendor/custom_model-vision-preview", "Custom Model", ["视觉", "预览"]],
-    ["deepseek-chat", "DeepSeek Chat", []],
+    ["deepseek-v4.1-flash-economy", "DeepSeek-V4.1-Flash-Economy", []],
+    ["kimi-k3.1-pro", "Kimi-K3.1-Pro", []],
+    ["deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", []],
+    ["vendor/deepseek-v4-pro", "DeepSeek-V4-Pro", []],
+    ["kimi-k3.1-pro-highspeed", "Kimi-K3.1-Pro-Highspeed", []],
+    ["kimi-k3", "Kimi-K3", []],
+    ["vendor/custom_model-vision-preview", "Custom-Model", ["视觉", "预览"]],
+    ["deepseek-chat", "DeepSeek-Chat", []],
     ["preview", "preview", ["预览"]],
   ]) {
     const result = describe(raw);
     assert.equal(result.name, name);
     assert.deepEqual([...result.tags], tags);
   }
+  assert.equal(label("kimi-k3.1-pro", "Kimik3.1pro"), "Kimi-K3.1-Pro");
+  assert.equal(label("ep-local-deployment", "内网模型"), "内网模型");
 });

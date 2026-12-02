@@ -18,13 +18,14 @@ function fixture(){
  }
  const frame={url:'http://127.0.0.1:1234/pet/'},pet={isDestroyed:()=>false,isVisible:()=>true,webContents:{mainFrame:frame}};
  const ipcMain={handle:(n,h)=>handlers[n]=h};
- const guard=vm.createContext({URL,Error,WeakMap,WeakSet,console,ipcMain});
+ let signedIn = true;
+ const guard=vm.createContext({URL,Error,WeakMap,WeakSet,console,ipcMain,accountAuthorized:()=>signedIn});
  vm.runInContext(guardSource+'\ninstallIpcSenderGuard(); globalThis.trustPet = contents => trustedWindows.add(contents);',guard);
  guard.trustPet(pet.webContents);
  const module={exports:{}};
  vm.runInNewContext(source,{module,__dirname:'D:/app',URL,Error,Promise,require:name=>name==='electron'?{BrowserWindow:Window,ipcMain,screen:{getPrimaryDisplay:()=>({workArea:{x:0,y:0,width:1920,height:1080}})}}:name==='node:path'?path:name==='node:url'?{pathToFileURL}:name==='node:crypto'?{randomUUID:()=> 'request-one'}:null});
  module.exports.installTaskConfirmation({pet:()=>pet,pets:()=>[pet],workspace:()=>project,port:()=>1234,trustDialog:guard.registerTaskDialogIpc});
- return{handlers,windows,event:{sender:pet.webContents,senderFrame:frame},dialogEvent:()=>({sender:windows.at(-1).webContents,senderFrame:windows.at(-1).webContents.mainFrame}),setWorkspace:p=>project=p,guard};
+ return{handlers,windows,event:{sender:pet.webContents,senderFrame:frame},dialogEvent:()=>({sender:windows.at(-1).webContents,senderFrame:windows.at(-1).webContents.mainFrame}),setWorkspace:p=>project=p,setSignedIn:value=>signedIn=value,guard};
 }
 const input={text:'original requirement',workspace:'D:/demo',roles:[{name:'指挥员',model:'model'}]};
 test('task is editable and only an explicit answer completes confirmation',async()=>{const f=fixture();const result=f.handlers['pet:task:confirm'](f.event,input);const data=f.handlers['pet:task:input'](f.dialogEvent());assert.equal(data.text,input.text);assert.equal(data.workspace,input.workspace);assert.equal(f.windows[0].options.webPreferences.nodeIntegration,false);assert.equal(f.windows[0].options.modal,true);f.handlers['pet:task:answer'](f.dialogEvent(),{requestId:data.requestId,action:'confirm',text:'corrected task'});assert.equal((await result).text,'corrected task');assert(f.windows[0].destroyed);});
@@ -46,4 +47,10 @@ test('real outer IPC guard admits only registered dialog channels and its exact 
  assert.equal(f.guard.isTrustedIpcSender(event,'pet:task:input'),false);
  event.senderFrame.url=file;f.windows[0].destroy();await pending;
  assert.equal(f.guard.isTrustedIpcSender(event,'pet:task:input'),false);
+});
+
+test('signed-out desktop cannot use protected task IPC',()=>{
+ const f=fixture();
+ f.setSignedIn(false);
+ assert.throws(()=>f.handlers['pet:task:confirm'](f.event,input),/untrusted/);
 });

@@ -2,6 +2,20 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("owo", {
+  account: {
+    status: () => ipcRenderer.invoke("account:status"),
+    login: () => ipcRenderer.invoke("account:login"),
+    resume: () => ipcRenderer.invoke("account:resume"),
+    signOut: () => ipcRenderer.invoke("account:sign-out"),
+    usageSummary: days => ipcRenderer.invoke("account:usage-summary", days),
+    startTrial: () => ipcRenderer.invoke("account:start-trial"),
+    takeTrialPrompt: () => ipcRenderer.invoke("account:take-trial-prompt"),
+    onStatus: handler => {
+      const listener = (_event, status) => handler(status);
+      ipcRenderer.on("account:state", listener);
+      return () => ipcRenderer.removeListener("account:state", listener);
+    },
+  },
   pendingFeed: () => ipcRenderer.invoke('pet:feed:pending'),
   onOpenFeed: handler => {const fn=(_event,ref)=>handler(ref);ipcRenderer.on('pet:feed:open-run',fn);return ()=>ipcRenderer.removeListener('pet:feed:open-run',fn);},
   onImeSession: handler => { const listener = (_event, ref) => handler(ref); ipcRenderer.on("ime:open-session", listener); return () => ipcRenderer.removeListener("ime:open-session", listener); },
@@ -20,6 +34,10 @@ contextBridge.exposeInMainWorld("owo", {
     return () => ipcRenderer.removeListener("pet:focus-workspace", fn);
   },
   customModels: { list: () => ipcRenderer.invoke("models:list"), upsert: input => ipcRenderer.invoke("models:upsert", input), remove: id => ipcRenderer.invoke("models:remove", { id }), migrate: input => ipcRenderer.invoke("models:migrate", input), probe: input => ipcRenderer.invoke("models:probe", input), setHomeModel: model => ipcRenderer.invoke("models:set-home", model) },
+  taskCenter: {
+    list: () => ipcRenderer.invoke("task-center:dismissals:list"),
+    set: (id, dismissed) => ipcRenderer.invoke("task-center:dismissals:set", id, dismissed),
+  },
   enhancePrompt: input => ipcRenderer.invoke("prompt:enhance", input),
   restartCore: () => ipcRenderer.invoke("core:restart"),
   readConfig: () => ipcRenderer.invoke("config:read"),

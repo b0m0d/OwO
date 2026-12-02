@@ -5,18 +5,13 @@
     deepseek: "DeepSeek", kimi: "Kimi", qwen: "Qwen", glm: "GLM", gpt: "GPT",
     openai: "OpenAI", llama: "Llama", claude: "Claude", gemini: "Gemini",
   }));
-  const tags = new Map(Object.entries({ economy: "经济", preview: "预览", vision: "视觉" }));
+  const tags = new Map(Object.entries({ preview: "预览", vision: "视觉" }));
   const providers = new Map(Object.entries({
     volcengine: "火山方舟", bigmodel: "智谱", dashscope: "阿里云", moonshot: "月之暗面",
     siliconflow: "硅基流动", openrouter: "OpenRouter", vllm: "vLLM", ollama: "Ollama",
   }));
 
-  const names = new Map(Object.entries({
-    "deepseek-v4.1-flash-economy": "DeepSeek V4.1flash（经济）",
-    "kimi-k3.1-pro": "Kimik3.1pro",
-    "deepseek-v4.1-flash": "DeepSeek V4.1flash",
-  }));
-  const preferredOrder = [...names.keys()];
+  const preferredOrder = ["deepseek-v4.1-flash-economy", "kimi-k3.1-pro", "deepseek-v4.1-flash"];
 
   function orderEntries(entries) {
     const rank = id => {
@@ -26,24 +21,27 @@
     return [...entries].sort((a, b) => rank(a.id) - rank(b.id));
   }
 
-  function describe(id) {
-    if (names.has(id)) return { name: names.get(id), tags: [] };
-    const raw = String(id || "");
-    const parts = (raw.split("/").filter(Boolean).pop() || raw).split(/[-_\s]+/).filter(Boolean);
+  function describe(id, alias) {
+    const raw = String(id || "").trim();
+    const slug = raw.split("/").filter(Boolean).pop() || raw;
+    const parts = slug.split(/[-_\s]+/).filter(Boolean);
     const labels = [];
     const words = [];
     for (const part of parts) {
       const key = part.toLowerCase();
       if (tags.has(key)) labels.push(tags.get(key));
-      else if (brands.has(key)) words.push(brands.get(key));
-      else if (/^[vk]\d/.test(key)) words.push(key.toUpperCase());
-      else words.push(part.charAt(0).toUpperCase() + part.slice(1));
+      else words.push(brands.get(key) || part.charAt(0).toUpperCase() + part.slice(1));
     }
-    return { name: words.join(" ") || raw, tags: labels };
+    const displayAlias = String(alias || "").trim();
+    const branded = brands.has(parts[0]?.toLowerCase());
+    const name = !branded && displayAlias && displayAlias !== raw && displayAlias !== slug
+      ? displayAlias
+      : words.join("-") || raw;
+    return { name, tags: labels };
   }
 
-  function label(id, fallback) {
-    return names.get(id) || fallback || describe(id).name;
+  function label(id, alias) {
+    return describe(id, alias).name;
   }
 
   function providerName(id, label) {

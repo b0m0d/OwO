@@ -108,49 +108,41 @@
     if (!message) return "";
     return '<p class="tc-row-error" role="alert"><span>' + esc(message) + '</span><button type="button" class="tc-link" data-tc-reopen="' + esc(row.key) + '">重试</button></p>';
   }
-  function todoRowHtml(row) {
+  function taskRowHtml(row) {
+    const running = row.section === "running";
     const dismissed = row.section === "dismissed";
-    const kind = dismissed ? "dismissed" : row.kind;
-    const label = dismissed ? "已移出" : row.kindLabel;
-    const action = row.submitting ? "提交中…" : row.actionLabel;
-    const toggleLabel = dismissed ? "恢复待办" : "移出待办";
+    const kind = running ? "running" : dismissed ? "dismissed" : row.kind;
+    const stage = String(row.stage || "");
+    const label = running ? (stage && stage.length <= 3 ? stage : "执行中") : dismissed ? "已移出" : row.kindLabel;
+    const action = running ? "查看进展" : row.submitting ? "提交中…" : row.actionLabel;
     const title = rowTitle(row);
     const extra = row.count > 1 ? "另有 " + (row.count - 1) + " 项待处理" : "";
+    const summary = row.summary || [running && stage !== label ? stage : "", row.detail].filter(Boolean).join(" · ");
+    const when = row.deadline ? timeHtml(row.deadline, "deadline") : timeHtml(row.updatedAt, running ? "progress" : "");
+    const toggleLabel = dismissed ? "恢复待办" : "移出待办";
     const toggle = row.dismissId
       ? '<button type="button" class="tc-secondary" ' + (dismissed ? "data-tc-restore" : "data-tc-dismiss") +
         '="' + esc(row.dismissId) + '" aria-label="' + esc(toggleLabel + " · " + title) + '">' + toggleLabel + "</button>"
       : "";
-    return '<li class="tc-item"><div class="tc-row-line">' +
-      '<button type="button" class="tc-row" data-tc-row="' + esc(row.key) + '" data-kind="' + esc(kind) + '"' +
-      (row.submitting ? ' aria-busy="true"' : "") + ">" +
-      '<span class="tc-kind" data-kind="' + esc(kind) + '"><span class="tc-kind-mark" aria-hidden="true"></span>' + esc(label) + "</span>" +
-      '<span class="tc-main"><span class="tc-title">' + esc(title) + "</span>" +
-      metaHtml([...rowMeta(row), row.detail, extra]) + "</span>" +
-      '<span class="tc-side">' + (row.deadline ? timeHtml(row.deadline, "deadline") : timeHtml(row.updatedAt)) +
-      '<span class="tc-action">' + esc(action) + ICONS.arrow + "</span></span></button>" + toggle + "</div>" + errorHtml(row) + "</li>";
-  }
-  function runningRowHtml(row) {
-    // 类别列只放短状态（排队中 / 执行中 / 校验中…），具体阶段放到次级文字里。
-    const stage = String(row.stage || "");
-    const compact = stage.length <= 3;
-    const chip = compact ? stage : "执行中";
-    const phase = compact || stage === "正在执行" ? "" : stage;
-    return '<li class="tc-item">' +
-      '<button type="button" class="tc-row" data-tc-row="' + esc(row.key) + '" data-kind="running">' +
-      '<span class="tc-kind" data-kind="running"><span class="tc-kind-mark" aria-hidden="true"></span>' + esc(chip) + "</span>" +
-      '<span class="tc-main"><span class="tc-title">' + esc(rowTitle(row)) + "</span>" +
-      metaHtml([...rowMeta(row), phase, row.detail]) + "</span>" +
-      '<span class="tc-side">' + timeHtml(row.updatedAt, "progress") + '<span class="tc-action">查看进展' + ICONS.arrow + "</span></span></button>" +
-      errorHtml(row) + "</li>";
+    return '<li class="tc-item" data-kind="' + esc(kind) + '">' +
+      '<div class="tc-item-head"><div class="tc-main"><span class="tc-title" title="' + esc(title) + '">' + esc(title) + "</span>" +
+      metaHtml([...rowMeta(row), extra]) + "</div>" +
+      '<span class="tc-kind" data-kind="' + esc(kind) + '"><span class="tc-kind-mark" aria-hidden="true"></span>' + esc(label) + "</span></div>" +
+      (summary ? '<p class="tc-summary" title="' + esc(summary) + '">' + esc(summary) + "</p>" : "") +
+      '<div class="tc-item-footer">' + when + '<div class="tc-item-actions">' + toggle +
+      '<button type="button" class="tc-row" data-tc-row="' + esc(row.key) + '" aria-label="' + esc(action + " · " + title) + '"' +
+      (row.submitting ? ' aria-busy="true"' : "") + ">" + esc(action) + ICONS.arrow + "</button></div></div>" + errorHtml(row) + "</li>";
   }
   function skeletonHtml() {
     return '<ul class="tc-list tc-skeleton" aria-hidden="true"><li><span class="panel-skeleton"></span></li><li><span class="panel-skeleton"></span></li></ul>';
   }
-  function emptyHtml(kind) {
+  function emptyHtml(kind, dismissedCount) {
     if (kind === "dismissed") return '<p class="tc-records-empty">暂无移出的待办。</p>';
     if (kind === "todo") {
       return '<div class="tc-empty"><span class="tc-empty-icon is-ok">' + ICONS.check + '</span><div class="tc-empty-text"><strong>暂无需要处理的任务</strong>' +
-        "<span>新的审批、提问和验收请求会出现在这里。</span></div></div>";
+        (dismissedCount
+          ? '<button type="button" class="tc-link" data-tc-view="records">查看已移出的待办（' + dismissedCount + '）</button>'
+          : "<span>新的审批、提问和验收请求会出现在这里。</span>") + "</div></div>";
     }
     return '<div class="tc-empty"><span class="tc-empty-icon">' + ICONS.idle + '</span><div class="tc-empty-text"><strong>没有正在运行的任务</strong>' +
       '<span>在首页写下目标即可开始一项工作。</span></div><button type="button" class="tc-empty-action" data-tc-home>返回首页</button></div>';
@@ -165,22 +157,24 @@
     const text = shown + unit + (dismissed ? "记录" : "任务");
     return shown === total ? text : text + " · 全部项目共 " + total + unit;
   }
-  function sectionHtml(id, title, rows, total, snap, relevant) {
+  function sectionHtml(id, title, rows, total, snap, relevant, dismissedCount = 0) {
     const failed = relevant.filter(key => snap.sources[key] && snap.sources[key].status === "error");
     let body;
     if (!snap.everLoaded && !rows.length) body = skeletonHtml();
-    else if (rows.length) body = '<ul class="tc-list" role="list">' + rows.map(id === "running" ? runningRowHtml : todoRowHtml).join("") + "</ul>";
+    else if (rows.length) body = '<ul class="tc-list" role="list">' + rows.map(taskRowHtml).join("") + "</ul>";
     else if (failed.length) body = unavailableHtml(failed.map(key => snap.sources[key].label));
-    else body = emptyHtml(id);
+    else body = emptyHtml(id, dismissedCount);
     const count = snap.everLoaded || rows.length ? '<span class="tc-count">' + esc(countText(rows.length, total, id === "dismissed")) + "</span>" : "";
     return '<section class="tc-section" data-tc-section="' + id + '" aria-labelledby="tc-' + id + '-title">' +
       '<header class="tc-section-head"><h3 id="tc-' + id + '-title">' + esc(title) + "</h3>" + count + "</header>" + body + "</section>";
   }
   function noticeHtml(snap) {
     const failed = (snap.failed || []).map(key => snap.sources[key]).filter(Boolean);
-    if (!failed.length || !snap.everLoaded) return "";
+    const messages = failed.length ? [failed.map(source => source.label).join("、") + "暂不可用，其他来源照常显示。"] : [];
+    if (snap.dismissalError) messages.push(snap.dismissalError);
+    if (!messages.length || !snap.everLoaded) return "";
     return '<div class="tc-notice" role="status"><span class="tc-notice-icon">' + ICONS.warn + "</span><span>" +
-      esc(failed.map(source => source.label).join("、")) + "暂不可用，其他来源照常显示。</span>" +
+      esc(messages.join(" ")) + "</span>" +
       '<button type="button" class="tc-link" data-tc-retry>重试</button></div>';
   }
   function updatedText(snap) {
@@ -215,14 +209,18 @@
     const projects = projectsOf(center);
     if (filterKey && !projects.some(p => p.key === filterKey)) filterKey = "";
     const shown = workbench.filterCenter(center, filterKey);
+    const heavier = shown.todo.length > shown.running.length ? "todo" : shown.running.length > shown.todo.length ? "running" : "balanced";
+    const emptyBoard = !shown.todo.length && !shown.running.length && snap.everLoaded && !snap.failed?.length;
     const content = viewKey === "records"
       ? recordLinksHtml() + sectionHtml("dismissed", "已移出的待办", shown.dismissed, center.dismissed.length, snap, ["inbox", "tasks"])
-      : sectionHtml("todo", "待我处理", shown.todo, center.todo.length, snap, ["approvals", "inbox", "teams", "tasks"]) +
-        sectionHtml("running", "进行中", shown.running, center.running.length, snap, ["teams", "tasks"]);
+      : '<div class="tc-board" data-wider="' + heavier + '">' +
+        sectionHtml("todo", "待我处理", shown.todo, center.todo.length, snap, ["approvals", "inbox", "teams", "tasks"], shown.dismissed.length) +
+        sectionHtml("running", "进行中", shown.running, center.running.length, snap, ["teams", "tasks"]) + "</div>" +
+        (emptyBoard ? '<section class="tc-history-shortcuts"><h3>查找以往任务</h3>' + recordLinksHtml() + "</section>" : "");
     return '<section data-panel="task-center" data-layout="custom" class="tc-page">' +
-      '<div class="tc-toolbar">' + viewSwitchHtml() + '<span class="tc-toolbar-spacer"></span>' + filterHtml(projects) +
+      '<div class="tc-toolbar">' + viewSwitchHtml() + '<div class="tc-toolbar-actions">' + filterHtml(projects) +
       '<span class="tc-updated" role="status" aria-live="polite">' + esc(updatedText(snap)) + "</span>" +
-      '<button type="button" class="tc-refresh" data-tc-refresh aria-label="刷新任务中心" title="刷新"' + (snap.loading ? " disabled" : "") + ">" + ICONS.refresh + "</button></div>" +
+      '<button type="button" class="tc-refresh" data-tc-refresh aria-label="刷新任务中心" title="刷新"' + (snap.loading ? " disabled" : "") + ">" + ICONS.refresh + "</button></div></div>" +
       feedbackHtml() + noticeHtml(snap) + content + "</section>";
   }
 
@@ -287,16 +285,19 @@
     }
   }
 
-  function changeRetryVisibility(id, dismissed) {
+  async function changeRetryVisibility(id, dismissed, button) {
+    const mine = lifecycle;
+    button.disabled = true;
+    let result;
     try {
-      if (store().setRetryDismissed(id, dismissed)) {
-        feedback = dismissed ? { text: "已移出待办，可在执行记录中恢复。", undoId: id } : { text: "已恢复到待我处理。" };
-      } else {
-        feedback = { text: "这条待办的状态已更新。" };
-      }
+      const changed = await store().setRetryDismissed(id, dismissed);
+      result = !changed ? { text: "这条待办的状态已更新。" }
+        : dismissed ? { text: "已移出待办，可在执行记录中恢复。", undoId: id } : { text: "已恢复到待我处理。" };
     } catch (error) {
-      feedback = { text: friendly(error), error: true };
+      result = { text: friendly(error), error: true };
     }
+    if (mine !== lifecycle) return;
+    feedback = result;
     render();
     const next = host.querySelector(".tc-feedback [data-tc-restore]") || host.querySelector('[data-tc-view][aria-pressed="true"]');
     next?.focus({ preventScroll: true });
@@ -317,7 +318,7 @@
     }
     const dismiss = button.getAttribute("data-tc-dismiss");
     const restore = button.getAttribute("data-tc-restore");
-    if (dismiss || restore) return changeRetryVisibility(dismiss || restore, Boolean(dismiss));
+    if (dismiss || restore) return changeRetryVisibility(dismiss || restore, Boolean(dismiss), button);
     const key = button.getAttribute("data-tc-row");
     if (key) return void activate(key);
     if (button.hasAttribute("data-tc-refresh") || button.hasAttribute("data-tc-retry")) return void (store() && store().refresh());

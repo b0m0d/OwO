@@ -213,11 +213,13 @@
         title: readableTitle(team.objective || objectives[id], "", []),
         projectPath: String(teamRoots[id] || ""), updatedAt: timeOf(team.updated_at || team.created_at) };
     }
+    const teamsWithInboxItems = new Set();
     // ③ 人工收件箱：只收可操作的事项（未处理，且未被其他人领取）。
     for (const item of Array.isArray(facts.inbox) ? facts.inbox : []) {
       if (!item || !item.item_id || !item.team_id || !INBOX_KINDS[item.kind]) continue;
       const status = String(item.status || "open").toLowerCase();
       if (status === "resolved" || status === "cancelled") continue;
+      teamsWithInboxItems.add(String(item.team_id));
       if (status === "claimed" && item.assignee && user && String(item.assignee) !== user) continue;
       const mapping = INBOX_KINDS[item.kind];
       const role = item.detail && typeof item.detail.role === "string" ? item.detail.role.trim() : "";
@@ -241,7 +243,7 @@
       const status = normTeamStatus(team.status);
       if (team.interrupted || team.active === false) continue;
       if (status === "awaiting_human") {
-        if (!rows.has("team:" + id)) {
+        if (!teamsWithInboxItems.has(id)) {
           addTodo(teamHolder(id), { kind: "question", id: "team:" + id, detail: "团队等待人工处理", deadline: 0,
             updatedAt: timeOf(team.updated_at || team.created_at), target: { type: "team", id } });
         }

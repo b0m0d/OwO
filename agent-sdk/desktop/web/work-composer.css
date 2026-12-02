@@ -5,6 +5,8 @@
     --writing-edge-opacity: 12%;
     --writing-focus-opacity: 16%;
     --writing-radius: 23px;
+    --writing-padding: 12px 12px 11px 16px;
+    --writing-shadow: 0 8px 18px -14px rgb(0 0 0 / 22%);
     box-sizing: border-box;
     padding: 0 !important;
     gap: 0 !important;
@@ -27,11 +29,11 @@
     gap: 4px;
     box-sizing: border-box;
     min-width: 0;
-    padding: 12px 12px 11px 16px;
+    padding: var(--writing-padding);
     background: var(--writing-fill);
     border: 1px solid color-mix(in srgb, var(--workbench-ink) var(--writing-edge-opacity), var(--writing-fill));
     border-radius: var(--writing-radius);
-    box-shadow: 0 8px 18px -14px rgb(0 0 0 / 22%);
+    box-shadow: var(--writing-shadow);
   }
   .work-composer .composer-writing-surface:focus-within {
     border-color: color-mix(in srgb, var(--workbench-ink) var(--writing-focus-opacity), var(--writing-fill));
@@ -118,7 +120,7 @@
     overflow-x: auto !important;
     scrollbar-width: none;
     border: 0 !important;
-    border-radius: 0 0 23px 23px !important;
+    border-radius: 0 0 var(--writing-radius) var(--writing-radius) !important;
     box-shadow: none !important;
     background: color-mix(in srgb, var(--workbench-ink) 5%, var(--writing-fill)) !important;
   }
@@ -196,6 +198,75 @@
   .work-composer :is(.prompt-toolbar, #composerContextTray) button:focus-visible {
     outline: 1px solid var(--workbench-muted) !important;
     outline-offset: 2px !important;
+  }
+
+  body.empty-conversation .work-composer :is(#composerEffortLabel, .composer-send-arrow),
+  .work-composer #composerEffortLabel:empty {
+    display: none !important;
+  }
+
+  /* The conversation layout starts when the welcome view gives way to the transcript. */
+  body:is(.chat-mode, .agent-mode):not(.empty-conversation, .tools-open, .settings-open, .panel-open, .owobot-mode) > main:has(> .work-composer) {
+    padding-bottom: 0 !important;
+  }
+  body:not(.empty-conversation) #chatForm.work-composer {
+    --writing-edge-opacity: 9%;
+    --writing-radius: 22px;
+    --writing-padding: 12px 8px 8px 12px;
+    --writing-shadow: 0 2px 6px rgb(0 0 0 / 3%), 0 8px 28px -12px rgb(0 0 0 / 10%);
+    --writing-send: #8055c9;
+    --writing-send-muted: #c6a8fa;
+    margin-bottom: 14px !important;
+  }
+  body.dark-theme:not(.empty-conversation) #chatForm.work-composer {
+    --writing-focus-opacity: 18%;
+    --writing-send: #8457cb;
+    --writing-send-muted: #60506e;
+  }
+  body:not(.empty-conversation) .work-composer #prompt {
+    flex: none !important;
+    field-sizing: content;
+    height: auto !important;
+    overflow-y: auto !important;
+    min-height: clamp(28px, 6vh, 44px) !important;
+    max-height: min(210px, 28vh) !important;
+    font: 400 14px/22px var(--font-ui) !important;
+  }
+  body:not(.empty-conversation) .work-composer .prompt-toolbar {
+    min-height: 28px !important;
+    height: auto !important;
+  }
+  body:not(.empty-conversation) .work-composer :is(.composer-plan-task, #flowDockComposerToggle, #composerModelGlyph, .composer-effort-bars, .composer-model-chevron, .composer-send-plane),
+  body:not(.empty-conversation) .work-composer:has(#prompt:placeholder-shown) #promptPolishBtn:not([data-enhance="busy"], [data-enhance="clarify"], [data-enhance="preview"]) {
+    display: none !important;
+  }
+  body:not(.empty-conversation) .work-composer #composerEffortLabel {
+    flex: none;
+    color: var(--workbench-muted);
+    font-size: 12px;
+  }
+  body:not(.empty-conversation) .work-composer :is(#modelChip, #sendBtn) {
+    height: 28px !important;
+    min-height: 28px !important;
+  }
+  body:not(.empty-conversation) .work-composer #sendBtn {
+    width: 28px !important;
+    min-width: 28px !important;
+    padding: 0 !important;
+  }
+  body:not(.empty-conversation) .work-composer #sendBtn:not(.is-stop) {
+    color: white !important;
+    background: var(--writing-send) !important;
+  }
+  body:not(.empty-conversation) .work-composer #sendBtn:disabled:not(.is-stop) {
+    background: var(--writing-send-muted) !important;
+  }
+  body:not(.empty-conversation) .work-composer #sendBtn svg {
+    width: 16px !important;
+    height: 16px !important;
+  }
+  body.agent-mode:not(.empty-conversation) .work-composer #composerContextTray {
+    min-height: 50px !important;
   }
   @media (min-width: 1000px) {
     body.empty-conversation #chatForm.work-composer {

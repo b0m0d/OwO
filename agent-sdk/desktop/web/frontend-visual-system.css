@@ -187,7 +187,7 @@ body.tools-open.panel-open #panelRoot#panelRoot :is(.panel-empty-state span, .ow
   color: var(--text-2);
   font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
 }
-body.tools-open.panel-open #panelRoot#panelRoot :is(.owo-ws-sec, .owo-wf-brief, .owo-aut-editor, .owo-aut-form, .owo-pl-card, .owo-card, .owo-ac-card, .owo-pe-card, fieldset) {
+body.tools-open.panel-open #panelRoot#panelRoot :is(.owo-ws-sec, .owo-wf-brief, .owo-aut-editor, .owo-aut-form, .owo-pl-card, .owo-card, .owo-ac-card, .owo-pe-card, fieldset:not(.owobot-launch-models)) {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
@@ -196,8 +196,8 @@ body.tools-open.panel-open #panelRoot#panelRoot :is(.owo-ws-sec, .owo-wf-brief, 
 body.tools-open.panel-open #panelRoot#panelRoot .owo-ws-sec { padding: 20px; }
 body.tools-open.panel-open #panelRoot#panelRoot .owo-wf-brief { padding: 20px; overflow: visible; }
 body.tools-open.panel-open #panelRoot#panelRoot .owo-wf-brief::after { display: none; }
-body.tools-open.panel-open #panelRoot#panelRoot fieldset { min-width: 0; padding: 16px 18px 18px; }
-body.tools-open.panel-open #panelRoot#panelRoot fieldset > legend { padding: 0 6px; color: var(--text); font: 600 var(--fs-section-title) / var(--lh-section-title) var(--font-display); }
+body.tools-open.panel-open #panelRoot#panelRoot fieldset:not(.owobot-launch-models) { min-width: 0; padding: 16px 18px 18px; }
+body.tools-open.panel-open #panelRoot#panelRoot fieldset:not(.owobot-launch-models) > legend { padding: 0 6px; color: var(--text); font: 600 var(--fs-section-title) / var(--lh-section-title) var(--font-display); }
 
 /* Tabs and in-page navigation use a calm row with a clear selected state. */
 body.tools-open.panel-open #panelRoot#panelRoot :is(.owo-ws-tabs, .owo-wf-tabs, .owo-ac-tabs, .owo-pe-tabs, .ac-status-tabs) {
@@ -4435,10 +4435,10 @@ body.agent-mode.empty-conversation #taskStatusPill { display: none !important; }
 @media (min-width: 1180px) and (max-width: 1360px) {
   /* Keep the transcript inside the main column with room for right-edge overlays. */
   body:not(.sidebar-collapsed):not(.inspector-open) #messages .session-view {
-    max-width: 660px !important;
+    max-width: 740px !important;
   }
   html body:not(.empty-conversation):not(.sidebar-collapsed):not(.inspector-open):not(.tools-open):not(.settings-open) #chatForm#chatForm {
-    max-width: 660px !important;
+    max-width: 740px !important;
   }
 }
 
@@ -4644,3 +4644,22 @@ body.dark-theme #menuPopover.menu-popover#menuPopover.account-menu {
 @media (max-width: 680px) {
   #panelRoot :is(.owo-collab-history-filters, .owo-collab-record) { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Local page rhythm for model settings, the task board and scheduled tasks. */
+:is(.owobot-settings-page, .tc-page, #owo-aut-root) {
+  --page-line: var(--border-subtle);
+  --page-muted: var(--text-2);
+  --page-wash: color-mix(in srgb, var(--surface-2) 76%, var(--surface));
+  --page-selected: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  --page-heading: 600 24px/32px var(--font-ui);
+  --section-heading: 600 16px/24px var(--font-ui);
+}
+body.dark-theme :is(.owobot-settings-page, .tc-page, #owo-aut-root) {
+  --page-line: var(--border);
+  --page-selected: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+body.tools-open.panel-open #workbenchPanelSection#workbenchPanelSection:has(:is(.tc-page, #owo-aut-root)) #workbenchPanelTitle#workbenchPanelTitle {
+  font: 600 24px/32px var(--font-ui) !important;
+}
+#panelRoot :is(.owobot-settings-page, .tc-page, #owo-aut-root) button:active:not(:disabled) { translate: 0 1px; }
+#panelRoot :is(.owobot-settings-page, .tc-page, #owo-aut-root) button:disabled { opacity: .55; cursor: default; }

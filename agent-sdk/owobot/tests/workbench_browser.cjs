@@ -93,7 +93,9 @@ async function exercise(window) {
   await captureAppearance(contents, "light");
   async function checkShell(narrow) {
     const layout = await contents.executeJavaScript(`(() => {
-      const back = document.querySelector("#owobotReturn");
+      const back = document.querySelector("#navBackBtn");
+      const forward = document.querySelector("#navForwardBtn");
+      const menus = [...document.querySelectorAll("#menubar [data-menu]")].map(button => button.dataset.menu);
       const frame = document.querySelector(".owobot-panel-frame");
       const menu = document.querySelector("#menubar").getBoundingClientRect();
       const chat = frame.getBoundingClientRect();
@@ -101,14 +103,19 @@ async function exercise(window) {
       const doc = frame.contentDocument;
       return {
         narrow: innerWidth <= 860,
-        back: !!back?.checkVisibility() && back.getBoundingClientRect().width > 0,
+        back: !back.disabled && back.checkVisibility() && back.getAttribute("aria-label") === "返回工作台",
+        forward: forward.disabled && forward.checkVisibility(),
+        menus,
         hasTitleBar: !!document.querySelector("#owobotModeBar"),
         scopeGap: Math.round(scope.top - menu.bottom),
         frameGap: Math.round(chat.top - scope.bottom),
         fits: doc.documentElement.scrollWidth <= frame.clientWidth + 1,
       };
     })()`);
-    assert.deepEqual(layout, { narrow, back: true, hasTitleBar: false, scopeGap: 0, frameGap: 0, fits: true });
+    assert.deepEqual(layout, {
+      narrow, back: true, forward: true, menus: ["file", "edit", "view", "help"],
+      hasTitleBar: false, scopeGap: 0, frameGap: 0, fits: true,
+    });
   }
   await checkShell(false);
   const fullSize = window.getContentSize();
@@ -126,8 +133,10 @@ async function exercise(window) {
   assert.deepEqual(await themed(null), ["dark", "rgb(23, 24, 25)", "flex", true]);
   await contents.executeJavaScript("(" + sendDraft.toString() + ")()");
   assert.ok(await contents.executeJavaScript(`(() => {
-    document.querySelector("#owobotReturn").click();
-    return !document.body.classList.contains("owobot-mode") && !document.querySelector(".owobot-panel-frame");
+    const back = document.querySelector("#navBackBtn");
+    back.click();
+    return back.getAttribute("aria-label") === "后退" &&
+      !document.body.classList.contains("owobot-mode") && !document.querySelector(".owobot-panel-frame");
   })()`), "The menu bar back button must restore the workbench");
   assert.deepEqual(await railPosition(), beforeOwobot, "Returning from OwOBot moved the shared navigation");
 
@@ -231,13 +240,6 @@ async function checkLauncher(workspace) {
     }
     throw new Error(description + ": " + document.querySelector("#panelRoot")?.innerText.slice(0, 500));
   };
-  const clickOwobotMenu = label => {
-    document.querySelector('[data-menu="owobot"]').click();
-    const item = [...document.querySelectorAll('#menuPopover [role="menuitem"]')]
-      .find(button => button.textContent.trim() === label);
-    if (!item) throw new Error("Missing collaboration menu command: " + label);
-    item.click();
-  };
   const openOwobotChat = () => {
     document.querySelector('.workbench-shortcuts [data-workbench-panel="owobot"]').click();
     document.querySelector(".owobot-launch button[type=submit]")?.click();
@@ -280,7 +282,11 @@ async function checkLauncher(workspace) {
     const selected = frame.contentDocument?.querySelector('.owobot-conversation[aria-current="page"]');
     return selected && selected !== createdConversation && !selected.textContent.includes(objective);
   }, "OwOBot did not switch to a different task");
-  clickOwobotMenu("协作任务记录");
+  document.querySelector('.workbench-shortcuts [data-workbench-panel="task-center"]').click();
+  const records = await until(() => document.querySelector('[data-tc-view="records"]'), "Task center did not open");
+  records.click();
+  const history = await until(() => document.querySelector('[data-tc-open="owobot-history"]'), "Collaboration history entry was missing");
+  history.click();
   const row = await until(() => [...document.querySelectorAll(".owo-collab-record")]
     .find(record => record.querySelector("h3")?.textContent === objective),
     "The saved task goal did not appear in the collaboration history");
@@ -439,7 +445,7 @@ app.whenReady().then(async () => {
   try {
     await exercise(window);
     console.log(launcherWorkspace
-      ? "PASS the collaboration menu launches a second project and its explicit task link restores the conversation"
+      ? "PASS OwOBot launches a second project and its task center history link restores the conversation"
       : deliveryThread ? "PASS desktop displayed both previews and the review, then applied with explicit user approval"
       : "PASS desktop light, dark and system appearance; composer draft and new task through the real OwOBot page");
     app.exit(0);

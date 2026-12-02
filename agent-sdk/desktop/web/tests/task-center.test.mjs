@@ -41,6 +41,8 @@ const stepFailure = (step, attempts, createdAt = "2026-11-22T04:00:00Z") => ({
 function makeLocalStorage() {
   const items = new Map();
   return {
+    get length() { return items.size; },
+    key: index => [...items.keys()][index] ?? null,
     getItem: key => items.get(key) ?? null,
     setItem: (key, value) => items.set(key, value),
     removeItem: key => items.delete(key),
@@ -288,7 +290,7 @@ test("dismissing a failure persists for that attempt and immediately reconciles 
   const id = store.snapshot().center.todo[0].dismissId;
   const seen = [];
   store.subscribe(snap => seen.push(snap.todoCount));
-  assert.equal(store.setRetryDismissed(id, true), true);
+  assert.equal(await store.setRetryDismissed(id, true), true);
   assert.equal(seen.at(-1), 0);
   assert.equal(store.snapshot().center.dismissed[0].target.itemId, old.item_id);
 
@@ -310,8 +312,8 @@ test("dismissing a failure persists for that attempt and immediately reconciles 
   await other.refresh();
   assert.equal(other.snapshot().todoCount, 2);
   assert.equal(other.snapshot().center.todo.find(row => row.source === "team").target.itemId, retry.item_id);
-  assert.equal(other.setRetryDismissed("approval", true), false, "审批仍需在原会话处理");
-  assert.equal(other.setRetryDismissed(id, false), true);
+  assert.equal(await other.setRetryDismissed("approval", true), false, "审批仍需在原会话处理");
+  assert.equal(await other.setRetryDismissed(id, false), true);
   assert.equal(other.snapshot().center.dismissed.length, 0);
   assert.equal(other.snapshot().center.todo.find(row => row.source === "team").count, 2);
 });
@@ -323,10 +325,67 @@ test("one failure can be dismissed while another step of its team remains action
   const { store } = makeStore(root, { ...EMPTY_ROUTES, "/human/inbox": { items: [runner, checker] } }, {});
   await store.refresh();
   assert.equal(store.snapshot().center.todo[0].count, 2);
-  assert.equal(store.setRetryDismissed(store.snapshot().center.todo[0].dismissId, true), true);
+  assert.equal(await store.setRetryDismissed(store.snapshot().center.todo[0].dismissId, true), true);
   assert.equal(store.snapshot().todoCount, 1);
   assert.equal(store.snapshot().center.todo[0].target.itemId, checker.item_id);
   assert.equal(store.snapshot().center.dismissed[0].target.itemId, runner.item_id);
+});
+
+test("desktop dismissals survive a new renderer origin, without hiding a later failure", async () => {
+  const hostIds = new Set();
+  const taskCenter = {
+    list: async () => [...hostIds],
+    set: async (id, value) => { if (value) hostIds.add(id); else hostIds.delete(id); },
+  };
+  const failedOnce = stepFailure("runner", 1);
+  const failedAgain = stepFailure("runner", 2);
+  const routes = {
+    ...EMPTY_ROUTES,
+    "/human/inbox": { items: [failedOnce] },
+    "/teams": { teams: [{ team_id: "team", status: "awaiting_human" }] },
+  };
+  const first = load(CENTER_FILES, { localStorage: makeLocalStorage(), owo: { taskCenter } });
+  const firstStore = makeStore(first, routes, { user: "本地用户" }).store;
+  await firstStore.refresh();
+  const id = firstStore.snapshot().center.todo[0].dismissId;
+  assert.equal(await firstStore.setRetryDismissed(id, true), true);
+  assert.equal(firstStore.snapshot().todoCount, 0, "已移出的失败不能回退为泛化的人工待办");
+
+  const second = load(CENTER_FILES, { localStorage: makeLocalStorage(), owo: { taskCenter } });
+  const secondStore = makeStore(second, routes, { user: "本地用户" }).store;
+  await secondStore.refresh();
+  assert.equal(secondStore.snapshot().todoCount, 0);
+  assert.equal(secondStore.snapshot().center.dismissed[0].dismissId, id);
+  routes["/human/inbox"] = { items: [failedOnce, failedAgain] };
+  await secondStore.refresh();
+  assert.equal(secondStore.snapshot().center.todo[0].target.itemId, failedAgain.item_id);
+  assert.equal(await secondStore.setRetryDismissed(id, false), true);
+  assert.equal(secondStore.snapshot().center.dismissed.length, 0);
+  assert.equal(hostIds.size, 0);
+});
+
+test("the current origin's legacy dismissal migrates only after the host saves it", async () => {
+  const storage = makeLocalStorage();
+  const failed = stepFailure("runner", 1);
+  const id = "step:" + failed.item_id;
+  const legacyKey = "owo.taskCenter.dismissedRetry." + JSON.stringify(["本地用户", id]);
+  storage.setItem(legacyKey, "1");
+  const ids = new Set();
+  let writeFails = true;
+  const root = load(CENTER_FILES, { localStorage: storage, owo: { taskCenter: {
+    list: async () => [...ids],
+    set: async retry => { if (writeFails) throw new Error("disk unavailable"); ids.add(retry); },
+  } } });
+  const store = makeStore(root, { ...EMPTY_ROUTES, "/human/inbox": { items: [failed] } }, { user: "本地用户" }).store;
+  await store.refresh();
+  assert.equal(storage.getItem(legacyKey), "1");
+  assert.equal(store.snapshot().todoCount, 0);
+  assert.match(store.snapshot().dismissalError, /无法读取/);
+  writeFails = false;
+  await store.refresh();
+  assert.equal(storage.getItem(legacyKey), null);
+  assert.deepEqual([...ids], [id]);
+  assert.equal(store.snapshot().dismissalError, "");
 });
 
 test("when local storage writes fail the failure remains actionable", async () => {
@@ -335,7 +394,7 @@ test("when local storage writes fail the failure remains actionable", async () =
   const root = load(CENTER_FILES, { localStorage: storage });
   const { store } = makeStore(root, { ...EMPTY_ROUTES, "/human/inbox": { items: [stepFailure("runner", 1)] } }, {});
   await store.refresh();
-  assert.throws(() => store.setRetryDismissed(store.snapshot().center.todo[0].dismissId, true), /无法保存待办状态/);
+  await assert.rejects(() => store.setRetryDismissed(store.snapshot().center.todo[0].dismissId, true), /无法保存待办状态/);
   assert.equal(store.snapshot().todoCount, 1);
 });
 
@@ -462,14 +521,14 @@ test("task center has visible record destinations and reversible actions for dis
   assert.match(host.innerHTML, /data-tc-view="records"[^>]*>执行记录/);
   assert.match(host.innerHTML, /移出待办/);
   assert.doesNotMatch(host.innerHTML, /class="tc-footer"|在首页查看会话/);
-  click(host, { "data-tc-dismiss": id });
+  await click(host, { "data-tc-dismiss": id });
   assert.match(host.innerHTML, /已移出待办[\s\S]*?撤销/);
   assert.doesNotMatch(host.innerHTML, /data-tc-row="team:team"/);
   assert.equal(store.snapshot().todoCount, 0);
-  click(host, { "data-tc-restore": id });
+  await click(host, { "data-tc-restore": id });
   assert.equal(store.snapshot().todoCount, 1);
 
-  click(host, { "data-tc-dismiss": id });
+  await click(host, { "data-tc-dismiss": id });
   click(host, { "data-tc-view": "records" });
   assert.match(host.innerHTML, /data-tc-open="owobot-history"><span><strong>协作任务记录/);
   assert.match(host.innerHTML, /data-tc-open="agent-tasks"><span><strong>长任务记录/);
@@ -483,7 +542,7 @@ test("task center has visible record destinations and reversible actions for dis
   await click(host, { "data-tc-row": store.snapshot().center.dismissed[0].key });
   assert.equal(opened[3][1].itemId, old.item_id);
   assert.equal(opened[3][1].back.label, "执行记录");
-  click(host, { "data-tc-restore": id });
+  await click(host, { "data-tc-restore": id });
   assert.equal(store.snapshot().todoCount, 1);
   assert.match(host.innerHTML, /暂无移出的待办/);
   panel.dispose();
@@ -519,7 +578,7 @@ test("rows open the exact source: session card, team detail, evidence identity, 
   await panel.mount(host, helpers);
   assert.match(host.innerHTML, /data-kind="approval"[\s\S]*?审批[\s\S]*?查看审批/);
   assert.match(host.innerHTML, /data-kind="review"[\s\S]*?验收成果/);
-  assert.match(host.innerHTML, /data-kind="retry"[\s\S]*?tc-title">团队任务<\/span>[\s\S]*?runner[\s\S]*?查看失败步骤/);
+  assert.match(host.innerHTML, /data-kind="retry"[\s\S]*?class="tc-title"[^>]*>团队任务<\/span>[\s\S]*?runner[\s\S]*?查看失败步骤/);
   assert.match(host.innerHTML, /data-kind="resume"[\s\S]*?已暂停[\s\S]*?查看暂停任务/);
   for (const key of ["session:svg", "team:runner", "team:design", "agent-task:3f2a8c1e-5b7d-4c9a-8e21-0d4f6a7b8c90", "owobot:thread-1"]) {
     await click(host, { "data-tc-row": key });
@@ -628,15 +687,10 @@ test("old links land on the new destinations", () => {
   assert.equal(sandbox.fromHash(), "permissions");
   sandbox.location.hash = "#stale-panel";
   assert.equal(sandbox.fromHash(), null);
-  // 「新建任务」改名「协作任务」，首页新建菜单、输入区菜单与 OwOBot 打开同一张表单。
+  // 文件菜单和输入区菜单都打开协作任务表单。
   const app = read("app.js");
   assert.match(app, /label: "新建协作任务…", action: \(\) => openCollabTask\(\)/);
   assert.match(app, /\{ label: "协作任务", desc: "组长、执行员与评审员分工完成同一个目标", run: \(\) => openCollabTask\(\) \}/);
-  const collaborationMenu = app.match(/owobot: \(\) => \[([\s\S]*?)\n  \],/)[1];
-  assert.match(collaborationMenu, /openCollabTask\(\{ back: "owobot" \}\)/);
-  assert.match(collaborationMenu, /openPanelById\("owobot-history"\)/);
-  assert.doesNotMatch(collaborationMenu, /共享技能|设备管理|团队交付/);
-  assert.match(read("index.html"), /data-menu="owobot">协作任务<\/button>/);
 });
 
 function evidenceSetup(get) {

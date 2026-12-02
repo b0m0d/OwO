@@ -132,9 +132,8 @@ function refreshComposerModelChip() {
   const ready = !modelGateMissing(catalog);
   const recoverable = catalog.entries.length > 0;
   if (text) {
-    // 档位改用右侧的信号条表示，按钮上只留模型名，避免「模型 · 中」两段信息互相抢。
     // 当前模型没连接但还有别的可用模型时仍显示它的名字，让用户知道该换掉哪一个。
-    text.textContent = ready || recoverable ? (window.OwoModelDisplay.describe(model).name || "模型") : "未连接模型";
+    text.textContent = ready || recoverable ? (window.OwoModelDisplay.label(model, catalog.entries.find(entry => entry.id === model)?.label) || "模型") : "未连接模型";
   }
   const glyph = $("composerModelGlyph");
   if (glyph && window.OwoModelPickerView?.modelGlyph) glyph.innerHTML = window.OwoModelPickerView.modelGlyph(model, text?.textContent);
@@ -2270,7 +2269,7 @@ async function refreshSettings() {
       // 保存模型接入时会把这个错误值写回 settings.json。
       const option = document.createElement("option");
       option.value = model;
-      option.textContent = model;
+      option.textContent = window.OwoModelDisplay.label(model);
       modelSelect.appendChild(option);
       modelSelect.value = model;
     }
@@ -2770,7 +2769,7 @@ function askMultiline({ title = "编辑消息", label = "", value = "", confirmT
 $("modalMask").addEventListener("click", closeModal);
 $("modalClose").addEventListener("click", closeModal);
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || $("accountTrialPrompt")?.open) return;
   const menuWasOpen = Boolean(composerMenuEl);
   const modalWasOpen = !modalRoot.classList.contains("hidden");
   if (menuWasOpen) closeComposerMenu();
@@ -2790,7 +2789,7 @@ document.addEventListener("keydown", (event) => {
 // ---------- Composer 交互：模型选择 / 访问级别下拉、发送-中断双态按钮 ----------
 
 const SEND_SVG =
-  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M7.2 1.7a.9.9 0 0 1 1.6 0l5.7 11.9a.7.7 0 0 1-.9.9L8 12l-5.6 2.5a.7.7 0 0 1-.9-.9Z"/></svg>';
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path class="composer-send-plane" fill="currentColor" stroke="none" d="M7.2 1.7a.9.9 0 0 1 1.6 0l5.7 11.9a.7.7 0 0 1-.9.9L8 12l-5.6 2.5a.7.7 0 0 1-.9-.9Z"/><path class="composer-send-arrow" stroke-width="1.45" d="M8 13V3m-4.5 4.5L8 3l4.5 4.5"/></svg>';
 const STOP_SVG =
   '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.4"/></svg>';
 const MIC_SVG =
@@ -3689,6 +3688,9 @@ function openComposerPlusMenu() {
       await loadPromptPresets();
       if (selection === state.selectionVersion) openPromptMenu();
     } },
+    ...(!document.body.classList.contains("empty-conversation") ? [
+      { label: "流程画布", desc: "展开或收起对话右侧的流程画布", run: () => setFlowDockVisible(!document.body.classList.contains("flow-dock-open")) },
+    ] : []),
     { label: "协作任务", desc: "组长、执行员与评审员分工完成同一个目标", run: () => openCollabTask() },
   ];
   if (currentSessionMode() === "agent") {
@@ -3784,7 +3786,7 @@ function openModelMenu() {
   const customModels = catalog.customModels;
   const models = choices.map(item => {
     const { id } = item;
-    const { name, tags } = display.describe(id);
+    const { name, tags } = display.describe(id, item.label);
     const connection = item.custom && customModels.find(model => model.id === id);
     const preset = connection ? ModelRouting.findProviderPreset("", catalog.presets, connection.baseUrl) : item.preset;
     const free = window.OwoProviderPresets?.freeBadge?.(preset || catalog.activePreset, id);
@@ -3801,7 +3803,7 @@ function openModelMenu() {
   menu.innerHTML = view.render({
     models,
     appliedId,
-    unavailableName: currentUnusable ? display.describe(appliedId).name || "当前模型" : "",
+    unavailableName: currentUnusable ? display.label(appliedId) || "当前模型" : "",
     scope: state.sessionId ? "只影响当前会话" : "新会话默认",
     effortModes: EFFORT_MODES,
   });
@@ -3838,8 +3840,8 @@ async function selectModel(id) {
   // 不能再按“当前模型”整体判门：从不可用模型切回可用模型时，当前门仍是缺的，
   // 那样会把唯一的修复动作也拦掉。这里只校验目标模型本身有没有连接。
   const target = model || getDefaultModel();
-  const usable = composerModelCatalog().entries.some((entry) => entry.id === target);
-  if (!usable) {
+  const entry = composerModelCatalog().entries.find(item => item.id === target);
+  if (!entry) {
     showToast("这个模型还没有可用连接，请先在设置中配置", "error");
     return;
   }
@@ -3855,7 +3857,7 @@ async function selectModel(id) {
     }
     updateModelGate();
     showToast(model
-      ? (sessionId ? "当前会话" : "主页和新会话") + "将使用 " + model
+      ? (sessionId ? "当前会话" : "主页和新会话") + "将使用 " + window.OwoModelDisplay.label(model, entry.label)
       : "已恢复跟随默认模型", "ok");
     return true;
   } catch (error) {
@@ -4318,8 +4320,10 @@ function updateModelChipMeta(catalog = composerModelCatalog()) {
   chip.querySelector(".reasoner-badge")?.remove();
   chip.classList.toggle("is-model-incompatible", needsSwitch);
   const effortMode = EFFORT_MODES.find(mode => mode.id === effort);
+  const effortLabel = $("composerEffortLabel");
+  if (effortLabel) effortLabel.textContent = connected && isReasoningModel(model) ? effortMode?.label || "" : "";
   const tip = connected
-    ? window.OwoModelDisplay.describe(model).name + (isReasoningModel(model) && effortMode ? " · 思考强度 " + effortMode.label : "") + " · 点击切换模型"
+    ? window.OwoModelDisplay.label(model, catalog.entries.find(entry => entry.id === model)?.label) + (isReasoningModel(model) && effortMode ? " · 思考强度 " + effortMode.label : "") + " · 点击切换模型"
     : needsSwitch ? model + " · 没有可用连接；点击切换模型" : "请先在设置中连接模型服务";
   setChipTip(chip, tip);
   let badge = chip.querySelector(".model-warning-badge");
@@ -4418,7 +4422,7 @@ function syncProviderModels(presetOverride) {
     const freeTag = registry && typeof registry.freeBadge === "function"
       ? registry.freeBadge(preset, id)
       : "";
-    option.textContent = id + (freeTag ? "（" + freeTag + "）" : "") +
+    option.textContent = window.OwoModelDisplay.label(id) + (freeTag ? "（" + freeTag + "）" : "") +
       (isReasoningModel(id) ? "（深度思考）" : "");
     option.dataset.provider = "1";
     select.appendChild(option);
@@ -4428,7 +4432,7 @@ function syncProviderModels(presetOverride) {
       if (select.querySelector('option[value="' + CSS.escape(id) + '"]')) continue;
       const option = document.createElement("option");
       option.value = id;
-      option.textContent = id + (isReasoningModel(id) ? "（深度思考）" : "");
+      option.textContent = window.OwoModelDisplay.label(id) + (isReasoningModel(id) ? "（深度思考）" : "");
       option.dataset.provider = "1";
       select.appendChild(option);
     }
@@ -4437,7 +4441,7 @@ function syncProviderModels(presetOverride) {
       if (remoteIds.includes(option.value)) continue;
       if (option.value === currentModel) {
         option.dataset.unlisted = "1";
-        option.textContent = option.value + "（当前 · 服务端未列出）";
+        option.textContent = window.OwoModelDisplay.label(option.value) + "（当前 · 服务端未列出）";
         continue;
       }
       option.remove();
@@ -4911,22 +4915,22 @@ async function reconnectService() {
     showToast(`重连失败：${error.message || error}`, "error");
   }
 }
-function logoutLocal() {
-  window.OwoApi.resetCoreConnection();
-  localStorage.removeItem("owo.workspace");
-  showToast("已退出登录，下次操作将重新配对");
-  serviceWatch.start();
+async function signOutAccount() {
+  try { await window.owo.account.signOut(); }
+  catch { showToast("退出 OwO 账号失败，请重试。", "error"); }
 }
 $("accountReconnectBtn").addEventListener("click", reconnectService);
-$("accountLogoutBtn").addEventListener("click", () =>
+function confirmAccountLogout() {
+  if (!signedInAccountEmail) return;
   confirmModal({
     title: "退出登录",
-    message: "将清除本机配对信息，下次操作时重新连接服务。设置与数据不受影响。",
+    message: "客户端将返回 OwO 登录页。",
     confirmText: "退出登录",
     kind: "danger",
-    onConfirm: logoutLocal,
-  })
-);
+    onConfirm: signOutAccount,
+  });
+}
+$("accountLogoutBtn").addEventListener("click", confirmAccountLogout);
 
 // 保存模型与服务端设置：基于最近一次 GET /settings 的全量副本改字段，
 // 不再暴露原始 JSON 编辑器（表单是唯一入口）。
@@ -4982,7 +4986,7 @@ function renderPresetInfo() {
   }
   const command = window.OwoProviderPresets.envCommand(preset);
   $("presetBaseUrl").textContent = preset.baseUrl || "（自定义，请在终端设置 OPENAI_BASE_URL）";
-  $("presetModel").textContent = preset.model || "（不指定，保持当前模型）";
+  $("presetModel").textContent = window.OwoModelDisplay.label(preset.model) || "（不指定，保持当前模型）";
   $("presetKeyEnv").textContent = preset.keyEnv || "（本地端点无需密钥）";
   $("presetCmdPreview").textContent = command || "（自定义端点无预设命令）";
   $("presetHint").textContent = preset.note || "";
@@ -5554,6 +5558,15 @@ function openModelGateSettings() {
   showToast("请先连接你自己的模型服务", "error");
 }
 
+const accountUsageView = window.OwoAccountUsage?.mount($("accountUsagePanel"), { account: window.owo?.account, esc });
+
+function showAccountTrialPrompt() {
+  void window.OwoAccountUsage?.showTrialPrompt($("accountTrialPrompt"), {
+    account: window.owo?.account,
+    onActivated: () => void accountUsageView?.refresh(),
+  });
+}
+
 function formatCount(value) {
   if (value == null || value === "" || !Number.isFinite(Number(value))) return "未知";
   return Number(value).toLocaleString("zh-CN");
@@ -5567,17 +5580,16 @@ function formatUsageCost(data) {
 }
 
 async function refreshUsage() {
+  void accountUsageView?.refresh();
   const panel = $("usagePanel");
   if (!panel) return;
   try {
-    const data = await api("/usage");
+    const [data, report] = await Promise.all([
+      api("/usage"),
+      api("/usage/report?days=14").catch(() => null),
+    ]);
     const usage = data.usage || {};
     const budget = data.budget || {};
-    // 趋势报表并行补拉：失败只影响图区，卡片照常显示（未连接核心时整块走 catch）。
-    let report = null;
-    try {
-      report = await api("/usage/report?days=14");
-    } catch (_) {}
     const cards = [
       { label: "累计 Tokens", value: formatCount(usage.total_tokens) },
       { label: "输入 Tokens", value: formatCount(usage.prompt_tokens) },
@@ -5713,7 +5725,7 @@ if (window.owo) document.body.classList.add("electron-shell");
 // 头像底色由账户名派生：同一个名字永远是同一个颜色，不再是一片灰。
 function applyAvatarColor() {
   const card = $("codexUserCard");
-  const name = card?.querySelector(".codex-user-meta strong")?.textContent?.trim() || "用户1";
+  const name = card?.querySelector(".codex-user-meta strong")?.textContent?.trim() || "本机模式";
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + (ch.codePointAt(0) || 0)) >>> 0;
   const avatar = card?.querySelector(".codex-avatar");
@@ -6124,8 +6136,6 @@ const MENU_ICONS = {
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.1 9.5c-1.1 0-1.9-.9-1.9-2s.8-2 1.9-2 1.9.9 1.9 2-.8 2-1.9 2zM10.9 9.5c1.1 0 1.9-.9 1.9-2s-.8-2-1.9-2-1.9.9-1.9 2 .8 2 1.9 2zM6.7 5.4c.9 0 1.6-.9 1.6-1.9S7.6 1.6 6.7 1.6 5.1 2.5 5.1 3.5s.7 1.9 1.6 1.9zM9.3 5.4c.9 0 1.6-.9 1.6-1.9s-.7-1.9-1.6-1.9S7.7 2.5 7.7 3.5s.7 1.9 1.6 1.9z"/><path d="M8 8.4c-1.9 0-3.4 1.3-3.4 2.9 0 1.1.9 1.8 1.9 1.8.6 0 1-.3 1.5-.3s.9.3 1.5.3c1 0 1.9-.7 1.9-1.8 0-1.6-1.5-2.9-3.4-2.9z"/></svg>',
   team:
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.8" cy="5.4" r="2"/><path d="M2.4 13v-.4a3.4 3.4 0 0 1 6.8 0v.4"/><circle cx="11.4" cy="6.2" r="1.6"/><path d="M10.6 9.4a2.8 2.8 0 0 1 3.2 2.8v.8"/></svg>',
-  history:
-    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.4 2.6v2.6H5"/><path d="M8 5.2V8l2 1.3"/></svg>',
   delivery:
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.9 13.6 5v6L8 14.1 2.4 11V5z"/><path d="m2.6 5.1 5.4 3 5.4-3M8 8.1v5.8"/></svg>',
   device:
@@ -6565,11 +6575,6 @@ const MENU_DEFS = {
     { sep: true },
     { icon: MENU_ICONS.info, label: "关于 OwO Agent", action: () => showAboutVersion() },
   ],
-  // OwOBot 的协作入口与任务记录使用同一条任务流程。
-  owobot: () => [
-    { icon: MENU_ICONS.team, label: "新建协作任务…", action: () => openCollabTask({ back: "owobot" }) },
-    { icon: MENU_ICONS.history, label: "协作任务记录", action: () => openPanelById("owobot-history") },
-  ],
 };
 
 // 打开「帮助与关于」面板（快捷键表 / 能力面速览 / 文档 / 许可 / 诊断）。
@@ -6627,10 +6632,35 @@ const ACCOUNT_MENU_ICONS = {
   reconnect: accountMenuIcon('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'),
   logout: accountMenuIcon('<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>'),
 };
+let signedInAccountEmail = "";
+const desktopAccountBridge = window.owo?.account;
+if (desktopAccountBridge) {
+  $("accountIdentity").textContent = "正在读取 OwO 账号…";
+  userCard.querySelector(".codex-user-meta strong").textContent = "OwO 账号";
+  userCard.querySelector(".codex-user-meta span").textContent = "正在读取登录状态";
+  void desktopAccountBridge.status().then(({ phase, email }) => {
+    signedInAccountEmail = phase === "signed_in" ? email : "";
+    $("accountIdentity").textContent = signedInAccountEmail || "未登录";
+    $("accountLogoutBtn").hidden = !signedInAccountEmail;
+    userCard.querySelector(".codex-user-meta strong").textContent = signedInAccountEmail || "OwO 账号";
+    userCard.querySelector(".codex-user-meta span").textContent = signedInAccountEmail ? "OwO 账号" : "未登录";
+    userCard.querySelector(".codex-avatar").textContent = signedInAccountEmail[0]?.toUpperCase() || "账";
+    applyAvatarColor();
+  }).catch(() => {
+    $("accountIdentity").textContent = "暂时无法读取登录状态";
+    userCard.querySelector(".codex-user-meta span").textContent = "暂时无法读取登录状态";
+  });
+}
+
 function openUserMenu() {
   const avatarColor = userCard.querySelector(".codex-avatar")?.style.getPropertyValue("--owo-avatar-bg") || "";
   openMenuAt(userCard, [
-    { profile: { initial: "用", name: "用户1", meta: "本地账户", color: avatarColor } },
+    { profile: {
+      initial: userCard.querySelector(".codex-avatar").textContent,
+      name: userCard.querySelector(".codex-user-meta strong").textContent,
+      meta: userCard.querySelector(".codex-user-meta span").textContent,
+      color: avatarColor,
+    } },
     { sep: true },
     {
       icon: ACCOUNT_MENU_ICONS.settings,
@@ -6649,7 +6679,7 @@ function openUserMenu() {
       label: "使用情况和计费",
       action: () => {
         setSettingsPageVisible(true);
-        setTimeout(() => $("usagePanel")?.scrollIntoView({ block: "center", behavior: "smooth" }), 80);
+        setSettingsTab("usage");
       },
     },
     { sep: true },
@@ -6658,19 +6688,12 @@ function openUserMenu() {
       label: "重新连接服务",
       action: reconnectService,
     },
-    {
+    ...(signedInAccountEmail ? [{
       icon: ACCOUNT_MENU_ICONS.logout,
       label: "退出登录",
       danger: true,
-      action: () =>
-        confirmModal({
-          title: "退出登录",
-          message: "将清除本机配对信息，下次操作时重新连接服务。设置与数据不受影响。",
-          confirmText: "退出登录",
-          kind: "danger",
-          onConfirm: logoutLocal,
-        }),
-    },
+      action: confirmAccountLogout,
+    }] : []),
   ]);
 }
 // 桌宠「打开工作台」带工作区路径：就绪后聚焦该工作区的会话列表。
@@ -6752,7 +6775,6 @@ document.addEventListener("keydown", (event) => {
 });
 
 // 菜单栏主题按钮与连接状态
-$("owobotReturn")?.addEventListener("click", () => exitOwobotMode());
 $("menubarTheme").addEventListener("click", () => {
   applyTheme(document.body.classList.contains("dark-theme") ? "light" : "dark");
 });
@@ -6875,9 +6897,12 @@ $("trayDeviceBtn")?.addEventListener("click", () => {
   let idx = -1;
   let navigating = false;
   const update = () => {
-    backBtn.disabled = idx <= 0;
-    fwdBtn.disabled = idx >= stack.length - 1;
+    backBtn.disabled = !owobotModeActive && idx <= 0;
+    backBtn.title = owobotModeActive ? "返回工作台" : "后退（上一个会话）";
+    backBtn.setAttribute("aria-label", owobotModeActive ? "返回工作台" : "后退");
+    fwdBtn.disabled = owobotModeActive || idx >= stack.length - 1;
   };
+  refreshSessionNavigation = update;
   const original = selectSession;
   selectSession = async function (id, ...rest) {
     if (!navigating && id && stack[idx] !== id) {
@@ -6897,7 +6922,9 @@ $("trayDeviceBtn")?.addEventListener("click", () => {
     update();
     Promise.resolve(selectSession(stack[idx])).finally(() => { navigating = false; update(); });
   };
-  backBtn.addEventListener("click", () => go(-1));
+  backBtn.addEventListener("click", () => {
+    if (!exitOwobotMode()) go(-1);
+  });
   fwdBtn.addEventListener("click", () => go(1));
   update();
 })();
@@ -7527,6 +7554,7 @@ async function boot() {
   applyLocalPrefs();
   syncProjectChip();
   initGlobalStatusBar();
+  showAccountTrialPrompt();
   if (await needsSetup()) {
     renderSetupGuide();
     return;

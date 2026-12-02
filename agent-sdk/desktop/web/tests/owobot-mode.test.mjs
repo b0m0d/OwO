@@ -36,7 +36,7 @@ function element(tag) {
 }
 
 function modeWith() {
-  const calls = { mount: [], open: [], tools: [], approvals: 0, restored: [] };
+  const calls = { mount: [], open: [], tools: [], approvals: 0, restored: [], selected: [] };
   const classes = new Set();
   const body = element("body");
   body.classList = {
@@ -52,6 +52,9 @@ function modeWith() {
   root.id = "panelRoot";
   root.querySelector = selector => selector === '[data-owobot-scope="project"]' && root.project ? {} : null;
   root.parentNode = layout;
+  const back = element("button");
+  const forward = element("button");
+  const elements = { panelRoot: root, navBackBtn: back, navForwardBtn: forward };
   const document = {
     body,
     title: "OwO Agent 工作台",
@@ -60,7 +63,8 @@ function modeWith() {
   };
   const context = {
     BASE_DOC_TITLE: "OwO Agent 工作台",
-    $: id => (id === "panelRoot" ? root : body.children.find(child => child.id === id) || null),
+    $: id => elements[id] || null,
+    selectSession: id => calls.selected.push(id),
     document,
     window: { OwoPanels: { owobot: { open: task => calls.open.push(task) } } },
     mountPanel: id => calls.mount.push(id),
@@ -69,8 +73,11 @@ function modeWith() {
   };
   const match = /let owobotModeActive = false;[\s\S]*?function exitOwobotMode\(\) \{[\s\S]*?\n\}/.exec(domain);
   assert.ok(match, "app-domain.js 必须定义整窗模式 enterOwobotMode/exitOwobotMode");
-  const api = runInNewContext(match[0] + "\n({ enterOwobotMode, exitOwobotMode, get active() { return owobotModeActive; } });", context);
-  return { api, calls, classes, body, root, layout, document };
+  const navigation = /\(\(\) => \{\r?\n  const backBtn = \$\("navBackBtn"\);[\s\S]*?\n\}\)\(\);/.exec(app);
+  assert.ok(navigation, "The desktop title bar must install session navigation");
+  const api = runInNewContext(match[0] + "\n" + navigation[0] +
+    "\n({ enterOwobotMode, exitOwobotMode, selectSession, get active() { return owobotModeActive; } });", context);
+  return { api, calls, classes, body, root, layout, document, back, forward };
 }
 
 test("进入整窗：剥外壳、全屏 pin 与 OwOBot 挂载一次到位", () => {
@@ -128,10 +135,34 @@ test("退出整窗：还原父节点/pin/标题，回会话视图且工作区不
   assert.equal(calls.approvals, 1, "标题恢复后审批前缀要立即重算");
 });
 
-test("系统菜单栏有显式返回入口", () => {
+test("OwOBot uses the standard menu and returns without consuming session history", async () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-  assert.match(html, /id="owobotReturn"[^>]*aria-label="返回工作台"/);
-  assert.match(app, /\$\("owobotReturn"\)\?\.addEventListener\("click", \(\) => exitOwobotMode\(\)\)/);
+  const menu = html.match(/<nav class="menubar-menus"[^>]*>([\s\S]*?)<\/nav>/)[1];
+  assert.deepEqual([...menu.matchAll(/data-menu="([^"]+)"/g)].map(match => match[1]), ["file", "edit", "view", "help"]);
+  assert.doesNotMatch(html, /id="owobotReturn"/);
+
+  const { api, calls, back, forward } = modeWith();
+  assert.equal(back.disabled, true);
+  api.enterOwobotMode(null);
+  assert.equal(back.disabled, false);
+  assert.equal(back["aria-label"], "返回工作台");
+  back.listeners.click[0]();
+  assert.equal(api.active, false);
+  assert.equal(back.disabled, true);
+  assert.equal(back["aria-label"], "后退");
+
+  await api.selectSession("first");
+  await api.selectSession("second");
+  back.listeners.click[0]();
+  assert.deepEqual(calls.selected, ["first", "second", "first"]);
+  assert.equal(forward.disabled, false);
+  api.enterOwobotMode(null);
+  assert.equal(forward.disabled, true);
+  back.listeners.click[0]();
+  assert.deepEqual(calls.selected, ["first", "second", "first"]);
+  assert.equal(forward.disabled, false);
+  forward.listeners.click[0]();
+  assert.deepEqual(calls.selected, ["first", "second", "first", "second"]);
 });
 
 test("所有入口统一走整窗：导航/快捷搜索/深链/任务深链不再内嵌或转壳", () => {

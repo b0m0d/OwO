@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'">
+  <title>登录 · OwO Agent</title>
+  <link rel="stylesheet" href="account.css">
+  <script src="account.js" defer></script>
+</head>
+<body>
+  <header class="titlebar"><img src="../../../assets/icon.png" width="23" height="23" alt="">OwO Agent</header>
+  <main>
+    <section aria-labelledby="login-title">
+      <img class="logo" src="../../../assets/icon.png" width="55" height="55" alt="">
+      <h1 id="login-title">登录 OwO</h1>
+      <p id="login-status" role="status">正在检查登录状态…</p>
+      <button id="login" type="button" disabled>在浏览器中登录 <span aria-hidden="true">↗</span></button>
+      <button id="retry" class="secondary" type="button" hidden>重试连接</button>
+    </section>
+  </main>
+</body>
+</html>

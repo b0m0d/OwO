@@ -375,7 +375,7 @@ window.OwoPanels.automations = (function () {
     return '<section data-panel="automations" data-layout="custom" class="owo-aut" id="owo-aut-root">' +
       '<div class="owo-aut-shell">' +
       '<aside class="owo-aut-side" aria-label="定时任务列表">' +
-      '<header class="owo-aut-side-head"><h2 class="owo-aut-side-title">定时任务</h2>' +
+      '<header class="owo-aut-side-head"><h2 class="owo-aut-side-title">任务列表</h2>' +
       '<div class="owo-aut-side-tools">' +
       '<button type="button" id="owo-aut-filter-toggle" class="owo-aut-icon" title="筛选" aria-label="筛选任务" aria-expanded="false">' + ICONS.filter + '</button>' +
       '<button type="button" id="owo-aut-search-toggle" class="owo-aut-icon" title="搜索" aria-label="搜索任务" aria-expanded="false">' + ICONS.search + '</button>' +
@@ -388,11 +388,11 @@ window.OwoPanels.automations = (function () {
       ICONS.plus + '<span>新建任务</span></button>' +
       '<div id="owo-aut-status" role="status" aria-live="polite"></div>' +
       '<div class="owo-aut-scroll"><ul id="owo-aut-list" class="owo-aut-list"><li class="sub" role="status">加载中…</li></ul></div>' +
-      '<footer class="owo-aut-side-foot" role="tablist" aria-label="定时任务分区">' +
+      '</aside><div class="owo-aut-main">' +
+      '<div class="owo-aut-tabs" role="tablist" aria-label="定时任务分区">' +
       '<button type="button" role="tab" id="owo-aut-tab-tasks" aria-controls="owo-aut-pane-tasks" aria-selected="true">任务</button>' +
       '<button type="button" role="tab" id="owo-aut-tab-reminders" aria-controls="owo-aut-pane-reminders" aria-selected="false">提醒</button>' +
-      '</footer></aside>' +
-      '<div class="owo-aut-main">' +
+      '</div>' +
       '<div id="owo-aut-pane-tasks" role="tabpanel" aria-labelledby="owo-aut-tab-tasks" class="owo-aut-pane">' +
       '<div id="owo-aut-detail" class="owo-aut-detail"></div>' +
       '</div>' +
@@ -470,15 +470,14 @@ window.OwoPanels.automations = (function () {
     if (pane) pane.scrollTop = 0;
     var cards = TASK_TEMPLATES.map(function (item, index) {
       return '<button type="button" class="owo-aut-template" data-aut-template="' + index + '">' +
-        '<span class="owo-aut-template-icon" aria-hidden="true">' + ICONS[item.icon] + '</span>' +
+        '<span class="owo-aut-template-icon" data-icon="' + item.icon + '" aria-hidden="true">' + ICONS[item.icon] + '</span>' +
         '<span class="owo-aut-template-text"><strong>' + escText(item.name) + '</strong>' +
         '<small>' + escText(item.text) + '</small></span></button>';
     }).join("");
     detail.innerHTML =
       '<div class="owo-aut-idle">' +
-      '<div class="owo-aut-idle-icon" aria-hidden="true">' + ICONS.clock + '</div>' +
-      '<h3>安排任务</h3>' +
-      '<p>让 OwO 按计划替你处理持续性的事情：定时提醒、巡检和周期总结。</p>' +
+      '<header class="owo-aut-gallery-head"><h3>从模板开始</h3>' +
+      '<p>选择模板，调整任务内容和执行时间。</p></header>' +
       '<div class="owo-aut-templates">' + cards + '</div></div>';
     if (typeof detail.querySelectorAll === "function") {
       detail.querySelectorAll("[data-aut-template]").forEach(function (button) {

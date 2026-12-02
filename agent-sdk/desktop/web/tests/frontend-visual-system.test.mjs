@@ -16,8 +16,8 @@ test("visual layer loads after the frozen home prefix and before app scripts", (
   assert.match(html, /<link rel="stylesheet" href="frontend-visual-system\.css\?v=\d{8}-\d+">/);
   assert.ok(html.indexOf('<link rel="stylesheet" href="frontend-visual-system.css') > html.indexOf('  <aside id="right"'));
   assert.ok(html.indexOf('<link rel="stylesheet" href="frontend-visual-system.css') < html.indexOf('<script src="app.js"'));
-  // 2026-11-28 更新设置导航与模型配置正文后的布局快照。
-  assert.equal(createHash("sha256").update(prefix).digest("hex"), "6a1e2be74d38d6bec4250d69ac106d4cf2d7c9e3b74684a835bf63720f961847");
+  // 首页结构包含聊天输入框和工具栏，设置正文包含套餐积分与本机用量。
+  assert.equal(createHash("sha256").update(prefix).digest("hex"), "5819e36c42ca0f20335cf2207f4b5b300f10ca6ec79d535d85e4ed04fc67da99");
   assert.match(html, /<link rel="stylesheet" href="task-center\.css\?v=\d{8}-\d+">/);
   assert.ok(html.indexOf('href="task-center.css') > html.indexOf('href="frontend-visual-system.css'), "任务中心样式在视觉层之后加载");
 });
@@ -35,7 +35,7 @@ test("one workspace wordmark remains while duplicate and redundant chrome stays 
   for (const asset of ["owo-logo-64.png", "owo-brand-mark.png"]) assert.ok(existsSync(new URL("../assets/" + asset, import.meta.url)));
   assert.match(html, /class="menubar-brand menubar-wordmark"/);
   assert.match(html, /class="owo-welcome-mark" src="assets\/owo-brand-mark\.png"/);
-  assert.match(html, /class="codex-workspace-wordmark"[^>]*><img[^>]*src="assets\/owo-logo-64\.png\?v=20261129"[^>]*><span>OwO Agent<\/span>/);
+  assert.match(html, /class="codex-workspace-wordmark"[^>]*><span>OwO Agent<\/span>/);
   assert.match(css, /#menubar #sidebarCollapseBtn,[\s\S]*?#menubar \.menubar-side > \.menubar-brand\.menubar-wordmark \{\s*display: none !important;/);
   assert.match(css, /#sidebar #sidebarBrandBtn,[\s\S]*?display: none !important;/);
   assert.match(css, /#menubar \.menubar-right #connectionDetails,[\s\S]*?#menubarTheme \{\s*display: none !important;/);

@@ -11,6 +11,7 @@
   const SOURCE_LABELS = Object.freeze({ approvals: "会话审批", inbox: "团队待办", teams: "团队运行", tasks: "持久任务" });
   const ENRICH_LIMIT = 8;
   const RETRY_ENRICH_MS = 120000;
+  const LEGACY_RETRY_PREFIX = "owo.taskCenter.dismissedRetry.";
 
   function isNotFound(error) {
     return Number(error && error.status) === 404 || /^404\b/.test(String((error && error.message) || ""));
@@ -24,6 +25,9 @@
     const opts = options || {};
     if (typeof opts.get !== "function") throw new TypeError("task center store needs get(path)");
     const get = opts.get;
+    const retryStorage = root.owo?.taskCenter;
+    const retryWrites = new Set();
+    let savedRetryIds = new Set(), retriesLoaded = false, dismissalError = "", retryLoad = null;
     const facts = typeof opts.facts === "function" ? opts.facts : () => ({});
     const workbench = opts.workbench || root.OwoTaskWorkbench;
     const clock = typeof opts.now === "function" ? opts.now : Date.now;
@@ -42,7 +46,7 @@
 
     function snapshot() {
       return {
-        center, loading, everLoaded, loadedAt,
+        center, loading, everLoaded, loadedAt, dismissalError,
         sources: Object.fromEntries(SOURCES.map(key => [key, Object.assign({}, sources[key])])),
         todoCount: workbench.todoCount(center),
         available: SOURCES.some(key => sources[key].status === "ok"),
@@ -57,8 +61,8 @@
     }
     function signatureOf(value) {
       const rows = value.todo.concat(value.running, value.dismissed).map(row => [row.key, row.section, row.kind, row.count, row.detail, row.stage,
-        row.submitting, row.title, row.projectKey, row.updatedAt, row.deadline, row.target, row.dismissId]);
-      return JSON.stringify([rows, value.projects.map(p => [p.key, p.path, p.todo, p.running, p.dismissed]), loading,
+        row.submitting, row.title, row.projectKey, row.updatedAt, row.deadline, row.target, row.dismissId, row.summary]);
+      return JSON.stringify([rows, value.projects.map(p => [p.key, p.path, p.todo, p.running, p.dismissed]), loading, dismissalError,
         SOURCES.map(key => sources[key].status + sources[key].error)]);
     }
 
@@ -96,24 +100,78 @@
     }
 
     function dismissalKey(user, id) {
-      return "owo.taskCenter.dismissedRetry." + JSON.stringify([user || "", id]);
+      return LEGACY_RETRY_PREFIX + JSON.stringify([user || "", id]);
+    }
+
+    function legacyRetryEntries(user) {
+      const entries = [];
+      try {
+        const storage = root.localStorage;
+        for (let i = 0; i < storage?.length; i += 1) {
+          const key = storage.key(i);
+          if (!key?.startsWith(LEGACY_RETRY_PREFIX) || storage.getItem(key) !== "1") continue;
+          try {
+            const [owner, id] = JSON.parse(key.slice(LEGACY_RETRY_PREFIX.length));
+            if (owner === (user || "") && typeof id === "string" && id.length <= 512 && /^(?:step|task):[^\x00-\x1f\x7f]+$/.test(id)) entries.push([key, id]);
+          } catch (_) { /* unrelated or invalid legacy data */ }
+        }
+      } catch (_) { /* the current origin may deny localStorage */ }
+      return entries;
+    }
+
+    function removeLegacyKey(key) {
+      try { root.localStorage?.removeItem(key); } catch (_) { /* the desktop copy is already saved */ }
+    }
+
+    function loadRetryDismissals() {
+      if (!retryStorage || retriesLoaded) return;
+      if (retryLoad) return retryLoad;
+      retryLoad = (async () => {
+        try {
+          const ids = await retryStorage.list();
+          if (!Array.isArray(ids)) throw new TypeError("invalid retry dismissals");
+          savedRetryIds = new Set(ids);
+          for (const [key, id] of legacyRetryEntries((facts() || {}).user)) {
+            if (!savedRetryIds.has(id)) {
+              await retryStorage.set(id, true);
+              savedRetryIds.add(id);
+            }
+            removeLegacyKey(key);
+          }
+          retriesLoaded = true;
+          dismissalError = "";
+        } catch (_) {
+          dismissalError = "暂时无法读取已移出的待办。";
+        }
+      })().finally(() => { retryLoad = null; });
+      return retryLoad;
     }
 
     function isRetryDismissed(user, id) {
+      if (retryStorage && retriesLoaded) return savedRetryIds.has(id);
+      if (savedRetryIds.has(id)) return true;
       try { return root.localStorage?.getItem(dismissalKey(user, id)) === "1"; } catch (_) { return false; }
     }
 
-    function setRetryDismissed(id, dismissed) {
-      if (disposed || !id) return false;
-      const local = facts() || {};
+    async function setRetryDismissed(id, dismissed) {
+      if (disposed || !id || retryWrites.has(id)) return false;
       const rows = dismissed ? center.todo : center.dismissed;
       if (!rows.some(row => row.dismissId === id)) return false;
+      const key = dismissalKey((facts() || {}).user, id);
+      retryWrites.add(id);
       try {
-        const key = dismissalKey(local.user, id);
-        if (dismissed) root.localStorage.setItem(key, "1");
+        if (retryStorage) {
+          await retryLoad;
+          await retryStorage.set(id, dismissed);
+          if (dismissed) savedRetryIds.add(id);
+          else savedRetryIds.delete(id);
+          removeLegacyKey(key);
+        } else if (dismissed) root.localStorage.setItem(key, "1");
         else root.localStorage.removeItem(key);
       } catch (_) {
         throw new Error("无法保存待办状态，请重试。");
+      } finally {
+        retryWrites.delete(id);
       }
       recompute();
       return true;
@@ -237,6 +295,7 @@
           get("/human/inbox"),
           get("/teams"),
           taskApi ? taskApi.list() : Promise.reject(new Error("任务客户端未加载")),
+          loadRetryDismissals(),
         ]);
         if (g !== generation || disposed) return snapshot();
         if (revision === approvalRevision) {

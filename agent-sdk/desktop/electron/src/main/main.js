@@ -65,6 +65,16 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const crypto = require("node:crypto");
+const { pathToFileURL } = require("node:url");
+const { DesktopAccount, OPEN_LINK, SCHEME, readLaunchLink, selectAccountOrigin } = require("./account-session.js");
+
+const ACCOUNT_PAGE = path.join(__dirname, "account", "index.html");
+const ACCOUNT_URL = pathToFileURL(ACCOUNT_PAGE).href;
+let desktopAccount = null;
+
+function accountAuthorized() {
+  return desktopAccount?.authorized() === true;
+}
 
 // ---------- IPC 信任门与导航锁（审查 N16：Electron 纵深防御） ----------
 //
@@ -79,6 +89,10 @@ const crypto = require("node:crypto");
 // 放进窗口，也拿不到其它窗口的 sender 身份，且来源 origin 校验会再拦一层。
 
 const trustedWindows = new WeakSet();
+const ACCOUNT_CHANNELS = new Set([
+  "account:status", "account:login", "account:resume", "account:sign-out", "account:usage-summary", "account:start-trial",
+  "account:take-trial-prompt",
+]);
 // Local task dialogs receive only their own two channels, never the shell bridge.
 const taskDialogTrust = new WeakMap();
 function registerTaskDialogIpc(window, pageUrl) {
@@ -106,6 +120,16 @@ function isTrustedIpcSender(event, channel) {
   if (!contents) return false;
   const frame = event.senderFrame;
   if (!frame || frame !== contents.mainFrame) return false;
+  if (ACCOUNT_CHANNELS.has(channel)) {
+    if (!mainWindow || mainWindow.isDestroyed() || contents !== mainWindow.webContents) return false;
+    if (frame.url === ACCOUNT_URL) {
+      return channel === "account:status" || channel === "account:login" || channel === "account:resume";
+    }
+    return accountAuthorized() && Boolean(coreState.port) &&
+      frame.url.startsWith(webUiUrl(coreState.port)) &&
+      ["account:status", "account:sign-out", "account:usage-summary", "account:start-trial", "account:take-trial-prompt"].includes(channel);
+  }
+  if (!accountAuthorized()) return false;
   const dialogUrl = taskDialogTrust.get(contents);
   if (dialogUrl && dialogUrl === frame.url &&
       ["pet:task:input", "pet:task:answer"].includes(channel)) return true;
@@ -154,6 +178,7 @@ installIpcSenderGuard();
 const IME_ORIGIN_KEY = crypto.randomBytes(32).toString("hex");
 const supervision = require("./core-supervision.js");
 const shellCommands = require("./shell-commands.js");
+const taskCenterDismissals = require("./task-center-dismissals.js");
 // 「限时免费」试用密钥只存在主进程，渲染层拿不到明文（见 relay-trial.js 注释）。
 const relayTrial = require("./relay-trial.js");
 const { configuredWorkspacePath } = require("./workspace-state.js");
@@ -677,7 +702,7 @@ async function adoptExistingCore(myGeneration, apiVersion = CORE_API_VERSION) {
   } catch (_) {
     /* 见下方：拿不到 token 的核心不能接管 */
   }
-  if (myGeneration !== generation) return false; // 代际已被新一轮取代
+  if (myGeneration !== generation || !accountAuthorized()) return false;
 
   // 配对证明校验（M13 连带）：/auth/token 会校验壳的 pairing。能拿到 token，
   // 说明这个核心"我们认证得了"（手动 owo-agent serve 起的核心没有 pairing
@@ -777,6 +802,7 @@ function scheduleAutoRestart(myGeneration) {
 }
 
 async function startCore({ reason = "auto", userInitiated = false } = {}) {
+  if (shuttingDown || !accountAuthorized()) return coreState;
   const myGeneration = ++generation;
   killCore();
 
@@ -790,6 +816,7 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
     }
   }
 
+  if (myGeneration !== generation || !accountAuthorized()) return coreState;
   const candidates = coreCandidates();
   if (!candidates.length) {
     coreState = { state: "failed", errorCode: "core/binary_missing", message: "找不到核心服务 owo-agent.exe" };
@@ -974,7 +1001,7 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
 }
 
 function notifyState() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!accountAuthorized() || !mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send("core:state", coreState);
   if (tray) refreshTrayMenu();
 
@@ -1027,9 +1054,9 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   trustedWindows.add(mainWindow.webContents);
   lockNavigation(mainWindow);
-  // ADR-003：先给占位页，core ready 后由 notifyState 导航到核心托管的工作台。
-  mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(bootPage(coreState))}`);
-  bootShown = true;
+  // Account validation runs in the main process before the workbench is loaded.
+  if (accountAuthorized()) showBootPage();
+  else showAccountPage();
   // 某些 Windows 会话会把上次收进托盘/最小化状态带到新窗口；确保首次启动真的可见。
   mainWindow.once("ready-to-show", () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1543,7 +1570,9 @@ function trayIconPath() {
 function refreshTrayMenu() {
   if (!tray) return;
   const stateText =
-    coreState.state === "ready"
+    !accountAuthorized()
+      ? "需要登录"
+      : coreState.state === "ready"
       ? `核心就绪（端口 ${coreState.port}）`
       : coreState.state === "starting"
         ? "核心启动中"
@@ -1616,6 +1645,14 @@ require('./pet-task-confirmation.js').installTaskConfirmation({pet:()=>petWindow
 require('./pet-feed.js').installPetFeed({pet:()=>petWindow,main:()=>mainWindow,workspace:()=>showWorkspace(),dataRoot,port:()=>coreState.port,pets:()=>[petWindow,...agentPetWindows.values()],ensureAgents:ensureAgentPets,moveActor:movePetActor,resetActor:resetPetActor,setVisible:setPetDesired,present:state=>petPresence.update(state),setRegion:setPetRegion,setDragging:setPetDragging});
 
 // ---------- IPC ----------
+
+ipcMain.handle("account:status", () => desktopAccount.status());
+ipcMain.handle("account:login", () => desktopAccount.begin());
+ipcMain.handle("account:resume", restoreDesktopAccount);
+ipcMain.handle("account:sign-out", () => desktopAccount.signOut());
+ipcMain.handle("account:usage-summary", (_event, days) => desktopAccount.usageSummary(days));
+ipcMain.handle("account:start-trial", () => desktopAccount.startTrial());
+ipcMain.handle("account:take-trial-prompt", () => desktopAccount.takeTrialPrompt());
 
 ipcMain.handle("core:get", () => coreState);
 ipcMain.handle("core:restart", async () => {
@@ -1730,6 +1767,15 @@ for (const operation of ["list", "upsert", "remove", "migrate", "probe"]) {
     return result;
   });
 }
+ipcMain.handle("task-center:dismissals:list", event => {
+  modelBroker.assertFrame(event, mainWindow, core);
+  return taskCenterDismissals.list(agentDataDir());
+});
+ipcMain.handle("task-center:dismissals:set", (event, id, dismissed) => {
+  modelBroker.assertFrame(event, mainWindow, core);
+  taskCenterDismissals.set(agentDataDir(), id, dismissed);
+});
+
 ipcMain.handle("models:set-home", (event, model) => {
   modelBroker.assertFrame(event, mainWindow, core);
   if (typeof model !== "string" || Buffer.byteLength(model) > 256 || /[\x00-\x1f\x7f]/.test(model)) {
@@ -2165,7 +2211,73 @@ ipcMain.handle("shell:invoke", async (_event, name, args) => {
   }
 });
 
-// ---------- 生命周期 ----------
+// ---------- Account gate and application lifecycle ----------
+
+let accountUnlocked = false;
+let accountRevision = 0;
+let accountValidation = null;
+let desktopProfileSetup = null;
+let accountRestore = null;
+let launchLink = readLaunchLink(process.argv);
+let accountReady = false;
+let handlingLaunchLink = false;
+
+function showAccountPage() {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.getURL() === ACCOUNT_URL) return;
+  mainWindow.setTitleBarOverlay({ color: "#19191c", symbolColor: "#d6d6d6", height: 40 });
+  void mainWindow.loadFile(ACCOUNT_PAGE).catch(error => {
+    if (error.code !== "ERR_ABORTED") console.error("[account] login screen load failed:", error.code);
+  });
+}
+
+function onAccountChange(state) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.getURL() === ACCOUNT_URL) {
+    mainWindow.webContents.send("account:state", state);
+  }
+  const unlocked = accountAuthorized();
+  if (unlocked === accountUnlocked) return;
+  accountUnlocked = unlocked;
+  const revision = ++accountRevision;
+  if (unlocked) {
+    showBootPage();
+    void startAuthenticatedDesktop(revision);
+  } else {
+    ++generation;
+    ++petWindowNavigation;
+    clearTimeout(petWindowStart);
+    clearInterval(petWatchdog);
+    killCore();
+    coreState = { state: "account_required" };
+    uiPort = null;
+    petUiPort = null;
+    bootShown = false;
+    for (const other of BrowserWindow.getAllWindows()) if (other !== mainWindow) other.destroy();
+    showAccountPage();
+    raiseMainWindow();
+  }
+  refreshTrayMenu();
+}
+
+function restoreDesktopAccount() {
+  accountRestore ??= desktopAccount.restore().finally(() => { accountRestore = null; });
+  return accountRestore;
+}
+
+async function handleAccountLaunch() {
+  if (!accountReady || handlingLaunchLink || !launchLink || shuttingDown) return;
+  handlingLaunchLink = true;
+  try {
+    while (launchLink) {
+      const link = launchLink;
+      launchLink = null;
+      await accountRestore;
+      if (link.type === "callback") await desktopAccount.exchange(link);
+      else if (!accountAuthorized() && desktopAccount.phase !== "waiting") await desktopAccount.begin();
+    }
+  } finally {
+    handlingLaunchLink = false;
+  }
+}
 
 // M7：单实例——第二次启动唤醒既有的那个窗口，而不是再拉一个核心。
 if (process.env.OWO_DESKTOP_PROFILE_DIR) {
@@ -2177,21 +2289,18 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+  app.on("second-instance", (_event, argv) => {
+    raiseMainWindow();
+    const link = readLaunchLink(argv);
+    if (link) {
+      launchLink = link;
+      void handleAccountLaunch();
     }
   });
 }
 
-app.whenReady().then(async () => {
-  if (!gotSingleInstanceLock) return;
+async function prepareDesktopProfile() {
   migrateLegacyProvider(); // M6：一次性迁移旧壳配置
-  createTray();
-  registerGlobalShortcut();
-  createWindow();
   try {
     const result = await migrateOrigins({ BrowserWindow, session, net, logFile: coreLogPath(), userData: app.getPath("userData"), vault: modelVault() });
     if (result.conflicts) vaultStartupError = "credentials/migration_conflict";
@@ -2206,11 +2315,53 @@ app.whenReady().then(async () => {
       vaultStartupError = "credentials/model_removal_failed";
     }
   }
-  await startCore({ reason: "launch" });
-  startPetWatchdog();
+}
+
+async function startAuthenticatedDesktop(revision) {
+  try {
+    desktopProfileSetup ??= prepareDesktopProfile();
+    await desktopProfileSetup;
+    if (revision !== accountRevision || !accountAuthorized() || shuttingDown) return;
+    await startCore({ reason: "launch" });
+    if (revision === accountRevision && accountAuthorized()) startPetWatchdog();
+  } catch (error) {
+    if (revision !== accountRevision || !accountAuthorized() || shuttingDown) return;
+    coreState = { state: "failed", errorCode: "core/account_start_failed", message: "登录后启动核心失败" };
+    notifyState();
+    console.error("[account] desktop start failed:", error.code || error.name);
+  }
+}
+
+app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
+  desktopAccount = new DesktopAccount({
+    origin: selectAccountOrigin(app.isPackaged, process.env.OWO_ACCOUNT_DEV_ORIGIN),
+    dir: app.getPath("userData"),
+    safeStorage,
+    openExternal: url => shell.openExternal(url),
+    onChange: onAccountChange,
+  });
+  try {
+    if (app.isPackaged) {
+      app.setAsDefaultProtocolClient(SCHEME);
+    } else if (process.defaultApp && !process.env.OWO_DESKTOP_PROFILE_DIR &&
+        !app.getApplicationNameForProtocol(OPEN_LINK)) {
+      app.setAsDefaultProtocolClient(SCHEME, process.execPath, [app.getAppPath()]);
+    }
+  } catch {
+    console.warn("[account] unable to register the desktop callback protocol");
+  }
+  coreState = { state: "account_required" };
+  createTray();
+  registerGlobalShortcut();
+  createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+  await restoreDesktopAccount();
+  accountReady = true;
+  await handleAccountLaunch();
+  accountValidation = setInterval(() => { void desktopAccount.validate(); }, 30_000);
 });
 
 app.on("window-all-closed", () => {
@@ -2224,6 +2375,7 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   shuttingDown = true;
+  clearInterval(accountValidation);
   clearInterval(petWatchdog);
   clearTimeout(petWindowStart);
   globalShortcut.unregisterAll();

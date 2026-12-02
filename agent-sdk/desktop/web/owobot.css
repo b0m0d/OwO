@@ -60,96 +60,109 @@
   line-height: 1.6;
   text-align: center;
 }
-.owobot-launch {
-  box-sizing: border-box;
-  display: grid;
-  width: min(100%, 440px);
-  gap: 16px;
-  padding: clamp(20px, 4vw, 28px);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
+.owobot-settings-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 32px clamp(24px, 5vw, 64px);
+  background: var(--bg-app);
   color: var(--text);
 }
-.owobot-launch h1 { margin: 0; font-size: 20px; font-weight: 600; }
-.owobot-launch p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-2); }
-.owobot-launch p.owobot-launch-error { color: var(--red); overflow-wrap: anywhere; }
-.owobot-launch-heading { display: flex; align-items: center; gap: 12px; }
+.owobot-settings-page > * { width: min(100%, 944px); margin-inline: auto; box-sizing: border-box; }
+.owobot-launch-heading {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--page-line);
+}
+#panelRoot .owobot-launch-heading h1 { margin: 0; font: var(--page-heading); }
 .owobot-launch-icon {
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  background: var(--page-selected);
   color: var(--text);
 }
-.owobot-launch-icon svg { width: 22px; height: 22px; }
-.owobot-launch-models {
+.owobot-launch-icon svg { width: 25px; height: 25px; }
+.owobot-settings-layout {
   display: grid;
-  min-inline-size: 0;
-  gap: 7px;
-  margin: 2px 0;
-  padding: 0;
-  border: 0;
+  grid-template-columns: minmax(176px, 240px) minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+  padding-block: 32px;
 }
-.owobot-launch-models legend { padding: 0; margin-bottom: 8px; color: var(--text-2); font-size: 12px; font-weight: 550; }
+#panelRoot .owobot-settings-intro h2 { margin: 0 0 8px; font: var(--section-heading); }
+.owobot-settings-intro p { max-width: 24em; margin: 0; color: var(--page-muted); font: 400 13px/22px var(--font-ui); }
+#panelRoot .owobot-launch { display: grid; min-width: 0; gap: 16px; margin: 0; }
+.owobot-launch-error { margin: 0; color: var(--red); overflow-wrap: anywhere; }
+body #panelRoot#panelRoot .owobot-launch-models { background: transparent !important; box-shadow: none !important; border-radius: 0; display: grid; min-inline-size: 0; margin: 0; padding: 0; gap: 4px; border: 0; }
+.owobot-launch-models legend { margin-bottom: 8px; padding: 0; color: var(--page-muted); font: 500 12px/20px var(--font-ui); }
 .owobot-launch-models label { position: relative; min-width: 0; }
 .owobot-launch-models label > input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .owobot-launch-model {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 47px;
-  padding: 8px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
+  min-height: 60px;
+  gap: 12px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--page-line);
+  border-radius: 8px;
   cursor: pointer;
+  transition: background-color .12s, border-color .12s;
 }
-.owobot-launch-model:hover { border-color: var(--border); background: var(--surface); }
+.owobot-launch-model:hover { background: var(--page-wash); }
 .owobot-launch-models input:checked + .owobot-launch-model {
-  border-color: color-mix(in srgb, var(--accent) 68%, var(--border));
-  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  background: var(--page-selected);
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--surface));
 }
-.owobot-launch-models input:focus-visible + .owobot-launch-model { outline: 2px solid var(--accent); outline-offset: 2px; }
+.owobot-launch-models input:focus-visible + .owobot-launch-model { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .owobot-launch-model-glyph {
-  display: grid;
-  place-items: center;
-  flex: 0 0 27px;
-  height: 27px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--text) 8%, var(--surface));
-  font-size: 12px;
-  font-weight: 650;
+  display: grid; place-items: center; flex: 0 0 32px; height: 32px;
+  border-radius: 6px; background: var(--page-wash);
+  color: var(--text-2); font: 600 15px/1 var(--font-ui);
 }
-.owobot-launch-model-name { min-width: 0; color: var(--text); overflow-wrap: anywhere; font-size: 13px; font-weight: 550; }
+.owobot-model-identity { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.owobot-launch-model-name { color: var(--text); font: 550 15px/22px var(--font-ui); }
+.owobot-model-identity small { color: var(--page-muted); font: 400 12px/16px var(--font-mono, monospace); }
 .owobot-launch-model-indicator {
-  flex: 0 0 16px;
-  height: 16px;
-  display: grid;
-  place-items: center;
-  margin-inline-start: auto;
-  border: 1px solid var(--border);
-  border-radius: 50%;
+  display: grid; place-items: center; flex: 0 0 16px; height: 16px; margin-inline-start: auto;
+  border: 1px solid color-mix(in srgb, var(--text-2) 55%, var(--surface)); border-radius: 50%;
 }
-.owobot-launch-models input:checked + .owobot-launch-model .owobot-launch-model-indicator { border-color: var(--accent); }
+.owobot-launch-models input:checked + .owobot-launch-model .owobot-launch-model-indicator { background: var(--accent); border-color: var(--accent); }
 .owobot-launch-models input:checked + .owobot-launch-model .owobot-launch-model-indicator::after {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
+  content: ""; width: 7px; height: 4px; border: solid var(--accent-ink);
+  border-width: 0 0 1.5px 1.5px; transform: translateY(-1px) rotate(-45deg);
 }
-.owobot-launch-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-.owobot-launch-actions button { font-size: 13px; min-height: 34px; }
+.owobot-launch-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 8px; }
+#panelRoot .owobot-launch-actions button { min-height: 36px; padding: 0 16px; border-radius: 7px; font: 500 13px/20px var(--font-ui); }
+#panelRoot#panelRoot .owobot-settings-intro .secondary {
+  margin: 12px 0 0 -8px; padding: 4px 8px !important; border-radius: 6px;
+  min-height: 28px !important; font: 500 13px/20px var(--font-ui) !important; border-color: transparent !important; box-shadow: none !important; background: transparent !important; color: var(--page-muted); }
+.owobot-settings-intro .secondary::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 2px 2px 6px;
+  border: solid currentColor;
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+#panelRoot#panelRoot .owobot-settings-intro .secondary:hover { background: var(--page-wash) !important; color: var(--text); }
+#panelRoot .owobot-launch-actions .primary { background: var(--accent); color: var(--accent-ink); }
+#panelRoot .owobot-launch-actions .primary:hover { background: var(--accent-hover); }
+#panelRoot .owobot-settings-page button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (max-width: 720px) {
+  .owobot-settings-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+}
 
-#menubar #owobotReturn { display: none; }
 body.owobot-mode { overflow: hidden; }
 body.owobot-mode > *:not(#menubar):not(#panelRoot):not(#setupRoot):not(#modalRoot):not(#toastRoot) { display: none !important; }
 body.owobot-mode > #menubar { display: flex !important; }
-body.owobot-mode #menubar #owobotReturn { display: inline-grid !important; }
-body.owobot-mode #menubar :is(#mobileSidebarToggle, #navBackBtn, #navForwardBtn, #sidebarCollapseBtn, .menubar-wordmark) { display: none !important; }
 body.owobot-mode > #panelRoot {
   min-width: 0;
   min-height: 0;
@@ -168,6 +181,7 @@ body.owobot-mode > #panelRoot .owobot-panel-frame { flex: 1 1 auto; width: 100%;
     gap: 0 !important;
   }
   body.owobot-mode > #menubar { position: relative !important; grid-area: 1 / 1; }
+  body.owobot-mode #mobileSidebarToggle { display: none; }
   body.owobot-mode > #panelRoot { position: relative !important; grid-area: 2 / 1; }
   body.owobot-mode #menubar .menubar-right #menubarTheme {
     display: inline-flex !important;

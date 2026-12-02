@@ -1,0 +1,7 @@
+{
+  "name": "owo-accounts",
+  "private": true,
+  "dependencies": {
+    "nodemailer": "10.6.2"
+  }
+}

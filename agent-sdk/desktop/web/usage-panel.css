@@ -1,0 +1,254 @@
+#accountTrialPrompt {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+}
+
+#accountTrialPrompt:not([open]) {
+  display: none;
+}
+
+#accountTrialPrompt::backdrop {
+  background: rgba(15, 18, 24, 0.42);
+}
+
+#accountTrialStatus:empty {
+  margin: 0;
+}
+
+#accountUsagePanel {
+  padding: 16px 0;
+}
+
+.credit-pricing-link {
+  color: var(--text);
+  font-size: 13px;
+  text-underline-offset: 3px;
+}
+
+.credit-account-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+}
+
+.credit-account-state p,
+.credit-rate-note p {
+  margin: 0;
+}
+
+.credit-rate-note {
+  margin-top: 14px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.credit-quotas:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.credit-quota strong {
+  font-size: clamp(19px, 3vw, 27px);
+}
+
+.credit-quota small {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.credit-quota-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 7px;
+}
+
+.credit-quota-progress progress {
+  min-width: 0;
+  flex: 1;
+  height: 7px;
+  accent-color: var(--accent);
+}
+
+.credit-trend-heading:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.credit-trend-heading h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.credit-model-usage h3 {
+  margin: 18px 0 8px;
+  font-size: 15px;
+}
+
+.credit-trend-heading label {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.credit-empty,
+.credit-chart {
+  margin: 12px 0 0;
+}
+
+.credit-chart {
+  padding: 10px 14px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.credit-bars {
+  display: flex;
+  gap: clamp(2px, 0.6vw, 6px);
+  height: 96px;
+  border-bottom: 1px solid var(--border);
+}
+
+.credit-bar {
+  flex: 1 1 0;
+  display: flex;
+  align-items: end;
+}
+
+.credit-bar span {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+}
+
+.credit-chart-marks {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 6px;
+  color: var(--text-2);
+  font: 11px var(--font-mono);
+}
+
+.credit-usage-details,
+.usage-local-diagnostics {
+  margin-top: 13px;
+}
+
+.credit-usage-details summary,
+.usage-local-diagnostics summary {
+  cursor: pointer;
+  padding: 9px 0;
+  font-size: 13px;
+}
+
+.credit-table-wrap {
+  overflow-x: auto;
+}
+
+.credit-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.credit-table-wrap :is(th, td) {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.credit-table-wrap tr > :first-child {
+  text-align: left;
+}
+
+.usage-local-diagnostics {
+  border-top: 1px solid var(--border);
+}
+
+.usage-local-diagnostics .usage-grid {
+  margin-top: 8px;
+}
+
+.usage-local-diagnostics :is(.usage-budget, .usage-trend, .usage-alert) {
+  grid-column: 1 / -1;
+}
+
+.usage-local-diagnostics .usage-budget-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.usage-local-diagnostics .usage-meter {
+  flex: 1;
+  background: var(--surface-3);
+  height: 6px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.usage-local-diagnostics .usage-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.usage-local-diagnostics .usage-meter.is-over > span {
+  background: var(--red);
+}
+
+.usage-local-diagnostics .usage-trend-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.usage-local-diagnostics .usage-trend-chart {
+  display: flex;
+  gap: 4px;
+  height: 100px;
+  overflow-x: auto;
+}
+
+.usage-local-diagnostics .usage-col {
+  display: flex;
+  flex: 1 0 32px;
+  flex-direction: column;
+  min-width: 0;
+  text-align: center;
+  font: 11px var(--font-mono);
+}
+
+.usage-local-diagnostics .usage-col-bars {
+  flex: 1;
+  display: flex;
+  flex-direction: column-reverse;
+}
+
+.usage-local-diagnostics .usage-bar-in {
+  background: var(--accent);
+}
+
+.usage-local-diagnostics .usage-bar-out {
+  background: var(--accent);
+  opacity: 0.45;
+}
+
+@media (max-width: 430px) {
+  .credit-quotas:not([hidden]) {
+    grid-template-columns: 1fr;
+  }
+}

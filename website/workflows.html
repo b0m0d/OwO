@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F5F2">
+<title>智能执行、工作流与自动化 — OwO Agent</title>
+<meta name="description" content="深入了解 OwO Agent 底层执行引擎：15 态统一任务运行时与独立验证器、跨代码/终端/浏览器/Office 技能链执行、一句话生成可视化工作流画布以及时区感知的只读定时巡检。">
+<link rel="canonical" href="https://owo.dafeiyu.homes/workflows.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="智能执行、工作流与自动化 — OwO Agent">
+<meta property="og:description" content="15 态统一任务运行时、独立验证闭环、SVG 可视化工作流画布与受控定时任务——探索 OwO Agent 的工程执行底座。">
+<meta property="og:url" content="https://owo.dafeiyu.homes/workflows.html">
+<meta property="og:image" content="assets/img/icon-512.png">
+<link rel="icon" type="image/svg+xml" href="assets/img/owo-icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/img/icon-32.png">
+<link rel="apple-touch-icon" href="assets/img/icon-180.png">
+<link rel="preload" href="assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/jetbrains-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/tokens.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/base.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/hero.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/sections.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/pages.css?v=20261130r2">
+</head>
+<body>
+
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="g-ink" x1="0" y1="0" x2="800" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E1A36"/><stop offset=".55" stop-color="#2A2450"/><stop offset="1" stop-color="#211C3D"/>
+    </linearGradient>
+    <linearGradient id="g-orb" x1="20" y1="300" x2="645" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#BDB4F5" stop-opacity=".45"/><stop offset="1" stop-color="#8676EE"/>
+    </linearGradient>
+    <linearGradient id="g-bar" x1="360" y1="278" x2="640" y2="206" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3A3080"/><stop offset="1" stop-color="#7663EC"/>
+    </linearGradient>
+    <symbol id="logo" viewBox="0 0 800 440">
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <g stroke="url(#g-ink)">
+          <circle cx="158" cy="160" r="42" stroke-width="34"/><circle cx="715" cy="160" r="42" stroke-width="34"/>
+          <path d="M198 186 L272 222" stroke-width="34"/>
+          <path d="M150 206 C164 282 188 366 244 366 C316 366 372 44 424 44 C462 44 480 150 492 212" stroke-width="36"/>
+          <path d="M506 288 C522 336 548 372 588 372 C638 372 676 288 704 204" stroke-width="36"/>
+        </g>
+        <path d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278" stroke="url(#g-orb)" stroke-width="24"/>
+        <path d="M360 278 C460 250 560 228 640 206" stroke="url(#g-bar)" stroke-width="24"/>
+      </g>
+      <path fill="#5145C8" d="M590 14 C596 44 604 52 632 58 C604 64 596 72 590 102 C584 72 576 64 548 58 C576 52 584 44 590 14Z"/>
+    </symbol>
+    <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v9M4 8l4 4 4-4M3 14h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+
+<a class="skip-link" href="#main">跳到主要内容</a>
+<div class="scroll-progress" aria-hidden="true"><span id="scroll-progress"></span></div>
+
+<header class="site-header" id="siteHeader">
+  <div class="wrap nav-in">
+    <a class="brand" href="index.html" aria-label="返回 OwO Agent 首页">
+      <svg class="logo logo-draw" viewBox="0 0 800 440" aria-hidden="true">
+        <g class="lg-k">
+          <circle class="lg-n lg-n1" cx="158" cy="160" r="42" pathLength="1"/>
+          <path class="lg-arm" d="M198 186 L272 222" pathLength="1"/>
+          <path class="lg-w lg-w1" d="M150 206 C164 282 188 366 244 366 C316 366 372 44 424 44 C462 44 480 150 492 212" pathLength="1"/>
+          <path class="lg-w lg-w2" d="M506 288 C522 336 548 372 588 372 C638 372 676 288 704 204" pathLength="1"/>
+          <circle class="lg-n lg-n2" cx="715" cy="160" r="42" pathLength="1"/>
+        </g>
+        <path class="lg-orbit" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278" pathLength="1"/>
+        <path class="lg-bar" d="M360 278 C460 250 560 228 640 206" pathLength="1"/>
+        <path class="lg-sweep" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278 C460 250 560 228 640 206" pathLength="1"/>
+        <path class="lg-star" d="M590 14 C596 44 604 52 632 58 C604 64 596 72 590 102 C584 72 576 64 548 58 C576 52 584 44 590 14Z"/>
+      </svg>
+      <span class="wordmark">OwO <span>Agent</span></span>
+    </a>
+
+    <nav class="nav-links" aria-label="主导航">
+      <a href="index.html">首页</a>
+      <a data-spy="runtime" href="#runtime">任务运行时</a>
+      <a data-spy="canvas" href="#canvas">工作流画布</a>
+      <a data-spy="tools" href="#tools">跨域工具链</a>
+      <a data-spy="automations" href="#automations">定时巡检</a>
+      <a href="agent.html">OwOBot 专题</a>
+      <a href="workflows.html" aria-current="page">工作流专题</a>
+      <a href="/pricing/">定价</a>
+    </nav>
+
+    <div class="nav-cta">
+      <a class="btn btn-ghost btn-sm" href="/account/">登录</a>
+      <a class="nav-gh" href="https://github.com/b0m0d/OwO" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/b0m0d/OwO/releases" target="_blank" rel="noopener">
+        <span>下载</span><svg aria-hidden="true"><use href="#i-down"/></svg>
+      </a>
+      <button class="menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="mobileMenu" aria-label="打开导航">
+        <span></span><span></span>
+      </button>
+    </div>
+  </div>
+
+  <nav class="mobile-menu" id="mobileMenu" hidden aria-label="移动导航">
+    <a href="index.html">返回官网首页 <span>←</span></a>
+    <a href="#runtime">15 态统一任务运行时 <span>01</span></a>
+    <a href="#canvas">交互式工作流画布 <span>02</span></a>
+    <a href="#tools">跨域工具与桌面生态 <span>03</span></a>
+    <a href="#automations">定时巡检与无人值守边界 <span>04</span></a>
+    <a href="agent.html">OwOBot 数字员工专题 <span>↗</span></a>
+    <a href="/pricing/">套餐与定价 <span>↗</span></a>
+  </nav>
+</header>
+
+<main id="main">
+
+<!-- ============================================================ SUBHERO -->
+<section class="subhero">
+  <div class="hero-orbits" aria-hidden="true"><i></i><i></i></div>
+  <div class="wrap subhero-grid">
+    <div>
+      <p class="pill" data-in style="--d:.08s"><i class="dot-live"></i><em>EXECUTION &amp; WORKFLOWS</em><span>·</span>统一任务运行时</p>
+      <h1 data-in style="--d:.18s">
+        <span class="h1-soft">把一次跑通的经验，</span>
+        <span class="h1-strong">沉淀为每次从容的流程。</span>
+      </h1>
+      <p class="lead" data-in style="--d:.30s">
+        以 21 个 Rust 核心 crate 构建确定性执行底座：单次任务经<strong>澄清、规划、权限门与独立验证器</strong>闭环落地；高频事务经一句话 AI 草稿与可视化画布固化为标准工作流。
+      </p>
+      <div class="hero-actions" data-in style="--d:.42s" style="margin-top:30px">
+        <a class="btn btn-primary" href="#canvas"><span>体验工作流画布</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-ghost" href="#runtime"><span>查看 15 态运行时</span></a>
+      </div>
+    </div>
+
+    <div class="orbital-stage" data-tilt data-in style="--d:.24s" aria-label="运行详情三栏检查器概览">
+      <div class="orbital-stage__rings" aria-hidden="true"><i></i><i></i></div>
+      <div style="position:relative;z-index:1;display:flex;justify-content:space-between;align-items:center">
+        <span class="mono" style="color:var(--mute)">WORKBENCH INSPECTOR · 运行详情</span>
+        <span class="badge badge--ok">进展 · 变更 · 成果</span>
+      </div>
+      <div style="position:relative;z-index:1;display:flex;flex-direction:column;gap:10px">
+        <div class="persona-tile"><strong>01 · 进展栏</strong><p>实时展示任务目标、结构化执行计划步骤与项目上下文状态。</p></div>
+        <div class="persona-tile"><strong>02 · 变更栏</strong><p>支持逐 hunk 级文件 Diff 审阅、局部接受或整会话一键回滚。</p></div>
+        <div class="persona-tile"><strong>03 · 成果栏</strong><p>汇总独立验证回执、本地产物直接预览、导出 Markdown/HTML 与审计日志。</p></div>
+      </div>
+      <div style="position:relative;z-index:1;display:flex;justify-content:space-between;font-size:11.5px;color:var(--mute)">
+        <span>A LITTLE LESS REPETITION.</span>
+        <span class="mono">A LOT MORE MOMENTUM.</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 01 RUNTIME -->
+<section class="section" id="runtime" aria-labelledby="rtTitle" style="background:var(--bg-2)">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>01</span>15 态统一任务运行时</p>
+        <h2 id="rtTitle" data-reveal>执行与验证分离，<br>拒绝“口头宣布成功”。</h2>
+      </div>
+      <p class="sub" data-reveal>所有执行策略纳入同一套状态机管理，必须通过独立验证器断言校验才会进入完成态。</p>
+    </div>
+
+    <div class="bento-2col" data-reveal>
+      <article class="card">
+        <span class="badge badge--info" style="width:fit-content">主动澄清与前置计划</span>
+        <h3>动手前先对齐边界与验收标准</h3>
+        <p>遇到模糊指令时通过 <code>ask_user</code> 主动挂起回合（<code>Clarifying</code>）并在任务中心弹出待回答卡片；正式动手前先建立步骤清单与验证计划（<code>SingleVerificationPlanTool</code>）。</p>
+      </article>
+
+      <article class="card">
+        <span class="badge badge--ok" style="width:fit-content">独立验证与预算内自修复</span>
+        <h3>未过验证自动触发 Repairing 修正</h3>
+        <p>执行阶段结束后进入 <code>Verifying</code>，由 <code>verification.rs</code> 独立核验产物与退出码。未达标则在 <code>max_repairs = 2</code> 预算内自动修复；单调序号事件流支持 SSE 断线无缝补拉。</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 02 WORKFLOW STUDIO -->
+<section class="section" id="canvas" aria-labelledby="canvasTitle">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>02</span>交互式工作流画布</p>
+        <h2 id="canvasTitle" data-reveal>可视化拓扑与 JSON 契约，<br>实时双向同步。</h2>
+      </div>
+      <p class="sub" data-reveal>支持通过 <code>POST /workflows/draft</code> 一句话生成草稿并经 1–5 轮校验收敛。切换下方模板或点击右上角「JSON 契约源码」查看节点写白名单配置。</p>
+    </div>
+
+    <div class="wf-studio" data-reveal>
+      <div class="wf-studio__bar">
+        <div class="wf-preset-tabs" role="tablist" aria-label="切换工作流模板">
+          <button class="wf-btn" role="tab" type="button" aria-selected="true" data-wf-preset="release">01 · 版本发布核验流</button>
+          <button class="wf-btn" role="tab" type="button" aria-selected="false" data-wf-preset="office">02 · 表格审计与报告生成</button>
+          <button class="wf-btn" role="tab" type="button" aria-selected="false" data-wf-preset="inspect">03 · 仓库依赖与边界检查</button>
+        </div>
+
+        <div class="wf-view-tabs" role="group" aria-label="切换画布与契约视图">
+          <button class="wf-btn" type="button" aria-selected="true" data-wf-view="visual">可视化拓扑</button>
+          <button class="wf-btn" type="button" aria-selected="false" data-wf-view="json">JSON 契约源码</button>
+        </div>
+      </div>
+
+      <div class="wf-studio__stage">
+        <div class="wf-visual-view" id="wfVisualView">
+          <div class="wf-nodes-row" id="wfNodesContainer"></div>
+        </div>
+        <pre class="wf-json-view" id="wfJsonView" hidden></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 03 TOOLS & ECOSYSTEM -->
+<section class="section" id="tools" aria-labelledby="toolsTitle" style="background:linear-gradient(var(--bg),var(--bg-2) 55%,var(--bg))">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>03</span>跨域工具与桌面生态</p>
+        <h2 id="toolsTitle" data-reveal>真实落地的本机工具链，<br>每一步都有可靠性护栏。</h2>
+      </div>
+      <p class="sub" data-reveal>不包装未上线的全能噱头，所有工具均具备能力面预检与明确的执行回执。</p>
+    </div>
+
+    <div class="bento-2col" data-reveal>
+      <article class="card">
+        <span class="badge badge--info" style="width:fit-content">专业文档技能包 + 本地预览</span>
+        <h3>Word / Excel / PDF 结构化生成与校验</h3>
+        <p>内置经契约测试的 <code>documents</code>（<code>.docx</code> 版式渲染检查）、<code>spreadsheets</code>（<code>.xlsx</code> 公式与数值断言）、<code>pdf</code>（生成提取与填表）技能包，产出后可直接在工作台内预览。</p>
+      </article>
+
+      <article class="card">
+        <span class="badge badge--ok" style="width:fit-content">Computer Use 护栏</span>
+        <h3>Edge 浏览器自动化与窗口身份复核</h3>
+        <p>网页交互由 Playwright 驱动本机 Edge 完成；桌面感知按场景显式开启，优先使用 UIA 无障碍树并辅以本地离线 ONNX OCR，每步执行前复核目标窗口 <code>HWND / PID</code> 防前台切换误触。</p>
+      </article>
+
+      <article class="card">
+        <span class="badge badge--info" style="width:fit-content">MCP 双传输与熔断保护</span>
+        <h3>stdio 与 Streamable HTTP 热插拔扩展</h3>
+        <p>支持在界面热增删 MCP 服务并自动压缩超长 Schema 预算；内置按工具副作用分级的健康度熔断器（只读可重试，写与执行类绝不盲目重复调用）。</p>
+      </article>
+
+      <article class="card">
+        <span class="badge badge--warn" style="width:fit-content">桌面伴侣与原生输入法桥接</span>
+        <h3>轻量桌宠确认窗 + C++20 TSF 输入法工程</h3>
+        <p>内置可切换墨鱼或 3D 形象的轻量桌宠窗口（仅可见时渲染）；同仓独立构建的 <code>OwO 输入法</code> 支持经意图网关与 HMAC 来源签名胶囊向桌面端安全投递任务草稿（试用阶段）。</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 04 AUTOMATIONS -->
+<section class="section" id="automations" aria-labelledby="autoTitle">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>04</span>定时任务与无人值守边界</p>
+        <h2 id="autoTitle" data-reveal>该提醒时准时提醒，<br>无人值守时绝不越界。</h2>
+      </div>
+      <p class="sub" data-reveal>桌面端常驻期间支持单次、固定间隔与每日定点（含本地夏令时跨日幂等去重）触发。</p>
+    </div>
+
+    <div class="bento-2col" data-reveal>
+      <article class="card">
+        <h3>只读子代理安全巡检（RunPrompt）</h3>
+        <p>定时触发时你未必坐在屏幕前审批，因此系统在无人值守执行提示词时强制锁定 <code>read_only = true</code>——可安全读取文档、检查仓库状态并生成日报汇总，绝不在后台静默改文件或跑命令。</p>
+      </article>
+
+      <article class="card">
+        <h3>工作台准点提醒（Reminder）</h3>
+        <p>到点向工作台与「任务中心」推送待办提醒，保留最近 500 条触发记录（<code>ok / failed / skipped</code>）；涉及写入或命令执行的正式工作流，等你回到工作台确认后再运行。</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ CLOSING -->
+<section class="final" id="download" aria-labelledby="dlTitle">
+  <div class="final-orbits" aria-hidden="true"><i></i><i></i></div>
+  <div class="wrap final-in">
+    <svg class="logo logo-final" id="final-logo" viewBox="0 0 800 440" aria-hidden="true">
+      <g class="lg-k">
+        <circle class="lg-n lg-n1" cx="158" cy="160" r="42" pathLength="1"/>
+        <path class="lg-arm" d="M198 186 L272 222" pathLength="1"/>
+        <path class="lg-w lg-w1" d="M150 206 C164 282 188 366 244 366 C316 366 372 44 424 44 C462 44 480 150 492 212" pathLength="1"/>
+        <path class="lg-w lg-w2" d="M506 288 C522 336 548 372 588 372 C638 372 676 288 704 204" pathLength="1"/>
+        <circle class="lg-n lg-n2" cx="715" cy="160" r="42" pathLength="1"/>
+      </g>
+      <path class="lg-orbit" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278" pathLength="1"/>
+      <path class="lg-bar" d="M360 278 C460 250 560 228 640 206" pathLength="1"/>
+      <path class="lg-sweep" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278 C460 250 560 228 640 206" pathLength="1"/>
+      <path class="lg-star" d="M590 14 C596 44 604 52 632 58 C604 64 596 72 590 102 C584 72 576 64 548 58 C576 52 584 44 590 14Z"/>
+    </svg>
+
+    <h2 id="dlTitle" data-reveal>把下一个目标，交给 OwO。</h2>
+    <p class="sub" data-reveal>一套桌面客户端同时拥有统一任务运行时、可视化工作流与 OwOBot 数字员工团队。</p>
+    <div class="final-actions" data-reveal>
+      <a class="btn btn-primary" href="https://github.com/b0m0d/OwO/releases" target="_blank" rel="noopener">
+        <span>下载 Windows 版</span><svg aria-hidden="true"><use href="#i-down"/></svg>
+      </a>
+      <a class="btn btn-ghost" href="agent.html">
+        <span>查看 OwOBot 数字员工专题</span><svg aria-hidden="true"><use href="#i-arrow"/></svg>
+      </a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot-bottom" style="margin-top:0;padding-top:0;border-top:0">
+      <span>© 2026 OwO Agent · 智能执行与工作流专题</span>
+      <div class="foot-bottom__links">
+        <a href="index.html">返回首页</a>
+        <a href="agent.html">OwOBot 专题</a>
+        <a href="/docs">API 网关接入文档</a>
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2026069738号-1</a>
+        <a href="https://github.com/b0m0d/OwO" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/js/app.js?v=20261130r2" defer></script>
+</body>
+</html>

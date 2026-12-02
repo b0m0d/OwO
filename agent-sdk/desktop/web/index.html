@@ -37,23 +37,21 @@
   <link rel="stylesheet" href="ui-refine.css?v=20261102-1">
   <link rel="stylesheet" href="codex-align.css?v=20261114-1">
 </head>
-<body class="dark-theme">
+<body class="dark-theme empty-conversation">
   <main id="setupRoot" class="setup-root" hidden aria-label="首次配置"></main>
   <!-- 全局菜单栏（仿 Codex 桌面：文件/编辑/视图/帮助 + 连接状态 + 主题） -->
   <div id="menubar">
     <div class="menubar-side">
       <button id="mobileSidebarToggle" class="mobile-sidebar-toggle" type="button" aria-label="打开会话侧栏" aria-expanded="false" aria-controls="sidebar">☰</button>
-      <button type="button" id="owobotReturn" class="menubar-nav-btn" title="返回工作台" aria-label="返回工作台"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 4-6 6 6 6M3 10h14"/></svg></button>
       <button type="button" id="navBackBtn" class="menubar-nav-btn" title="后退（上一个会话）" aria-label="后退" disabled><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 3.6 5.4 8l4.4 4.4"/></svg></button>
       <button type="button" id="navForwardBtn" class="menubar-nav-btn" title="前进（下一个会话）" aria-label="前进" disabled><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 3.6 10.6 8l-4.4 4.4"/></svg></button>
       <button type="button" id="sidebarCollapseBtn" class="codex-icon-btn menubar-sidebar-toggle" title="隐藏会话栏（Ctrl+B）" aria-label="隐藏会话栏（Ctrl+B）"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h14M3 10h14M3 15.5h14"/><path d="M6.5 4.5v11"/></svg></button>
-      <span class="menubar-brand menubar-wordmark" aria-label="OwO Agent"><img class="owo-sidebar-app-icon" src="assets/owo-logo-64.png?v=20261129" alt="" width="27" height="27" draggable="false"><span>OwO Agent</span></span>
+      <span class="menubar-brand menubar-wordmark" aria-label="OwO Agent"><span>OwO Agent</span></span>
       <nav class="menubar-menus" aria-label="主菜单">
         <button type="button" class="menubar-menu-btn" data-menu="file">文件</button>
         <button type="button" class="menubar-menu-btn" data-menu="edit">编辑</button>
         <button type="button" class="menubar-menu-btn" data-menu="view">视图</button>
         <button type="button" class="menubar-menu-btn" data-menu="help">帮助</button>
-        <button type="button" class="menubar-menu-btn menubar-owobot-menu" data-menu="owobot">协作任务</button>
       </nav>
     </div>
     <div class="menubar-side menubar-right">
@@ -95,7 +93,7 @@
         </button>
       </div>
       <div id="sidebarWorkspaceBtn" class="codex-workspace-switcher codex-workspace-brand" role="img" aria-label="OwO">
-        <span class="codex-workspace-wordmark" aria-hidden="true"><img class="owo-sidebar-app-icon" src="assets/owo-logo-64.png?v=20261129" alt="" width="31" height="31" draggable="false"><span>OwO Agent</span></span>
+        <span class="codex-workspace-wordmark" aria-hidden="true"><span>OwO Agent</span></span>
         <span class="codex-workspace-meta"><strong id="sidebarWorkspaceTitle" class="sr-only">连接工作区</strong><span id="sidebarWorkspaceName" hidden>未选择项目</span></span>
       </div>
       <button type="button" id="sidebarNewChat" class="primary workbench-create-task" title="新建对话（Ctrl+N）" aria-label="新建对话"><svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8.6v3.6c0 .7-.6 1.3-1.3 1.3H3.8c-.7 0-1.3-.6-1.3-1.3V4.1c0-.7.6-1.3 1.3-1.3h3.6"/><path d="M11.4 2.3a1.3 1.3 0 0 1 1.8 1.8L8.4 8.9l-2.4.6.6-2.4z"/></svg><span>新建对话</span><kbd class="sidebar-kbd" aria-hidden="true">Ctrl N</kbd></button>
@@ -138,8 +136,8 @@
           设置
         </button>
         <div class="codex-user" id="codexUserCard" role="button" tabindex="0" aria-label="账户菜单">
-          <span class="codex-avatar" aria-hidden="true">用</span>
-          <div class="codex-user-meta"><strong>用户1</strong><span>本地账户</span></div>
+          <span class="codex-avatar" aria-hidden="true">本</span>
+          <div class="codex-user-meta"><strong>本机模式</strong><span>本地工作台</span></div>
           <button id="themeToggleSide" class="codex-icon-btn" type="button" aria-label="切换深色主题">☾</button>
         </div>
       </div>
@@ -922,10 +920,40 @@
           <!-- 使用情况和计费 -->
           <div class="settings-tab" data-settings-tab="usage" hidden>
             <div class="settings-page-title">
-              <div><strong>使用情况和计费</strong><span>Token 用量、成本与预算</span></div>
+              <div><strong>使用情况和计费</strong><span>套餐积分、用量趋势与本机诊断</span></div>
+              <a class="credit-pricing-link" href="https://owo.dafeiyu.homes/pricing/" target="_blank" rel="noopener">查看套餐与定价 ↗</a>
             </div>
             <div class="settings-card-list">
-              <div id="usagePanel" class="usage-grid"><div class="sub">加载中…（若长期停留在此，说明核心服务的 /usage/summary 未响应，可在「帮助与关于」的诊断里查看）</div></div>
+              <section id="accountUsagePanel" aria-label="OwO 账号积分">
+                <div class="credit-account-state">
+                  <p class="sub" data-credit-status role="status">正在读取账号积分…</p>
+                  <button id="credit-start-trial" type="button" hidden>开启 14 天 Pro 试用</button>
+                </div>
+                <p class="sub" data-credit-trial-feedback role="status" hidden></p>
+                <div class="credit-quotas" data-credit-quotas hidden></div>
+                <div class="credit-rate-note" data-credit-pricing hidden>
+                  <p data-credit-period></p>
+                  <p class="sub" data-credit-rates></p>
+                </div>
+                <div class="credit-trend-heading" data-credit-range hidden>
+                  <h3>积分用量趋势</h3>
+                  <label>时间范围
+                    <select data-credit-days>
+                      <option value="14">近 14 天</option>
+                      <option value="30">近 30 天</option>
+                    </select>
+                  </label>
+                </div>
+                <div data-credit-trend></div>
+                <section class="credit-model-usage" data-credit-models aria-labelledby="credit-model-usage-title" hidden>
+                  <h3 id="credit-model-usage-title">按模型用量</h3>
+                  <div data-credit-model-rows></div>
+                </section>
+              </section>
+              <details class="usage-local-diagnostics">
+                <summary>本机 Token、成本与预算</summary>
+                <div id="usagePanel" class="usage-grid"><div class="sub">正在读取本机核心用量…</div></div>
+              </details>
             </div>
           </div>
 
@@ -1014,15 +1042,15 @@
           <!-- 账户 -->
           <div class="settings-tab" data-settings-tab="account" hidden>
             <div class="settings-page-title">
-              <div><strong>账户</strong><span>本地账户、连接与数据管理</span></div>
+              <div><strong>账户</strong><span>账号、连接与数据管理</span></div>
             </div>
             <div class="settings-card-list">
               <p class="sub" data-core-action-hint>数据备份、导出和恢复需要本地核心连接；清空数据会删除本机记录并需二次确认。</p>
               <div class="settings-row">
-                <div class="settings-row-label"><strong>当前账户</strong><span>用户1 · 本地账户（数据保存在本机）</span></div>
+                <div class="settings-row-label"><strong>当前账户</strong><span id="accountIdentity">本机模式</span></div>
                 <div class="settings-row-control">
                   <button type="button" id="accountReconnectBtn">重新连接服务</button>
-                  <button type="button" id="accountLogoutBtn" class="danger">退出登录</button>
+                  <button type="button" id="accountLogoutBtn" class="danger" hidden>退出登录</button>
                 </div>
               </div>
               <div class="settings-row">
@@ -1166,6 +1194,7 @@
             <span id="composerModelGlyph" aria-hidden="true"></span><span id="modelChipText">未连接模型</span>
             <span class="composer-effort-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
             <svg class="composer-model-chevron" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5 8 9.5l3-3"/></svg>
+            <span id="composerEffortLabel" aria-hidden="true"></span>
           </button>
           <!-- 推理档位本来就集成在模型菜单里，这里保留节点只为兼容既有设置读取，不再占工具栏位置。 -->
           <button type="button" id="effortChip" class="codex-model-chip" data-tip="思考强度" hidden aria-hidden="true">
@@ -1174,7 +1203,7 @@
           </button>
           <button type="button" id="micBtn" class="codex-composer-icon" data-tip="语音输入" aria-label="语音输入"></button>
           <button type="button" id="sendBtn" class="codex-send" data-tip="发送" aria-label="发送" disabled>
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M7.2 1.7a.9.9 0 0 1 1.6 0l5.7 11.9a.7.7 0 0 1-.9.9L8 12l-5.6 2.5a.7.7 0 0 1-.9-.9Z"/></svg>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path class="composer-send-plane" fill="currentColor" stroke="none" d="M7.2 1.7a.9.9 0 0 1 1.6 0l5.7 11.9a.7.7 0 0 1-.9.9L8 12l-5.6 2.5a.7.7 0 0 1-.9-.9Z"/><path class="composer-send-arrow" stroke-width="1.45" d="M8 13V3m-4.5 4.5L8 3l4.5 4.5"/></svg>
           </button>
         </div>
       </div>
@@ -1276,6 +1305,21 @@
     </div>
   </aside>
 
+  <dialog id="accountTrialPrompt" class="modal-card" aria-modal="true" aria-labelledby="accountTrialTitle" aria-describedby="accountTrialDescription">
+    <header class="modal-head">
+      <strong id="accountTrialTitle">Pro 试用资格已就绪</strong>
+      <button type="button" id="accountTrialClose" class="ghost modal-close" aria-label="关闭试用提示">✕</button>
+    </header>
+    <div class="modal-body">
+      <p class="modal-message" id="accountTrialDescription">注册成功！现在可以免费开启 14 天 Pro 试用（每月 1,000 积分，每周最多 500 积分，无需绑卡，到期自动回到 Free）。也可以稍后在定价页或 OwO 桌面端「用量与计费」领取。</p>
+      <p class="modal-message" id="accountTrialStatus" role="status"></p>
+    </div>
+    <footer class="modal-foot">
+      <button type="button" id="accountTrialLater" class="ghost" autofocus>暂不需要</button>
+      <button type="button" id="accountTrialStart" class="primary">开始 14 天 Pro 试用</button>
+    </footer>
+  </dialog>
+
   <!-- 通用模态框：自定义模型 / 确认对话 / 清空数据（替代 alert/confirm/prompt） -->
   <div id="modalRoot" class="modal-root hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-mask" id="modalMask"></div>
@@ -1303,7 +1347,8 @@
   <link rel="stylesheet" href="frontend-visual-system.css?v=20261130-2">
   <link rel="stylesheet" href="model-picker.css">
   <link rel="stylesheet" href="work-composer.css">
-  <link rel="stylesheet" href="task-center.css?v=20261122-3">
+  <link rel="stylesheet" href="task-center.css?v=20261130-1">
+  <link rel="stylesheet" href="usage-panel.css">
   <script>
     // API 基址：留空 = 同源（页面由核心服务在 `/` 静态托管，同源即正确）。
     //
@@ -1422,6 +1467,7 @@
   <script src="core/settings-search.js"></script>
   <script src="core/media-profiles-settings.js"></script>
   <script src="core/ime-settings.js"></script>
+  <script src="views/usage-panel.view.js"></script>
   <script src="app.js"></script>
   <script src="core/prompt-enhance-settings.js"></script>
   <script src="core/prompt-polish-ui.js"></script>

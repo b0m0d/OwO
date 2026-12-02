@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F6F5F2">
+  <title>套餐与定价 · OwO Agent</title>
+  <meta name="description" content="比较 OwO Agent 的 Free、Pro 和 Ultra 套餐，了解每周和每月积分额度、模型扣点规则。可在网页或 OwO 桌面端开启 14 天 Pro 试用。">
+  <link rel="canonical" href="https://owo.dafeiyu.homes/pricing/">
+  <link rel="icon" href="/assets/img/icon-32.png" type="image/png">
+  <link rel="stylesheet" href="/assets/css/tokens.css?v=20261130r2">
+  <link rel="stylesheet" href="/assets/css/base.css?v=20261130r2">
+  <link rel="stylesheet" href="/assets/css/pricing.css?v=20261202">
+  <script src="/assets/js/app.js?v=20261130r2" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#pricing-main">跳到套餐定价</a>
+  <header class="site-header" id="siteHeader">
+    <div class="wrap nav-in">
+      <a class="brand" href="/" aria-label="OwO Agent 首页">
+        <img class="logo" src="/assets/img/owo-logo.svg" width="44" height="25" alt="">
+        <span class="wordmark">OwO <span>Agent</span></span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="/">首页</a>
+        <a href="/agent.html">OwOBot 专题</a>
+        <a href="/workflows.html">工作流专题</a>
+        <a href="/pricing/" aria-current="page">定价</a>
+      </nav>
+      <div class="nav-cta">
+        <a class="btn btn-ghost btn-sm" href="/account/">我的账号</a>
+        <button class="menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="mobileMenu" aria-label="打开导航">
+          <span></span><span></span>
+        </button>
+      </div>
+    </div>
+    <nav class="mobile-menu" id="mobileMenu" hidden aria-label="移动导航">
+      <a href="/">首页</a>
+      <a href="/agent.html">OwOBot 专题</a>
+      <a href="/workflows.html">工作流专题</a>
+      <a href="/pricing/" aria-current="page">定价</a>
+    </nav>
+  </header>
+
+  <main id="pricing-main" class="pricing-main">
+    <section class="pricing-hero" aria-labelledby="pricing-title">
+      <div class="pricing-wrap">
+        <h1 id="pricing-title">从免费开始，<br>Pro <span>每月 $10</span></h1>
+        <p>根据工作量选择积分额度。用同一个 OwO 账号，在官网查看套餐，在桌面端追踪用量。</p>
+        <div class="pricing-hero-actions">
+          <a class="btn btn-primary" href="/account/?mode=register&amp;trial=pro#account-plan">领取 14 天 Pro 试用</a>
+          <a class="btn btn-ghost" href="#compare">比较套餐</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="pricing-wrap pricing-plans" aria-label="套餐">
+      <article class="pricing-card">
+        <header>
+          <h2>Free</h2>
+          <p>适合初次体验和轻量任务</p>
+        </header>
+        <p class="pricing-amount"><strong>$0</strong><span>免费</span></p>
+        <dl>
+          <div><dt>每月积分</dt><dd>100</dd></div>
+          <div><dt>每周上限</dt><dd>50</dd></div>
+        </dl>
+        <a class="btn btn-ghost" href="/account/?mode=register">免费开始</a>
+      </article>
+      <article class="pricing-card pricing-card--pro">
+        <header>
+          <h2>Pro</h2>
+          <p>适合每天交付任务的个人</p>
+        </header>
+        <p class="pricing-amount"><strong>$10</strong><span>／月</span></p>
+        <dl>
+          <div><dt>每月积分</dt><dd>1,000</dd></div>
+          <div><dt>每周上限</dt><dd>500</dd></div>
+        </dl>
+        <a class="btn btn-primary" href="/account/?mode=register&amp;trial=pro#account-plan">开始 14 天 Pro 试用</a>
+        <button class="pricing-card-note" type="button" disabled>Pro 订阅即将开放</button>
+      </article>
+      <article class="pricing-card">
+        <header>
+          <h2>Ultra</h2>
+          <p>适合长任务和高频工作流</p>
+        </header>
+        <p class="pricing-amount"><strong>$30</strong><span>／月</span></p>
+        <dl>
+          <div><dt>每月积分</dt><dd>3,000</dd></div>
+          <div><dt>每周上限</dt><dd>1,500</dd></div>
+        </dl>
+        <button class="btn btn-ghost" type="button" disabled>Ultra 订阅即将开放</button>
+      </article>
+    </section>
+
+    <section class="pricing-wrap pricing-shared" aria-labelledby="pricing-shared-title">
+      <h2 id="pricing-shared-title">所有套餐都包含</h2>
+      <dl>
+        <div><dt>桌面工作台</dt><dd>在同一个工作台里处理会话、文件和项目。</dd></div>
+        <div><dt>数字员工与工作流</dt><dd>为任务配置角色、工具和执行步骤。</dd></div>
+        <div><dt>自带模型密钥</dt><dd>兼容自己的模型服务，用量由服务商计费。</dd></div>
+      </dl>
+    </section>
+
+    <section class="pricing-wrap pricing-section" id="compare" aria-labelledby="compare-title">
+      <div class="pricing-section-heading">
+        <h2 id="compare-title">比较套餐</h2>
+        <p>每周和每月额度同时生效。北京时间每周一 00:00 重置周额度，每月 1 日 00:00 重置月额度。</p>
+      </div>
+      <div class="pricing-table-box" tabindex="0" role="region" aria-labelledby="compare-title">
+        <table class="pricing-table pricing-table--plans">
+          <thead><tr><th scope="col">权益</th><th scope="col">Free</th><th scope="col">Pro</th><th scope="col">Ultra</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">月费</th><td>$0</td><td>$10</td><td>$30</td></tr>
+            <tr><th scope="row">每月积分</th><td>100</td><td>1,000</td><td>3,000</td></tr>
+            <tr><th scope="row">每周上限</th><td>50</td><td>500</td><td>1,500</td></tr>
+            <tr><th scope="row">Pro 免费试用</th><td>可在网页或桌面端领取</td><td>14 天</td><td>—</td></tr>
+            <tr><th scope="row">查看积分和用量</th><td>支持</td><td>支持</td><td>支持</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="pricing-wrap pricing-section" id="credits" aria-labelledby="credits-title">
+      <div class="pricing-section-heading">
+        <h2 id="credits-title">积分如何计算</h2>
+        <p>输入、缓存命中和输出 Token 的权重分别是 1、0.1 和 4。每 10,000 加权 Token 对应 1 基础积分，再按模型和时段倍率结算，单次最少扣 0.01 积分。</p>
+      </div>
+      <div class="pricing-table-box" tabindex="0" role="region" aria-labelledby="credits-title">
+        <table class="pricing-table pricing-table--models">
+          <thead><tr><th scope="col">模型</th><th scope="col">低峰倍率</th><th scope="col">高峰倍率</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">DeepSeek V4.1 Flash Economy</th><td>0.10×</td><td>0.20×</td></tr>
+            <tr><th scope="row">DeepSeek V4.1 Flash</th><td>0.15×</td><td>0.30×</td></tr>
+            <tr><th scope="row">Kimi 3.1 Pro</th><td>1.00×</td><td>1.00×</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="pricing-table-note">DeepSeek 高峰为周一至周五 09:00–12:00、14:00–18:00（北京时间，中国节假日除外）。其余时段为低峰。</p>
+    </section>
+
+    <section class="pricing-wrap pricing-section pricing-faq" aria-labelledby="pricing-faq-title">
+      <div class="pricing-section-heading">
+        <h2 id="pricing-faq-title">常见问题</h2>
+      </div>
+      <div class="pricing-faq-items">
+        <details>
+          <summary>如何开启 Pro 试用？</summary>
+          <p>验证邮箱并注册后，可通过定价页的试用入口或 OwO 桌面端「用量与计费」开启试用。每个账号限一次，开启成功后开始计时，到期自动回到 Free。</p>
+        </details>
+        <details>
+          <summary>试用结束会自动扣费吗？</summary>
+          <p>试用无需支付信息，到期会自动回到 Free。Pro 和 Ultra 的付费订阅即将开放。</p>
+        </details>
+        <details>
+          <summary>试用期间有多少积分？</summary>
+          <p>试用使用 Pro 额度，每月 1,000 积分，每周最多使用 500 积分。</p>
+        </details>
+        <details>
+          <summary>周额度和月额度什么时候重置？</summary>
+          <p>北京时间每周一 00:00 重置周额度，每月 1 日 00:00 重置月额度。两个周期各自计算，未用额度在对应周期结束时失效。</p>
+        </details>
+        <details>
+          <summary>在哪里查看积分和 Token 用量？</summary>
+          <p>打开 OwO 桌面端的「设置 → 用量与计费」即可查看积分额度、用量趋势和本机 Token 诊断。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer pricing-footer">
+    <div class="pricing-wrap foot-bottom">
+      <span>© 2026 OwO Agent</span>
+      <div class="foot-bottom__links">
+        <a href="/account/">我的账号</a>
+        <a href="/#trust">安全边界</a>
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2026069738号-1</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

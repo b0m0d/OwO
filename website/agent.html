@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F5F2">
+<title>OwOBot 数字员工与团队交付体系 — OwO Agent</title>
+<meta name="description" content="深入了解 OwOBot 数字员工体系：按岗位配置独立模型、专属 Skill 与知识库，支持 1v1 私聊直派、主群讨论与自定义项目分组群聊，经组长统筹拆解、组员暂存与独立审查把关后安全落盘。">
+<link rel="canonical" href="https://owo.dafeiyu.homes/agent.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="OwOBot 数字员工与团队交付体系 — OwO Agent">
+<meta property="og:description" content="把大模型装配成职责分明的数字员工，把项目群聊升级为有组长统筹、有版本暂存、有独立审查的交付团队。">
+<meta property="og:url" content="https://owo.dafeiyu.homes/agent.html">
+<meta property="og:image" content="assets/img/icon-512.png">
+<link rel="icon" type="image/svg+xml" href="assets/img/owo-icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/img/icon-32.png">
+<link rel="apple-touch-icon" href="assets/img/icon-180.png">
+<link rel="preload" href="assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/jetbrains-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/tokens.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/base.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/hero.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/sections.css?v=20261130r2">
+<link rel="stylesheet" href="assets/css/pages.css?v=20261130r2">
+</head>
+<body>
+
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="g-ink" x1="0" y1="0" x2="800" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E1A36"/><stop offset=".55" stop-color="#2A2450"/><stop offset="1" stop-color="#211C3D"/>
+    </linearGradient>
+    <linearGradient id="g-orb" x1="20" y1="300" x2="645" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#BDB4F5" stop-opacity=".45"/><stop offset="1" stop-color="#8676EE"/>
+    </linearGradient>
+    <linearGradient id="g-bar" x1="360" y1="278" x2="640" y2="206" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3A3080"/><stop offset="1" stop-color="#7663EC"/>
+    </linearGradient>
+    <symbol id="logo" viewBox="0 0 800 440">
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <g stroke="url(#g-ink)">
+          <circle cx="158" cy="160" r="42" stroke-width="34"/><circle cx="715" cy="160" r="42" stroke-width="34"/>
+          <path d="M198 186 L272 222" stroke-width="34"/>
+          <path d="M150 206 C164 282 188 366 244 366 C316 366 372 44 424 44 C462 44 480 150 492 212" stroke-width="36"/>
+          <path d="M506 288 C522 336 548 372 588 372 C638 372 676 288 704 204" stroke-width="36"/>
+        </g>
+        <path d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278" stroke="url(#g-orb)" stroke-width="24"/>
+        <path d="M360 278 C460 250 560 228 640 206" stroke="url(#g-bar)" stroke-width="24"/>
+      </g>
+      <path fill="#5145C8" d="M590 14 C596 44 604 52 632 58 C604 64 596 72 590 102 C584 72 576 64 548 58 C576 52 584 44 590 14Z"/>
+    </symbol>
+    <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v9M4 8l4 4 4-4M3 14h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.4" y="5.4" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.6 5.4V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5.1A1.5 1.5 0 0 0 4 10.6h1.4" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+  </defs>
+</svg>
+
+<a class="skip-link" href="#main">跳到主要内容</a>
+<div class="scroll-progress" aria-hidden="true"><span id="scroll-progress"></span></div>
+
+<header class="site-header" id="siteHeader">
+  <div class="wrap nav-in">
+    <a class="brand" href="index.html" aria-label="返回 OwO Agent 首页">
+      <svg class="logo logo-draw" viewBox="0 0 800 440" aria-hidden="true">
+        <g class="lg-k">
+          <circle class="lg-n lg-n1" cx="158" cy="160" r="42" pathLength="1"/>
+          <path class="lg-arm" d="M198 186 L272 222" pathLength="1"/>
+          <path class="lg-w lg-w1" d="M150 206 C164 282 188 366 244 366 C316 366 372 44 424 44 C462 44 480 150 492 212" pathLength="1"/>
+          <path class="lg-w lg-w2" d="M506 288 C522 336 548 372 588 372 C638 372 676 288 704 204" pathLength="1"/>
+          <circle class="lg-n lg-n2" cx="715" cy="160" r="42" pathLength="1"/>
+        </g>
+        <path class="lg-orbit" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278" pathLength="1"/>
+        <path class="lg-bar" d="M360 278 C460 250 560 228 640 206" pathLength="1"/>
+        <path class="lg-sweep" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278 C460 250 560 228 640 206" pathLength="1"/>
+        <path class="lg-star" d="M590 14 C596 44 604 52 632 58 C604 64 596 72 590 102 C584 72 576 64 548 58 C576 52 584 44 590 14Z"/>
+      </svg>
+      <span class="wordmark">OwO <span>Agent</span></span>
+    </a>
+
+    <nav class="nav-links" aria-label="主导航">
+      <a href="index.html">首页</a>
+      <a data-spy="channels" href="#channels">私聊与群聊</a>
+      <a data-spy="permissions" href="#permissions">权限隔离</a>
+      <a data-spy="models" href="#models">模型混编</a>
+      <a data-spy="state-machine" href="#state-machine">交付状态机</a>
+      <a href="agent.html" aria-current="page">OwOBot 专题</a>
+      <a href="workflows.html">工作流专题</a>
+      <a href="/pricing/">定价</a>
+    </nav>
+
+    <div class="nav-cta">
+      <a class="btn btn-ghost btn-sm" href="/account/">登录</a>
+      <a class="nav-gh" href="https://github.com/b0m0d/OwO" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/b0m0d/OwO/releases" target="_blank" rel="noopener">
+        <span>下载</span><svg aria-hidden="true"><use href="#i-down"/></svg>
+      </a>
+      <button class="menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="mobileMenu" aria-label="打开导航">
+        <span></span><span></span>
+      </button>
+    </div>
+  </div>
+
+  <nav class="mobile-menu" id="mobileMenu" hidden aria-label="移动导航">
+    <a href="index.html">返回官网首页 <span>←</span></a>
+    <a href="#channels">1v1 私聊与项目群聊 <span>01</span></a>
+    <a href="#permissions">角色工具白名单矩阵 <span>02</span></a>
+    <a href="#models">多服务商模型混编 <span>03</span></a>
+    <a href="#state-machine">7 态交付审批状态机 <span>04</span></a>
+    <a href="workflows.html">智能执行与工作流专题 <span>↗</span></a>
+    <a href="/pricing/">套餐与定价 <span>↗</span></a>
+  </nav>
+</header>
+
+<main id="main">
+
+<!-- ============================================================ SUBHERO -->
+<section class="subhero">
+  <div class="hero-orbits" aria-hidden="true"><i></i><i></i></div>
+  <div class="wrap subhero-grid">
+    <div>
+      <p class="pill" data-in style="--d:.08s"><i class="dot-live"></i><em>OWOBOT</em><span>·</span>数字员工与团队交付体系</p>
+      <h1 data-in style="--d:.18s">
+        <span class="h1-soft">把模型装配成数字员工，</span>
+        <span class="h1-strong">把群聊升级为交付团队。</span>
+      </h1>
+      <p class="lead" data-in style="--d:.30s">
+        每位 Bot 拥有独立模型绑定、专属 Skill 与参考知识库；每次协作严格遵循<strong>组长拆解派单 → 组员暂存版本 → 独立审查把关 → 人工批准落盘</strong>的工程秩序。
+      </p>
+      <div class="hero-actions" data-in style="--d:.42s" style="margin-top:30px">
+        <a class="btn btn-primary" href="#channels"><span>查看组织与频道形态</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-ghost" href="index.html#owobot"><span>体验数字员工配置器</span></a>
+      </div>
+    </div>
+
+    <div class="orbital-stage" data-tilt data-in style="--d:.24s" aria-label="6 款原生 BotMark 外观阵列">
+      <div class="orbital-stage__rings" aria-hidden="true"><i></i><i></i></div>
+      <div style="position:relative;z-index:1;display:flex;justify-content:space-between;align-items:center">
+        <span class="mono" style="color:var(--mute)">OWOBOT · NATIVE PERSONAS</span>
+        <span class="badge badge--ok">6 款几何徽标</span>
+      </div>
+      <div class="persona-mini-grid">
+        <div class="persona-tile"><div class="persona-tile__head"><span class="bot-mark" data-style="sky"><span></span></span><strong>晴空 Sky</strong></div><p>默认组长标识 · 统筹与拆解</p></div>
+        <div class="persona-tile"><div class="persona-tile__head"><span class="bot-mark" data-style="ember"><span></span></span><strong>余烬 Ember</strong></div><p>默认执行员 · 产出与暂存</p></div>
+        <div class="persona-tile"><div class="persona-tile__head"><span class="bot-mark" data-style="grove"><span></span></span><strong>松林 Grove</strong></div><p>默认评审员 · 独立核验</p></div>
+        <div class="persona-tile"><div class="persona-tile__head"><span class="bot-mark" data-style="tide"><span></span></span><strong>潮汐 Tide</strong></div><p>自定义专员 · 契约与检索</p></div>
+        <div class="persona-tile"><div class="persona-tile__head"><span class="bot-mark" data-style="bloom"><span></span></span><strong>曙光 Bloom</strong></div><p>自定义专员 · 文档与整理</p></div>
+        <div class="persona-tile"><div class="persona-tile__head"><span class="bot-mark" data-style="mist"><span></span></span><strong>雾银 Mist</strong></div><p>自定义专员 · 巡检与归档</p></div>
+      </div>
+      <div style="position:relative;z-index:1;display:flex;justify-content:space-between;font-size:11.5px;color:var(--mute)">
+        <span>支持自定义名称、职责、专属 Skill 与知识库</span>
+        <span class="mono">GroupMark 自动组合</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 01 CHANNELS -->
+<section class="section" id="channels" aria-labelledby="chanTitle" style="background:linear-gradient(var(--bg),var(--bg-2) 55%,var(--bg))">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>01</span>三种协作频道形态</p>
+        <h2 id="chanTitle" data-reveal>从单兵 1v1 私聊直派，<br>到分工严密的项目子群。</h2>
+      </div>
+      <p class="sub" data-reveal>小问题无需兴师动众拉群；大任务无需手动在窗口间粘贴传话。OwOBot 在同一侧栏下提供三类持久化频道。</p>
+    </div>
+
+    <div class="card" data-reveal style="overflow:hidden">
+      <div class="channel-tabs" role="tablist" aria-label="切换协作频道模式">
+        <button class="channel-tab" role="tab" type="button" aria-selected="true" data-ctab="0">
+          <strong>01 · 1v1 数字员工私聊（dm）</strong>
+          <span>直派直回、无组长中转，适合单点检索与快速咨询</span>
+        </button>
+        <button class="channel-tab" role="tab" type="button" aria-selected="false" data-ctab="1">
+          <strong>02 · 主群 · 全体成员（main）</strong>
+          <span>自动汇聚项目全部内置与自定义 Bot，开箱即用</span>
+        </button>
+        <button class="channel-tab" role="tab" type="button" aria-selected="false" data-ctab="2">
+          <strong>03 · 自定义子群与分组工作台</strong>
+          <span>自选成员、指定组长与审查员、沉淀长期组记忆</span>
+        </button>
+      </div>
+
+      <div class="channel-pane" data-cpane="0">
+        <div>
+          <span class="badge badge--info" style="margin-bottom:12px">DirectChatHeader · 单实例持久线程</span>
+          <h3 style="font-size:22px;font-weight:650;margin-bottom:12px">直接对话特定领域的数字员工</h3>
+          <p style="color:var(--ink-2);line-height:1.8;margin-bottom:16px">
+            点击侧栏「项目 Bot 私聊」中的任一成员，即进入与该 Bot 绑定的唯一持久私聊会话。消息直达该 Bot，自动挂载其独立模型、工作职责、专属 Skill 与专属知识库。
+          </p>
+          <ul style="display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--ink)">
+            <li>✓ 顶栏实时展示 <code>私聊 · &lt;绑定模型名&gt;</code> 与回复状态</li>
+            <li>✓ 项目模式下具备只读代码与符号检索能力（<code>read_file / grep / find_symbol</code>）</li>
+            <li>✓ 严禁绕过审查员直接改写磁盘，确保单聊快而不乱</li>
+          </ul>
+        </div>
+        <div class="p-card p-card--focus">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--line)">
+            <span style="display:inline-flex;align-items:center;gap:10px">
+              <span class="bot-mark" data-style="tide" style="--mark-size:32px"><span></span></span>
+              <span><b style="display:block;font-size:13.5px">契约架构师</b><small style="font-size:11.5px;color:var(--mute)">私聊 · DeepSeek V4.1</small></span>
+            </span>
+            <span class="badge badge--ok">正在回复</span>
+          </div>
+          <p style="font-size:13px;color:var(--ink-2);line-height:1.7">
+            “已查阅 <code>gateway/crates/owo-intent-gateway</code> 与契约定义：配对授权默认有效期为 1 小时，且强制校验命名管道对端进程身份。”
+          </p>
+        </div>
+      </div>
+
+      <div class="channel-pane" data-cpane="1" hidden>
+        <div>
+          <span class="badge badge--ok" style="margin-bottom:12px">主群 · 默认全员协同</span>
+          <h3 style="font-size:22px;font-weight:650;margin-bottom:12px">选定文件夹即可开跑的项目总群</h3>
+          <p style="color:var(--ink-2);line-height:1.8;margin-bottom:16px">
+            发起「新建协作任务」时，系统自动初始化内置组长、执行员、评审员，并将你在项目中新建的所有自定义 Bot 自动纳入主群名册。
+          </p>
+          <ul style="display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--ink)">
+            <li>✓ 不加 <code>@</code> 发消息默认由组长接单统筹；支持 <code>@某位Bot</code> 直接点名发言</li>
+            <li>✓ 所有底层角色回合自动折叠归档至工作台「OwOBot 协作」分组</li>
+          </ul>
+        </div>
+        <div class="p-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <strong style="font-size:14px">主群成员（自动同步新增 Bot）</strong>
+            <span class="chip">全体成员 · 默认由组长统筹</span>
+          </div>
+          <p style="font:12.5px/1.85 var(--mono);color:var(--ink-2)">
+            • 组长（内置 · 统筹拆解）<br>
+            • 执行员（内置 · 暂存交付）<br>
+            • 评审员（内置 · 独立把关）<br>
+            • 契约架构师（自定义 · 新建后自动入群）
+          </p>
+        </div>
+      </div>
+
+      <div class="channel-pane" data-cpane="2" hidden>
+        <div>
+          <span class="badge badge--warn" style="margin-bottom:12px">GroupChatDetails &amp; TeamStudio</span>
+          <h3 style="font-size:22px;font-weight:650;margin-bottom:12px">按专项组建长期团队，固化职责与组记忆</h3>
+          <p style="color:var(--ink-2);line-height:1.8;margin-bottom:16px">
+            既可在侧栏点击「新建群聊」弹窗配置，也可打开全屏三栏<strong>「Bot 分组工作台（TeamStudio）」</strong>统一管理多支专项队伍并一键把目标「交给组长」。
+          </p>
+          <ul style="display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--ink)">
+            <li>✓ 独立指定本群组长与审查员（前后端强校验二者不可为同一 Bot）</li>
+            <li>✓ 配备 <code>revision</code> 乐观锁，并发冲突时提示「加载最新设置」防覆盖</li>
+          </ul>
+        </div>
+        <div class="p-card p-card--focus">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <strong style="font-size:14px">Bot 分组工作台 · TeamStudio</strong>
+            <span class="badge badge--info">交给组长 ↗</span>
+          </div>
+          <p style="font:12.5px/1.8 var(--mono);color:var(--ink-2)">
+            分组名称：文档与发布合规组<br>
+            组长：组长（Kimi K3.1 Pro）<br>
+            审查员：评审员（Claude Sonnet）<br>
+            执行组员：发布文档官（DeepSeek V4.1）<br>
+            组记忆：对外更新日志须核对 capabilities.rs 成熟度标签。
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 02 PERMISSIONS -->
+<section class="section" id="permissions" aria-labelledby="permTitle">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>02</span>角色权限硬隔离</p>
+        <h2 id="permTitle" data-reveal>每回合从空注册表重建工具集，<br>权限由服务端强制执行。</h2>
+      </div>
+      <p class="sub" data-reveal>每次角色发言时，Rust 核心从 <code>ToolRegistry::empty()</code> 重新挂载该身份专属工具，越权调用在运行期直接不存在。</p>
+    </div>
+
+    <div class="perm-table-wrap" data-reveal>
+      <table class="perm-table">
+        <thead>
+          <tr>
+            <th>协作身份 / 模式</th>
+            <th>允许的项目检索工具</th>
+            <th>专属协作与交付工具</th>
+            <th>硬性安全边界与防作弊约束</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>组长（Lead）</strong></td>
+            <td><code>read_file</code> <code>list_dir</code> <code>search_files</code></td>
+            <td><code>owobot_delegate</code> <code>owobot_read_delivery</code></td>
+            <td>单回合最多派单 2 人、不可重复派同一人、总深度 &lt; 3 层；无直接暂存或写盘工具</td>
+          </tr>
+          <tr>
+            <td><strong>执行员 / 组员（Worker）</strong></td>
+            <td><code>read_file</code> <code>list_dir</code> <code>search_files</code> <code>grep</code> <code>find_symbol</code></td>
+            <td><code>owobot_stage_delivery</code> <code>owobot_read_delivery</code></td>
+            <td>仅能向 CAS 暂存 UTF-8 文本修订集（单版 ≤ 12 文件 / 256 KiB），无权直写磁盘或跑命令</td>
+          </tr>
+          <tr>
+            <td><strong>评审员 / 审查员（Reviewer）</strong></td>
+            <td><code>read_file</code> <code>list_dir</code> <code>search_files</code> <code>grep</code></td>
+            <td><code>owobot_read_delivery</code> <code>owobot_review_delivery</code></td>
+            <td>严禁自产自审（若暂存提交者与审查者同 ID，服务端直接返回 HTTP 409 拦截）</td>
+          </tr>
+          <tr>
+            <td><strong>普通聊天模式（无工作区）</strong></td>
+            <td>物理隔离空目录（不挂载本地项目工具）</td>
+            <td><code>web_search</code> <code>web_fetch</code> <code>ask_user</code></td>
+            <td>日常轻聊与本地代码目录彻底隔离，零误触项目文件风险</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 03 MODELS -->
+<section class="section" id="models" aria-labelledby="modelsTitle" style="background:var(--bg-2)">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>03</span>多服务商模型混编</p>
+        <h2 id="modelsTitle" data-reveal>让最合适的模型，<br>坐上最匹配的岗位。</h2>
+      </div>
+      <p class="sub" data-reveal>在「设置 → 模型配置」一次接入自有服务商或本地模型，即可在同一项目群内实现跨模型协同接力。</p>
+    </div>
+
+    <div class="bento-2col" data-reveal>
+      <article class="card">
+        <span class="badge badge--info" style="width:fit-content">11 类服务商预设即配即用</span>
+        <h3>云端前沿大模型与本地私有模型同台配合</h3>
+        <p>支持火山方舟、DeepSeek、月之暗面 Kimi、智谱 BigModel、阿里 DashScope、硅基流动、OpenAI、OpenRouter、Anthropic 兼容端点，以及本地 <code>Ollama</code> 与 <code>vLLM</code>。</p>
+      </article>
+
+      <article class="card">
+        <span class="badge badge--ok" style="width:fit-content">凭据引用隔离 + 失效平滑降级</span>
+        <h3>零明文密钥暴露，模型离线不卡群</h3>
+        <p>模型密钥由主进程经系统 <code>safeStorage</code> 加密保管，协作侧车仅持脱敏环境变量引用；若某 Bot 绑定的模型临时不可用，自动回退至主页默认模型并清晰提示。</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 04 7-STATE MACHINE -->
+<section class="section" id="state-machine" aria-labelledby="smTitle">
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <p class="kicker" data-reveal><span>04</span>交付与审批状态机</p>
+        <h2 id="smTitle" data-reveal>7 态交付状态流转，<br>每一步都清晰可查。</h2>
+      </div>
+      <p class="sub" data-reveal>点击下方状态胶囊，查看右侧「产物与审批（DeliveryPanel）」在各阶段的真实触发条件与允许操作。</p>
+    </div>
+
+    <div class="state-explorer" data-reveal>
+      <div class="state-pills" role="tablist" aria-label="选择交付状态">
+        <button class="state-pill-btn" role="tab" type="button" aria-selected="true" data-sm="working">待交付 <code>working</code></button>
+        <button class="state-pill-btn" role="tab" type="button" aria-selected="false" data-sm="staged">待评审 <code>staged</code></button>
+        <button class="state-pill-btn" role="tab" type="button" aria-selected="false" data-sm="changesRequested">需修改 <code>changesRequested</code></button>
+        <button class="state-pill-btn" role="tab" type="button" aria-selected="false" data-sm="reviewed">待用户批准 <code>reviewed</code></button>
+        <button class="state-pill-btn" role="tab" type="button" aria-selected="false" data-sm="applying">应用中断 <code>applying</code></button>
+        <button class="state-pill-btn" role="tab" type="button" aria-selected="false" data-sm="applied">已应用 <code>applied</code></button>
+        <button class="state-pill-btn" role="tab" type="button" aria-selected="false" data-sm="rejected">已拒绝 <code>rejected</code></button>
+      </div>
+
+      <div class="card state-detail-card" id="smDetailCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <strong id="smTitleText" style="font-size:18px">待交付（working）</strong>
+          <span class="badge badge--info" id="smCodeBadge">revision = 0</span>
+        </div>
+        <p id="smDescText" style="font-size:14px;color:var(--ink-2);line-height:1.8;margin-bottom:14px">
+          组长已通过 owobot_delegate 派发任务，右侧面板标题显示为「派单记录」，实时列出已接单的组员名称与派单编号前 8 位，等待组员提交首个暂存版本。
+        </p>
+        <div style="padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--ink)">
+          <strong>当前用户可执行操作：</strong><span id="smActionText">查看接单进度，或随时中止当前执行回合。</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ CLOSING -->
+<section class="final" id="download" aria-labelledby="dlTitle">
+  <div class="final-orbits" aria-hidden="true"><i></i><i></i></div>
+  <div class="wrap final-in">
+    <svg class="logo logo-final" id="final-logo" viewBox="0 0 800 440" aria-hidden="true">
+      <g class="lg-k">
+        <circle class="lg-n lg-n1" cx="158" cy="160" r="42" pathLength="1"/>
+        <path class="lg-arm" d="M198 186 L272 222" pathLength="1"/>
+        <path class="lg-w lg-w1" d="M150 206 C164 282 188 366 244 366 C316 366 372 44 424 44 C462 44 480 150 492 212" pathLength="1"/>
+        <path class="lg-w lg-w2" d="M506 288 C522 336 548 372 588 372 C638 372 676 288 704 204" pathLength="1"/>
+        <circle class="lg-n lg-n2" cx="715" cy="160" r="42" pathLength="1"/>
+      </g>
+      <path class="lg-orbit" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278" pathLength="1"/>
+      <path class="lg-bar" d="M360 278 C460 250 560 228 640 206" pathLength="1"/>
+      <path class="lg-sweep" d="M190 254 C90 268 18 286 30 306 C46 330 210 320 360 278 C460 250 560 228 640 206" pathLength="1"/>
+      <path class="lg-star" d="M590 14 C596 44 604 52 632 58 C604 64 596 72 590 102 C584 72 576 64 548 58 C576 52 584 44 590 14Z"/>
+    </svg>
+
+    <h2 id="dlTitle" data-reveal>在桌面上组建你的第一支数字员工团队。</h2>
+    <p class="sub" data-reveal>下载 OwO Agent，连接常用模型，立即体验从 1v1 私聊到项目群聊审查交付的完整工作流。</p>
+    <div class="final-actions" data-reveal>
+      <a class="btn btn-primary" href="https://github.com/b0m0d/OwO/releases" target="_blank" rel="noopener">
+        <span>下载 Windows 版</span><svg aria-hidden="true"><use href="#i-down"/></svg>
+      </a>
+      <a class="btn btn-ghost" href="workflows.html">
+        <span>继续了解智能执行与工作流</span><svg aria-hidden="true"><use href="#i-arrow"/></svg>
+      </a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot-bottom" style="margin-top:0;padding-top:0;border-top:0">
+      <span>© 2026 OwO Agent · OwOBot 数字员工专题</span>
+      <div class="foot-bottom__links">
+        <a href="index.html">返回首页</a>
+        <a href="workflows.html">工作流专题</a>
+        <a href="/docs">API 网关接入文档</a>
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2026069738号-1</a>
+        <a href="https://github.com/b0m0d/OwO" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/js/app.js?v=20261130r2" defer></script>
+</body>
+</html>
