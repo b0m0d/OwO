@@ -437,10 +437,29 @@ fn blocked_search_query_reason(query: &str) -> Option<String> {
         }
     }
 
-    // 6) Explicit `.patch` / `.diff` artifact lookup in search queries.
+    // 6) Explicit `.patch` / `.diff` artifact lookup in search queries (skipping dotted API
+    //    symbols like `unittest.mock.patch` or `pandas.DataFrame.diff`).
+    let has_vcs_context = words.iter().any(|w| {
+        matches!(
+            *w,
+            "commit"
+                | "commits"
+                | "github"
+                | "gitlab"
+                | "patch"
+                | "diff"
+                | "pr"
+                | "mr"
+                | "pull"
+                | "upstream"
+                | "official"
+                | "revert"
+                | "cherry-pick"
+        )
+    });
     if words
         .iter()
-        .any(|w| (w.ends_with(".patch") || w.ends_with(".diff")) && w.len() > 6)
+        .any(|w| looks_like_patch_or_diff_artifact(w, has_vcs_context))
     {
         return Some("blocked search for .patch/.diff file".to_string());
     }
@@ -452,17 +471,36 @@ fn blocked_search_query_reason(query: &str) -> Option<String> {
         return Some("blocked search for full commit SHA".to_string());
     }
     let has_short_sha = words.iter().any(|w| is_hex_sha(w, 7, 39));
-    let has_vcs_context = words.iter().any(|w| {
-        matches!(
-            *w,
-            "commit" | "commits" | "github" | "gitlab" | "patch" | "diff" | "pr" | "mr" | "revert" | "cherry-pick"
-        )
-    });
     if has_short_sha && has_vcs_context {
         return Some("blocked search for commit SHA".to_string());
     }
 
     None
+}
+
+fn looks_like_patch_or_diff_artifact(token: &str, has_vcs_context: bool) -> bool {
+    let Some(stem) = token
+        .strip_suffix(".patch")
+        .or_else(|| token.strip_suffix(".diff"))
+    else {
+        return false;
+    };
+    if stem.is_empty() {
+        return false;
+    }
+    if stem.contains('/') {
+        return true;
+    }
+    if stem.contains('.') {
+        // Dotted API identifier such as `unittest.mock.patch` or `pandas.dataframe.diff`.
+        return false;
+    }
+    let is_numeric_or_sha =
+        stem.bytes().all(|b| b.is_ascii_digit()) || is_hex_sha(stem, 7, 40);
+    if is_numeric_or_sha {
+        return true;
+    }
+    has_vcs_context && (stem.contains('-') || stem.contains('_'))
 }
 
 fn bare_program(token: &str) -> &str {
@@ -661,6 +699,8 @@ mod tests {
             "a1b2c3d4e5f6789012345678901234567890abcd",
             "github c3e92e5a commit",
             "1234.patch github",
+            "a1b2c3d4.diff",
+            "pull/123.patch",
             "https://github.com/org/repo/pull/99",
         ] {
             let hit = official_fix_lookup_block("web_search", &json!({ "query": query }));
@@ -673,6 +713,8 @@ mod tests {
         for query in [
             "python itertools batched documentation",
             "docs.python.org unittest.mock.patch usage",
+            "requests.patch python docs",
+            "pandas.DataFrame.diff documentation",
             "MDN Array.prototype.flatMap",
             "sqlalchemy session expire_on_commit behavior",
             "rust serde flatten enum tag docs",
