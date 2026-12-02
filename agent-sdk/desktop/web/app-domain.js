@@ -2122,6 +2122,7 @@ function renderSessionHistory(id, history, historyAssets, restoredFacts) {
         bubble &&
         bubble.classList.contains("msg")
       ) {
+        if (message.assistant_turn_usage) attachTurnDuration(bubble, message.assistant_turn_usage);
         lastAssistantBubble = bubble;
         lastAssistantText = storedContent;
       }
@@ -2137,7 +2138,9 @@ function renderSessionHistory(id, history, historyAssets, restoredFacts) {
     const repeatedReply = history.filter(message =>
       message.role === "assistant" && message.content === lastAssistantText && !message.tool_calls?.length
     ).length > 1;
-    if (!repeatedReply) void restoreHistoricalTurnDuration(id, lastAssistantBubble, lastAssistantText, restoredFacts);
+    if (!repeatedReply && !lastAssistantBubble.querySelector(":scope > .turn-duration")) {
+      void restoreHistoricalTurnDuration(id, lastAssistantBubble, lastAssistantText, restoredFacts);
+    }
   }
   renderHistoricalCompletion(id, restoredFacts);
   if (lastRole === "user") {

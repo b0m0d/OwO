@@ -255,7 +255,7 @@
         if (viewTabs) viewTabs.hidden = !measured;
         range.hidden = !measured;
         trend.innerHTML = measured ? renderTrend(data.by_day, esc)
-          : '<p class="sub credit-empty">账号积分用量暂未接入。</p>';
+          : '<p class="sub credit-empty">账号积分用量暂未接入。暂无法查看账号 Token 或实际扣费；下方本机统计不属于账号账单。</p>';
         models.hidden = !measured;
         modelRows.innerHTML = measured ? renderModelUsage(data.by_model, esc) : "";
       } catch {
