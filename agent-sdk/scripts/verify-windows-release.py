@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -88,7 +89,8 @@ def main() -> int:
     size = len(data)
     released_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    notes = [line.strip() for line in args.notes.split("|") if line.strip()] if args.notes.strip() else list(DEFAULT_NOTES)
+    raw_notes = args.notes if args.notes.strip() else os.environ.get("RELEASE_NOTES", "")
+    notes = [line.strip() for line in raw_notes.split("|") if line.strip()] if raw_notes.strip() else list(DEFAULT_NOTES)
     manifest = {
         "version": version,
         "released_at": released_at,

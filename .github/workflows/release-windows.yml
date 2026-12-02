@@ -135,7 +135,7 @@ jobs:
           Write-Host "Packaged EXE: ProductName=$($vi.ProductName) FileVersion=$($vi.FileVersion)"
           if ($vi.FileVersion -ne $version) { throw "FileVersion $($vi.FileVersion) != $version" }
           $outDir = Join-Path $env:RUNNER_TEMP "release-out"
-          python .\scripts\verify-windows-release.py --version $version --dist-dir "dist\electron" --out-dir $outDir --notes "$env:RELEASE_NOTES"
+          python .\scripts\verify-windows-release.py --version $version --dist-dir "dist\electron" --out-dir $outDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows release artifact
