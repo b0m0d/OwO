@@ -1699,25 +1699,26 @@ function appendTaskDraftAction(actions, text) {
 }
 
 function attachTurnDuration(node, stats) {
+  if (!stats || node.querySelector(":scope > .turn-duration")) return;
   const record = window.OwoCompletionRecord;
-  const duration = record.formatTurnDuration(stats?.duration_ms);
-  if (!duration || node.querySelector(":scope > .turn-duration")) return;
+  const duration = record.formatTurnDuration(stats.duration_ms);
   const { lastExecutionModel } = record.fromTurnStats(stats);
   const usage = record.usageFromTurnStats(stats);
-  const facts = [lastExecutionModel, usage?.known ? usage.text : ""].filter(Boolean);
-  const footer = document.createElement(facts.length ? "details" : "p");
+  const footer = document.createElement("details");
   footer.className = "turn-duration";
-  const label = "用时 " + duration;
-  if (facts.length) {
-    const summary = document.createElement("summary");
-    summary.textContent = label;
-    const body = document.createElement("div");
-    body.className = "turn-duration-facts";
-    body.textContent = facts.join(" · ");
-    footer.append(summary, body);
-  } else {
-    footer.textContent = label;
-  }
+  const summary = document.createElement("summary");
+  summary.textContent = [usage.text, duration && "耗时 " + duration].filter(Boolean).join(" · ");
+  const body = document.createElement("div");
+  body.className = "turn-duration-facts";
+  const tokenCount = count => count == null ? "未知" : count.toLocaleString("zh-CN");
+  const facts = [
+    lastExecutionModel,
+    usage.known ? "输入 " + tokenCount(usage.input) + " · 输出 " + tokenCount(usage.output) : "",
+    "缓存 Token 未单独上报",
+    "OwO 积分无可归属的扣费回执",
+  ];
+  body.textContent = facts.filter(Boolean).join(" · ");
+  footer.append(summary, body);
   node.insertBefore(footer, node.querySelector(":scope > .msg-actions"));
 }
 
@@ -5578,6 +5579,7 @@ function formatCount(value) {
   return Number(value).toLocaleString("zh-CN");
 }
 
+let localUsageRevision = 0;
 function formatUsageCost(data) {
   const budget = data?.budget || {};
   const hasPrices = Number(budget.input_price_per_mtok) > 0 && Number(budget.output_price_per_mtok) > 0;
@@ -5589,34 +5591,48 @@ async function refreshUsage() {
   void accountUsageView?.refresh();
   const panel = $("usagePanel");
   if (!panel) return;
-  try {
-    const [data, report] = await Promise.all([
-      api("/usage"),
-      api("/usage/report?days=14").catch(() => null),
-    ]);
-    const usage = data.usage || {};
-    const budget = data.budget || {};
-    const cards = [
-      { label: "累计 Tokens", value: formatCount(usage.total_tokens) },
-      { label: "输入 Tokens", value: formatCount(usage.prompt_tokens) },
-      { label: "输出 Tokens", value: formatCount(usage.completion_tokens) },
-      { label: "累计估算成本", value: formatUsageCost(data) },
-      { label: "Token 预算", value: budget.token_cap != null ? formatCount(budget.token_cap) : "未配置" },
-      { label: "成本预算", value: budget.cost_cap_usd != null ? `$${budget.cost_cap_usd}` : "未配置" },
-    ];
-    const violation = budget.violation
-      ? '<div class="usage-alert">已超出预算上限，新的云端请求会被拒绝</div>'
-      : "";
-    panel.innerHTML =
-      cards
-        .map(
-          (card) =>
-            `<div class="usage-card"><span class="sub">${esc(card.label)}</span><strong>${esc(card.value)}</strong></div>`
-        )
-        .join("") + violation + usageBudgetHtml(data) + usageTrendHtml(report);
-  } catch (error) {
-    panel.innerHTML = `<div class="sub">${esc(friendlyError(error))}</div>`;
-  }
+  const revision = ++localUsageRevision;
+  panel.textContent = "正在读取本机核心用量…";
+  const [current, week, month] = await Promise.allSettled([
+    api("/usage"),
+    api("/usage/report?days=7"),
+    api("/usage/report?days=30"),
+  ]);
+  if (revision !== localUsageRevision) return;
+  const period = (label, result) => {
+    const totals = result.status === "fulfilled" ? result.value?.totals : null;
+    if (!totals || !Number.isSafeInteger(totals.calls) || totals.calls < 0) {
+      return { label, value: "暂不可用", detail: "" };
+    }
+    if (totals.calls === 0) return { label, value: "暂无已记录用量", detail: "" };
+    const total = Number.isSafeInteger(totals.total_tokens) && totals.total_tokens >= 0
+      ? formatCount(totals.total_tokens) + " Tokens" : "用量未知";
+    return {
+      label, value: total,
+      detail: "输入 " + formatCount(totals.prompt_tokens) + " · 输出 " + formatCount(totals.completion_tokens),
+    };
+  };
+  const data = current.status === "fulfilled" ? current.value : null;
+  const usage = data?.usage || {};
+  const budget = data?.budget || {};
+  const cards = [
+    period("近 7 天", week),
+    period("近 30 天", month),
+    ...(data ? [
+      { label: "本机累计 Tokens", value: formatCount(usage.total_tokens) },
+      { label: "本机累计估算成本", value: formatUsageCost(data) },
+      { label: "Token 预算", value: budget.token_cap != null ? formatCount(budget.token_cap) : "未设置" },
+      { label: "成本预算", value: budget.cost_cap_usd != null ? ["$", budget.cost_cap_usd].join("") : "未设置" },
+    ] : []),
+  ];
+  const violation = budget.violation
+    ? '<div class="usage-alert">已超出预算上限，新轮次可能被拒绝</div>' : "";
+  const unavailable = !data ? '<p class="sub">无法读取本机累计用量与预算。</p>' : "";
+  panel.innerHTML = cards.map(card =>
+    '<div class="usage-card"><span class="sub">' + esc(card.label) + '</span><strong>' +
+      esc(card.value) + '</strong>' + (card.detail ? '<span class="sub">' + esc(card.detail) + '</span>' : '') + '</div>'
+  ).join("") + unavailable + violation + (data ? usageBudgetHtml(data) : "") +
+    usageTrendHtml(month.status === "fulfilled" ? month.value : null);
 }
 
 /// 预算进度条：用量相对上限的可视化。未配置上限的维度不画，避免「0% 进度」假象。
@@ -5674,7 +5690,7 @@ function usageTrendHtml(report) {
     })
     .join("");
   return (
-    `<div class="usage-trend" role="img" aria-label="近 14 天 Token 用量趋势">` +
+    `<div class="usage-trend" role="img" aria-label="近 30 天本机 Token 用量趋势">` +
     `<div class="usage-trend-head"><strong>用量趋势</strong><span class="sub">输入/输出 Token 按天堆叠</span></div>` +
     `<div class="usage-trend-chart">${columns}</div>` +
     `</div>`

@@ -939,8 +939,8 @@
                   <h3>积分用量趋势</h3>
                   <label>时间范围
                     <select data-credit-days>
-                      <option value="14">近 14 天</option>
-                      <option value="30">近 30 天</option>
+                      <option value="7">近一周（7 天）</option>
+                      <option value="30">近一月（30 天）</option>
                     </select>
                   </label>
                 </div>
@@ -952,6 +952,7 @@
               </section>
               <details class="usage-local-diagnostics">
                 <summary>本机 Token、成本与预算</summary>
+                <p class="sub">仅统计本机核心记录的用量，不等于 OwO 账号扣费。按最近 7 / 30 天计算，趋势按 UTC 日期归类。</p>
                 <div id="usagePanel" class="usage-grid"><div class="sub">正在读取本机核心用量…</div></div>
               </details>
             </div>

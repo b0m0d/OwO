@@ -42,13 +42,43 @@
       lastCompletionStatus: typeof value.completion_status === "string" ? value.completion_status : "",
       lastCompletionRecord: value.completion_record && typeof value.completion_record === "object" ? value.completion_record : null };
   }
+  const tokens = new Intl.NumberFormat("zh-CN");
+  const count = value => Number.isSafeInteger(value) && value >= 0;
   function usageFromTurnStats(stats) {
     const calls = Array.isArray(stats?.model_calls) ? stats.model_calls : [];
-    if (!calls.length) return null;
-    const known = calls.filter(call => call?.usage && call.usage.total_tokens != null && Number.isFinite(Number(call.usage.total_tokens)));
-    if (!known.length) return { text: "用量未知", known: 0, total: calls.length };
-    const tokens = known.reduce((sum, call) => sum + Number(call.usage.total_tokens), 0);
-    return { text: "已知 " + tokens + " Tokens · 用量覆盖 " + known.length + "/" + calls.length, known: known.length, total: calls.length };
+    const keyed = new Map();
+    const unkeyed = [];
+    for (const call of calls) {
+      const id = typeof call?.request_id === "string" ? call.request_id.trim() : "";
+      if (!id) { unkeyed.push(call); continue; }
+      const key = JSON.stringify([call.model || "", id]);
+      const usage = call.usage;
+      if (!keyed.has(key)) { keyed.set(key, call); continue; }
+      const previous = keyed.get(key);
+      // Conflicting receipts cannot be counted as an exact request result.
+      if (previous?.conflict) continue;
+      if (count(usage?.total_tokens)) {
+        if (!count(previous?.usage?.total_tokens)) keyed.set(key, call);
+        else if (["total_tokens", "prompt_tokens", "completion_tokens"].some(
+          field => previous.usage[field] !== usage[field],
+        )) keyed.set(key, { conflict: true });
+      }
+    }
+    const distinct = [...keyed.values(), ...unkeyed];
+    const known = distinct.filter(call => count(call?.usage?.total_tokens));
+    if (!known.length) return { text: "用量未知", known: 0, total: distinct.length };
+    const exact = known.length === distinct.length;
+    const sum = field => known.every(call => count(call.usage[field]))
+      ? known.reduce((value, call) => value + call.usage[field], 0) : null;
+    const total = sum("total_tokens");
+    return {
+      text: (exact ? "" : "已知 ") + tokens.format(total) + " Tokens"
+        + (exact ? "" : " · 已计量 " + known.length + "/" + distinct.length),
+      known: known.length,
+      total: distinct.length,
+      input: sum("prompt_tokens"),
+      output: sum("completion_tokens"),
+    };
   }
   function formatTurnDuration(durationMs) {
     if (!Number.isFinite(durationMs) || durationMs < 0) return "";
