@@ -152,7 +152,8 @@ test("拖动默认移动窗口，Shift 拖动才旋转 3D 形象", () => {
 test("模型菜单窄窗口默认收起详情，并保留能力和思考强度入口", () => {
   const pickerStyle = readFileSync(join(web, "model-picker.css"), "utf8");
   const pickerView = readFileSync(join(web, "views", "model-picker.view.js"), "utf8");
-  assert.match(pickerStyle, /\[data-layout="compact"\] \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(pickerStyle, /\[data-layout="compact"\] \{[^}]*width: min\(\d+px, calc\(100vw - \d+px\)\)/);
+  assert.match(pickerStyle, /\[data-layout="compact"\] :is\(\.model-picker-browser, \.model-picker-details\) \{[^}]*position: relative;[^}]*width: 100%;/);
   assert.match(pickerView, /model-picker-browser/);
   assert.match(pickerView, /data-model-effort-panel[^>]* hidden>/);
   assert.match(pickerView, /data-model-info aria-expanded="false"/);

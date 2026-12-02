@@ -401,9 +401,9 @@ test("工作区段壳侧回灌：localStorage 为空时也必须显示已选工�
 test("接线：容器与脚本就位、boot 早期挂载、导航事件有接收方", () => {
   assert.match(indexHtml, /<div id="globalStatusBar" class="global-status-bar"/, "主窗口顶部必须有状态条容器");
   assert.match(indexHtml, /<script src="views\/status-bar\.view\.js"><\/script>/, "视图脚本必须被引入");
-  const boot = /async function boot\(\) \{([\s\S]{0,900}?)if \(await needsSetup\(\)\)/.exec(appSource);
+  const boot = /^async function boot\(\) \{([\s\S]*?)^\}/m.exec(appSource);
   assert.ok(boot, "boot 早期段落应可定位");
-  assert.match(boot[1], /initGlobalStatusBar\(\);/, "状态条必须在水合/引导分流之前就位（引导页也要能看出后台态）");
+  assert.match(boot[1], /initGlobalStatusBar\(\);[\s\S]*?if \(await needsSetup\(\)\)/, "状态条必须在水合/引导分流之前就位（引导页也要能看出后台态）");
   assert.match(appSource, /addEventListener\("owo:statusbar-navigate"/, "app.js 必须接收状态条导航事件");
   assert.match(cssSource, /\.owo-status-item:focus-visible/, "键盘焦点样式必须存在（§4.10）");
   assert.match(cssSource, /\.owo-status-item \.owo-status-label \{ display: none; \}/, "860px 窄屏收起标签只留值");

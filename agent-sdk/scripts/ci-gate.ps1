@@ -328,6 +328,12 @@ if (-not $SkipWebTests) {
             $global:LASTEXITCODE = 1
             return
         }
+        $electronDir = Join-Path $root 'desktop\electron'
+        if (-not (Test-Path (Join-Path $electronDir 'node_modules\yauzl\package.json'))) {
+            Invoke-CiLoggedCommand -Exe npm.cmd -Arguments @('ci', '--omit=dev', '--ignore-scripts') `
+                -Cwd $electronDir -TimeoutSec 900 -HeartbeatSec $HeartbeatSec -LogFile $log -Label 'electron-npm-ci'
+            if ($global:LASTEXITCODE -ne 0) { return }
+        }
         Invoke-CiLoggedCommand -Exe node -Arguments (@('--test') + $testFiles) `
             -Cwd $root -TimeoutSec 900 -HeartbeatSec $HeartbeatSec -LogFile $log -Label 'web-tests'
     }
