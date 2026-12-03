@@ -1,0 +1,52 @@
+name: Publish verified OwO 0.1.4 artifact
+on:
+  push:
+    tags: [owo-distribution-v0.1.4]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'b0m0d/OwO' && github.ref == 'refs/tags/owo-distribution-v0.1.4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify the exact passing build and publish its approved draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=b0m0d/OwO
+          commit=4f33f0f3ed3c95c7e8d17c484c14d3d72e11069c
+          name=OwO-Agent-Setup-0.1.4-x64.exe
+          sha=8e13da97797ac44e395b469d01bc3d433ba421abfc888e21cb65a39ff802bd1d
+          sum_sha=a46666086f146a60e26c7da796200797a15c6bde983b2005fd746eed8b5394d5
+          tag="$(gh api "repos/$repo/git/ref/tags/v0.1.4" --jq .object.sha)"
+          test "$tag" = "$commit"
+          for id in 47104338281 47104338195 47104338243; do
+            test "$(gh api "repos/$repo/actions/runs/$id" --jq '.head_sha + ":" + .conclusion')" = "$commit:success"
+          done
+          test "$(gh api "repos/$repo/releases/467789739" --jq '.tag_name + ":" + (.draft|tostring)')" = 'v0.1.4:true'
+          mkdir out
+          gh run download 47104338281 -R "$repo" --name owo-agent-windows-v0.1.4 --dir out
+          cd out
+          printf '%s  %s\n' "$sha" "$name" "$sum_sha" SHA256SUMS.txt | sha256sum --check
+          test "$(stat -c %s "$name")" = 159026094
+          jq -e --arg sha "$sha" --arg name "$name" '.version == "0.1.4" and .size == 159026094 and .sha256 == $sha and .url == ("https://owo.dafeiyu.homes/downloads/" + $name)' latest.json
+          assets="$(gh api "repos/$repo/releases/467789739/assets")"
+          setup="$(jq -c --arg n "$name" '[.[] | select(.name==$n)]' <<< "$assets")"
+          if jq -e 'length == 1 and .[0].id == 827364762 and .[0].state == "starter" and .[0].digest == null' <<< "$setup" >/dev/null; then
+            gh api --method DELETE "repos/$repo/releases/assets/827364762"
+          elif ! jq -e --arg sha "$sha" 'length == 0 or (length == 1 and .[0].state == "uploaded" and .[0].digest == ("sha256:" + $sha))' <<< "$setup" > /dev/null; then
+            echo "Unexpected existing installer asset; not overwriting it."
+            exit 1
+          fi
+          assets="$(gh api "repos/$repo/releases/467789739/assets")"
+          if ! jq -e --arg n "$name" 'any(.[]; .name==$n)' <<< "$assets" >/dev/null; then
+            gh release upload v0.1.4 "$name" -R "$repo"
+          fi
+          assets="$(gh api "repos/$repo/releases/467789739/assets")"
+          jq -e --arg n "$name" --arg sha "$sha" --arg sum "$sum_sha" 'any(.[]; .name==$n and .size==159026094 and .state=="uploaded" and .digest==("sha256:"+$sha)) and any(.[]; .name=="SHA256SUMS.txt" and .state=="uploaded" and .digest==("sha256:"+$sum))' <<< "$assets"
+          gh release edit v0.1.4 -R "$repo" --draft=false --latest
+          gh release view v0.1.4 -R "$repo" --json isDraft,tagName,url
