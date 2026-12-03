@@ -110,7 +110,7 @@ const existing = "legacy@example.test";
 const other = "other@example.test";
 const bearer = token => ({ Authorization: "Bearer " + token });
 
-async function accountFixture(t, timestamp, serveSite = false) {
+async function accountFixture(t, timestamp, serveSite = false, pilot = false) {
   const root = resolve(tmpdir());
   const scratch = mkdtempSync(join(root, "owo-pricing-test-"));
   const database = join(scratch, "accounts.sqlite");
@@ -124,7 +124,13 @@ async function accountFixture(t, timestamp, serveSite = false) {
   const now = () => timestamp;
   const setNow = at => { timestamp = at; };
   const usageToken = randomToken();
-  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken });
+  let usagePilotAccountId;
+  if (pilot) {
+    const seed = new AccountStore(database, now);
+    try { usagePilotAccountId = seed.plan(existing).account_id; }
+    finally { seed.close(); }
+  }
+  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId });
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\LOCAL\\owo-pricing-" + randomToken() : join(scratch, "accounts.sock");
   server.listen(socketPath);
   await once(server, "listening");
@@ -402,4 +408,49 @@ test("concurrent requests reserve both quotas, and settlement, release and expir
   assert.equal(monthly.monthly.used, 100);
   setNow(Date.parse(monthly.monthly.resets_at));
   assert.equal((await authorizeOk("next-month", 1)).reserved_credits, 0.01);
+});
+
+test("a pilot meter is advertised and can settle only for its configured account", async t => {
+  const { get, post, browser, authorize, record } =
+    await accountFixture(t, Date.parse("2026-12-02T02:00:00Z"), false, true);
+  const web = browser(existing);
+  const outside = browser(other);
+  const pilot = await post("trial/start", web);
+  assert.equal(pilot.status, 200);
+  const plan = await pilot.json();
+  assert.equal(plan.metering_enabled, true);
+  assert.equal(plan.monthly.limit, 1000);
+  assert.equal(plan.weekly.limit, 500);
+  const unaffected = await get("plan", outside);
+  assert.equal(unaffected.metering_enabled, false);
+  const estimate = {
+    account_id: plan.account_id, event_id: "pilot-usage", model: flash,
+    max_prompt_tokens: 12_000, max_completion_tokens: 1000,
+  };
+  assert.equal((await authorize({ ...estimate, account_id: unaffected.account_id })).status, 403);
+  assert.equal((await authorize({ ...estimate, model: "custom-model" })).status, 400);
+  const authorized = await authorize(estimate);
+  assert.equal(authorized.status, 201);
+  const { authorization_id } = await authorized.json();
+  const { model, max_prompt_tokens, max_completion_tokens, ...key } = estimate;
+  const usage = { ...key, authorization_id, ...sample };
+  assert.equal((await record({ ...usage, account_id: unaffected.account_id })).status, 403);
+  assert.equal((await record(usage)).status, 201);
+  assert.equal((await record(usage)).status, 200);
+  const summary = await get("usage/summary", web);
+  assert.equal(summary.metering_enabled, true);
+  assert.equal(summary.monthly.used, 0.43);
+  assert.equal(summary.by_model[0].total_tokens, 13_000);
+  const otherSummary = await get("usage/summary", outside);
+  assert.equal(otherSummary.metering_enabled, false);
+  assert.equal(otherSummary.monthly.used, 0);
+});
+
+test("pilot account restriction rejects invalid or incomplete configuration", () => {
+  assert.throws(() => createAccountServer({
+    origin, database: ":memory:", usageToken: randomToken(), usagePilotAccountId: "wrong"
+  }), /OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID/);
+  assert.throws(() => createAccountServer({
+    origin, database: ":memory:", usagePilotAccountId: randomToken()
+  }), /OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID/);
 });

@@ -61,3 +61,18 @@ location /account/ {
 4. 在服务端交互式终端以服务账号运行 node admin.mjs 用户邮箱，使用与服务相同的 OWO_ACCOUNT_DB。输入初始密码时屏幕不会回显。重新设置该账号的密码会撤销既有会话。
 
 服务及站点测试可用 OWO_ACCOUNT_PREVIEW=1 在回环地址直接提供网页。开发模式下客户端可用 OWO_ACCOUNT_DEV_ORIGIN 指向相同的本地 HTTP 源，发布包固定使用官网 HTTPS。
+
+### Single-account metering rollout
+
+Set `OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID` together with `OWO_ACCOUNT_USAGE_TOKEN`
+to restrict both reservation and settlement to one immutable account ID. Other
+accounts keep their existing sign-in, plan, and trial behavior, report
+`metering_enabled: false`, and cannot be charged through these routes.
+Never give the metering token to a client.
+
+Enable both variables only after a trusted gateway has been verified to bind
+requests to that account and record provider-reported usage. Route custom API-key
+traffic outside the credit ledger. Verify a successful hosted settlement, a
+duplicate retry, and a custom-model call with no credit change before rollout.
+To stop metering, remove **both** variables and restart the account service;
+removing only the pilot account ID while leaving the token broadens metering.

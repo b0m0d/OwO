@@ -113,10 +113,15 @@ async function staticFile(req, res, pathname, siteRoot) {
 }
 
 export function createAccountServer({
-  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "",
+  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "",
 }) {
   if (usageToken && !tokenValue(usageToken)) throw new Error("OWO_ACCOUNT_USAGE_TOKEN 必须是 32 字节随机值的 Base64URL 表示");
+  if (usagePilotAccountId && (!usageToken || !tokenValue(usagePilotAccountId))) {
+    throw new Error("OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID requires a valid account ID and metering token");
+  }
   const usageKey = usageToken ? Buffer.from(usageToken) : null;
+  const canMeter = accountId => Boolean(usageKey && (!usagePilotAccountId || accountId === usagePilotAccountId));
+  const withMetering = snapshot => ({ ...snapshot, metering_enabled: canMeter(snapshot.account_id) });
   const publicUrl = new URL(origin);
   const loopback = publicUrl.hostname === "127.0.0.1" || publicUrl.hostname === "localhost";
   if (publicUrl.origin !== origin || (publicUrl.protocol !== "https:" && !(loopback && publicUrl.protocol === "http:"))) {
@@ -205,18 +210,18 @@ export function createAccountServer({
         });
       case "GET /account/api/plan": {
         const { email } = requireSession(req);
-        return reply(res, 200, { ...store.plan(email), metering_enabled: Boolean(usageKey) });
+        return reply(res, 200, withMetering(store.plan(email)));
       }
       case "POST /account/api/trial/start": {
         if (req.headers.authorization === undefined) requireOrigin(req);
         const { email } = requireSession(req);
-        return reply(res, 200, { ...store.startTrial(email), metering_enabled: Boolean(usageKey) });
+        return reply(res, 200, withMetering(store.startTrial(email)));
       }
       case "GET /account/api/usage/summary": {
         const { email } = requireSession(req);
         const days = searchParams.get("days") ?? "14";
         if (!/^(?:[1-9]|[12][0-9]|30)$/.test(days)) throw new HttpError(400, "invalid_days");
-        return reply(res, 200, { ...store.usageSummary(email, Number(days)), metering_enabled: Boolean(usageKey) });
+        return reply(res, 200, withMetering(store.usageSummary(email, Number(days))));
       }
       case "POST /account/api/usage/authorize":
       case "POST /account/api/usage/record": {
@@ -224,6 +229,7 @@ export function createAccountServer({
         const secret = desktopToken(req);
         if (!secret || !timingSafeEqual(Buffer.from(secret), usageKey)) throw new HttpError(401, "metering_required");
         const input = await json(req);
+        if (usagePilotAccountId && !canMeter(input?.account_id)) throw new HttpError(403, "metering_not_enabled_for_account");
         let result;
         const authorizing = pathname.endsWith("/authorize");
         try {
@@ -358,6 +364,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     serveSite: OWO_ACCOUNT_PREVIEW === "1", trustProxy: OWO_ACCOUNT_TRUST_PROXY === "1",
     registration: await registrationFromEnv(process.env),
     usageToken: process.env.OWO_ACCOUNT_USAGE_TOKEN,
+    usagePilotAccountId: process.env.OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID,
   });
   server.listen(Number(OWO_ACCOUNT_PORT), "127.0.0.1", () => {
     console.log("OwO accounts listening at 127.0.0.1:" + server.address().port);
