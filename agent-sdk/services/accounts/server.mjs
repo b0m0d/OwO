@@ -6,6 +6,7 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AccountStore, digest, normalizeEmail, SESSION_MS, validNewPassword } from "./store.mjs";
 import { registrationFromEnv } from "./mailer.mjs";
+import { createArkTransport, hostedCompletion } from "./hosted-completion.mjs";
 
 const TOKEN = /^[a-zA-Z0-9_-]{43}$/;
 const MAX_BODY = 4096;
@@ -113,11 +114,14 @@ async function staticFile(req, res, pathname, siteRoot) {
 }
 
 export function createAccountServer({
-  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "",
+  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null,
 }) {
   if (usageToken && !tokenValue(usageToken)) throw new Error("OWO_ACCOUNT_USAGE_TOKEN 必须是 32 字节随机值的 Base64URL 表示");
   if (usagePilotAccountId && (!usageToken || !tokenValue(usagePilotAccountId))) {
     throw new Error("OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID requires a valid account ID and metering token");
+  }
+  if (hostedUpstream && (!usagePilotAccountId || !usageToken)) {
+    throw new Error("Hosted completion requires an explicit single-account metering pilot");
   }
   const usageKey = usageToken ? Buffer.from(usageToken) : null;
   const canMeter = accountId => Boolean(usageKey && (!usagePilotAccountId || accountId === usagePilotAccountId));
@@ -132,6 +136,7 @@ export function createAccountServer({
   const siteRoot = serveSite ? resolve(SITE) : null;
   const store = new AccountStore(database, now);
   const limit = createLimit(now);
+  const limitHosted = createLimit(now, 60_000);
   const limitMail = createLimit(now, 60 * 60 * 1000);
   let deliveries = 0;
   let closed = false;
@@ -208,6 +213,17 @@ export function createAccountServer({
           user: store.session(browserToken(req), "browser"),
           registrationEnabled: Boolean(registration),
         });
+      case "POST /account/api/hosted/chat/completions": {
+        if (!hostedUpstream) throw new HttpError(404, "not_found");
+        if (req.headers.authorization === undefined) requireOrigin(req);
+        const { email } = requireSession(req);
+        const account = store.plan(email);
+        if (!canMeter(account.account_id)) throw new HttpError(403, "metering_not_enabled_for_account");
+        if (!limitHosted(account.account_id, 6)) throw new HttpError(429, "try_later");
+        const input = await json(req);
+        const answer = await hostedCompletion({ store, account, eventId: req.headers["idempotency-key"], input, upstream: hostedUpstream });
+        return reply(res, answer.status, answer.body);
+      }
       case "GET /account/api/plan": {
         const { email } = requireSession(req);
         return reply(res, 200, withMetering(store.plan(email)));
@@ -365,6 +381,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     registration: await registrationFromEnv(process.env),
     usageToken: process.env.OWO_ACCOUNT_USAGE_TOKEN,
     usagePilotAccountId: process.env.OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID,
+    hostedUpstream: process.env.OWO_HOSTED_ARK_MODEL_API_KEY ? createArkTransport(process.env.OWO_HOSTED_ARK_MODEL_API_KEY) : null,
   });
   server.listen(Number(OWO_ACCOUNT_PORT), "127.0.0.1", () => {
     console.log("OwO accounts listening at 127.0.0.1:" + server.address().port);

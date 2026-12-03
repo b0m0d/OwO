@@ -76,3 +76,28 @@ traffic outside the credit ledger. Verify a successful hosted settlement, a
 duplicate retry, and a custom-model call with no credit change before rollout.
 To stop metering, remove **both** variables and restart the account service;
 removing only the pilot account ID while leaving the token broadens metering.
+
+### First hosted trial request (server integration)
+
+The pilot exposes `POST /account/api/hosted/chat/completions` only when
+`OWO_HOSTED_ARK_MODEL_API_KEY` is set together with the two metering-pilot
+variables. It uses the standard Ark model API, not personal Coding Plan
+credentials. Do not enable it until the service owner has confirmed upstream
+model access and authorized the provider's usage charges. The key stays only
+in the server environment; there is no automatic fallback to a local proxy or
+another upstream.
+
+Authenticate with a desktop bearer or a same-origin browser session from the
+pilot account, with an active Pro trial. Send a unique `Idempotency-Key`
+(16–96 letters, digits, underscores or hyphens), the OwO model ID, and
+`messages` (text only, up to eight messages in a 4 KiB JSON request),
+optionally `max_completion_tokens` (1–512). This is a nonstreaming trial
+endpoint; existing desktop preset routing is not switched automatically.
+
+The endpoint reserves weekly and monthly quota before contacting Ark,
+reconciles the reported usage before returning the reply, and returns
+`owo_credits` plus the provider token counts. It never settles custom models.
+Known upstream rejections release the reserve; an ambiguous provider outcome
+holds the reservation until expiry without inventing usage. A duplicate
+request ID does not send a second upstream request. Review the matching
+usage summary and both quota balances when validating the first real call.

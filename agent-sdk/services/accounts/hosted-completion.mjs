@@ -1,0 +1,113 @@
+// Restricted text-only pilot. The production URL and model IDs are never supplied by a client.
+const ARK_URL = "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
+const MODELS = new Map([
+  ["deepseek-v4.1-flash-economy", "deepseek-v4-1-flash-economy-261017"],
+  ["deepseek-v4.1-flash", "deepseek-v4-1-flash-261017"],
+  ["kimi-k3.1-pro", "kimi-k3-1-pro-261024"],
+]);
+const MAX_OUTPUT = 512;
+const MAX_PROMPT = 8192; // Conservative reservation for the route's 4 KiB JSON and up to eight text messages.
+const MAX_RESPONSE_BYTES = 128 * 1024;
+const KEY = /^[A-Za-z0-9_-]{1,256}$/;
+
+export function createArkTransport(key) {
+  if (!KEY.test(key)) throw new Error("Invalid OWO_HOSTED_ARK_MODEL_API_KEY");
+  return body => fetch(ARK_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+function fail(status, error, extra = {}) {
+  return { status, body: { error, ...extra } };
+}
+
+async function readUsageResponse(response) {
+  if (!response.body) throw new Error("empty_upstream");
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.length;
+    if (bytes > MAX_RESPONSE_BYTES) throw new Error("large_upstream");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+export async function hostedCompletion({ store, account, eventId, input, upstream }) {
+  if (account.trial.status !== "active") return fail(403, "active_trial_required");
+  if (typeof eventId !== "string" || !/^[a-zA-Z0-9_-]{16,96}$/.test(eventId)) {
+    return fail(400, "idempotency_key_required");
+  }
+  const { model, messages, max_completion_tokens = 128, stream } = input;
+  if (!MODELS.has(model)) return fail(400, "unsupported_hosted_model");
+  const roles = new Set(["system", "user", "assistant"]);
+  const allowed = new Set(["model", "messages", "max_completion_tokens", "stream"]);
+  if (Object.keys(input).some(key => !allowed.has(key)) ||
+      (stream !== undefined && stream !== false) ||
+      !Array.isArray(messages) || !messages.length || messages.length > 8 ||
+      messages.at(-1)?.role !== "user" ||
+      messages.some(m => !m || !roles.has(m.role) || typeof m.content !== "string" ||
+        !m.content.trim() || Object.keys(m).length !== 2) ||
+      !Number.isInteger(max_completion_tokens) || max_completion_tokens < 1 || max_completion_tokens > MAX_OUTPUT) {
+    return fail(400, "unsupported_pilot_request");
+  }
+
+  const identity = { account_id: account.account_id, event_id: "hosted:" + eventId };
+  const authorization = store.authorizeCreditUsage({
+    ...identity, model, max_prompt_tokens: MAX_PROMPT, max_completion_tokens,
+  });
+  if (authorization.error === "quota_exceeded") return { status: 402, body: authorization };
+  if (authorization.error || authorization.duplicate) return fail(409, authorization.error || "request_already_started");
+  const ref = { ...identity, authorization_id: authorization.authorization_id };
+
+  let result;
+  try {
+    const response = await upstream({
+      model: MODELS.get(model), messages, max_completion_tokens, stream: false,
+      thinking: { type: "disabled" }, store: false,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      // Known validation/auth/rate-limit rejections did not create a completion.
+      if ([400, 401, 403, 404, 422, 429].includes(response.status)) {
+        store.recordCreditUsage({ ...ref, outcome: "released" });
+      }
+      return fail(502, "upstream_rejected");
+    }
+    result = await readUsageResponse(response);
+  } catch {
+    // Unknown provider outcome: don't invent usage or retry the completion.
+    // The reservation is recovered by its normal expiration.
+    return fail(502, "upstream_unavailable");
+  }
+
+  const u = result?.usage;
+  const prompt = u?.prompt_tokens;
+  const output = u?.completion_tokens;
+  const cached = u?.prompt_tokens_details?.cached_tokens ?? 0;
+  if (![prompt, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      prompt === 0 || cached > prompt || !Array.isArray(result.choices) ||
+      result.choices.length !== 1 || result.choices[0]?.message?.role !== "assistant" ||
+      typeof result.choices[0]?.message?.content !== "string") {
+    return fail(502, "provider_usage_invalid");
+  }
+  const receipt = store.recordCreditUsage({
+    ...ref, prompt_tokens: prompt, completion_tokens: output, cached_prompt_tokens: cached,
+  });
+  if (receipt.error) return fail(502, "settlement_failed");
+  return { status: 200, body: {
+    object: "chat.completion", id: typeof result.id === "string" ? result.id : eventId,
+    created: Math.floor(authorization.at_ms / 1000), model,
+    choices: [{ index: 0,
+      message: { role: "assistant", content: result.choices[0].message.content },
+      finish_reason: result.choices[0].finish_reason ?? null,
+    }],
+    usage: { prompt_tokens: prompt, completion_tokens: output, total_tokens: prompt + output,
+      prompt_tokens_details: { cached_tokens: cached } },
+    owo_credits: receipt.credits,
+  } };
+}
