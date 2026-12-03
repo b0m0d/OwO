@@ -109,6 +109,22 @@
     };
   }
 
+  // Price tags are informational and never change the routed model ID. Unlike
+  // generic display names, a vendor-prefixed or user-named alias is not an
+  // exact member of the OwO plan catalog.
+  function pickerPricing(id, { custom = false, baseUrl = "" } = {}, at = Date.now()) {
+    const canonicalId = String(id || "").trim().toLowerCase();
+    if (!CREDIT_RATES.has(canonicalId)) return null;
+    const rate = pricing(canonicalId, at);
+    const managed = !custom && /^https:\/\/owo\.dafeiyu\.homes\/v1\/?$/i.test(String(baseUrl).trim());
+    if (managed) return { ...rate, referenceOnly: false };
+    return {
+      ...rate,
+      referenceOnly: true,
+      title: "OwO 官方积分倍率参考：" + rate.multiplierText + "；个人连接按服务商计费，不是 OwO 扣费。",
+    };
+  }
+
   function orderEntries(entries) {
     const rank = id => {
       const index = preferredOrder.indexOf(id);
@@ -150,6 +166,7 @@
     providerName,
     orderEntries,
     pricing,
+    pickerPricing,
     setServerPricing,
   });
 })(window);

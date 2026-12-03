@@ -41,7 +41,7 @@
       }).join("");
       const priceHtml = pricing?.multiplierText
         ? '<span class="model-picker-price" title="' + escapeAttribute(pricing.title || "") + '">' +
-          escapeHtml(pricing.multiplierText) + '</span>'
+          escapeHtml((pricing.referenceOnly ? "参考 " : "") + pricing.multiplierText) + '</span>'
         : "";
       return '<div class="model-picker-row">' +
         '<button type="button" class="model-picker-choice" data-model-choice data-model="' + escapeAttribute(id) + '"' +
@@ -227,9 +227,11 @@
       if (detailPricing) {
         const rate = model.pricing;
         detailPricing.hidden = !rate?.multiplierText;
-        detailPricing.classList.toggle("is-discount", Boolean(rate?.offPeakDiscount));
+        detailPricing.classList.toggle("is-discount", Boolean(rate?.offPeakDiscount && !rate?.referenceOnly));
         detailPricing.textContent = rate?.multiplierText
-          ? (rate.dynamicPeak
+          ? (rate.referenceOnly
+            ? rate.title
+            : rate.dynamicPeak
             ? (rate.offPeakDiscount
               ? "闲时折扣 " + rate.multiplierText + "（高峰 " + rate.peakMultiplier.toFixed(2) + "x）"
               : "高峰倍率 " + rate.multiplierText + "（闲时 " + rate.offPeakMultiplier.toFixed(2) + "x）")

@@ -3802,9 +3802,13 @@ function openModelMenu() {
     const connection = item.custom && customModels.find(model => model.id === id);
     const preset = connection ? ModelRouting.findProviderPreset("", catalog.presets, connection.baseUrl) : item.preset;
     const free = window.OwoProviderPresets?.freeBadge?.(preset || catalog.activePreset, id);
-    const pricing = item.custom ? null : (display.pricing?.(id) || null);
+    const pricing = display.pickerPricing(id, {
+      custom: item.custom,
+      baseUrl: item.connection?.base_url || state.settings?.runtime?.provider?.base_url
+        || state.settings?.provider?.base_url,
+    });
     const modelTags = [...tags];
-    if (pricing?.offPeakDiscount && pricing.badgeText) {
+    if (!pricing?.referenceOnly && pricing?.offPeakDiscount && pricing.badgeText) {
       modelTags.push({ text: pricing.badgeText, tone: "discount" });
     }
     if (free) modelTags.push(free);

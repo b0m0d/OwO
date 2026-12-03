@@ -511,3 +511,35 @@ test("model pricing computes peak/off-peak rates, honors server overrides, and r
   assert.match(html, /class="model-picker-price"[^>]*>1\.00x</);
   assert.equal((html.match(/class="model-picker-check-slot"/g) || []).length, 3);
 });
+
+test("the actual main picker displays rates for the canonical custom trio without rating arbitrary aliases", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const picker = /function openModelMenu\(\) \{[\s\S]*?\n\}/.exec(app)[0];
+  const ids = ["deepseek-v4.1-flash-economy", "kimi-k3.1-pro", "deepseek-v4.1-flash", "vendor/deepseek-v4.1-flash", "my-custom-id"];
+  const customModels = ids.map(id => ({ id, baseUrl: "https://personal.example/v1" }));
+  const context = {
+    state: { sessionId: null },
+    window: {},
+    composerModelCatalog: () => ({
+      customModels, presets: [],
+      entries: ids.map(id => ({ id, label: id, custom: true, connection: { base_url: "https://personal.example/v1" } })),
+    }),
+    getComposerModel: () => ids[1], getEffort: () => "", EFFORT_MODES: [],
+    ModelRouting: { findProviderPreset: () => null },
+    selectModel() {}, selectEffort() {}, closeComposerMenu() {},
+    $: () => ({}),
+  };
+  const html = mountModelPickerInTest(context, picker);
+  assert.equal((html.match(/class="model-picker-price"/g) || []).length, 3);
+  assert.match(html, /参考 (0\.10|0\.20)x/);
+  assert.match(html, /参考 1\.00x/);
+  assert.match(html, /参考 (0\.15|0\.30)x/);
+  assert.match(html, /不是 OwO 扣费/);
+  for (const id of ids) assert.ok(html.includes('data-model="' + id + '"'));
+  const { pickerPricing } = context.window.OwoModelDisplay;
+  const at = Date.parse("2026-12-03T02:00:00Z");
+  assert.equal(pickerPricing(ids[0], { baseUrl: "https://owo.dafeiyu.homes/v1/" }, at).referenceOnly, false);
+  assert.equal(pickerPricing(ids[0], { custom: true, baseUrl: "https://owo.dafeiyu.homes/v1" }, at).referenceOnly, true);
+  assert.equal(pickerPricing(ids[0], { baseUrl: "https://owo.dafeiyu.homes.invalid/v1" }, at).referenceOnly, true);
+  assert.equal(pickerPricing(ids[3], { baseUrl: "https://owo.dafeiyu.homes/v1" }, at), null);
+});
