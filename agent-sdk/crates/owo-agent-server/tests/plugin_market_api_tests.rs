@@ -461,13 +461,39 @@ fn signature_install_flow_serial() {
             std::fs::read_to_string(temp.path().join("plugins").join("up").join("server.py"))
                 .unwrap();
         assert!(activated.contains("v2"), "旧版应保留：{activated}");
-        // 卸载返回被移除文件；未知 id 404。
+        // The API must reject uninstall while enabled, then remove the disabled package.
+        let app = owo_agent_server::build_router(state.clone());
+        let authenticated_post = |path: &str, body: &str| {
+            let mut req = request("POST", path, Some(body));
+            req.headers_mut().insert(
+                header::HOST,
+                header::HeaderValue::from_static("127.0.0.1:4096"),
+            );
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", state.auth_token.token())
+                    .parse()
+                    .unwrap(),
+            );
+            req
+        };
+        let uninstall = || authenticated_post("/plugins/market/uninstall", r#"{"id":"up"}"#);
+        let installed_dir = temp.path().join("plugins").join("up");
+        let (status, resp) = call(&app, uninstall()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+        assert!(installed_dir.join("manifest.json").is_file());
+
         let (status, resp) = call(
-            &router(state.clone()),
-            request("POST", "/plugins/market/uninstall", Some(r#"{"id":"up"}"#)),
+            &app,
+            authenticated_post("/plugins/up/enabled", r#"{"enabled":false}"#),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "{resp}");
+        assert_eq!(resp["enabled"], false);
+
+        let (status, resp) = call(&app, uninstall()).await;
+        assert_eq!(status, StatusCode::OK, "{resp}");
+        assert!(!installed_dir.exists());
         let removed = resp["removed"].as_array().unwrap();
         assert!(
             removed
