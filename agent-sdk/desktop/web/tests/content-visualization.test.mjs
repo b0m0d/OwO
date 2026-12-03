@@ -205,9 +205,11 @@ test("refreshUsage 并行拉取趋势报表且失败不影响卡片（源级契�
   const fn = /async function refreshUsage\(\) \{[\s\S]*?\n\}/.exec(app)?.[0];
   assert.ok(fn);
   assert.match(fn, /api\("\/usage"\)/);
-  assert.match(fn, /api\("\/usage\/report\?days=14"\)/);
+  assert.match(fn, /api\("\/usage\/report\?days=7"\)/);
+  assert.match(fn, /api\("\/usage\/report\?days=30"\)/);
+  assert.match(fn, /Promise\.allSettled/);
   assert.match(fn, /usageBudgetHtml\(data\)/);
-  assert.match(fn, /usageTrendHtml\(report\)/);
+  assert.match(fn, /usageTrendHtml\(month.status === "fulfilled" \? month.value : null\)/);
 });
 
 test("流式回答按 120ms 合并重渲，终态立即冲刷（源级契约）", () => {

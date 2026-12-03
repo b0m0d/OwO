@@ -203,3 +203,40 @@ test("/compact uses the session compaction route and refreshes the active sessio
     ["reload", "session/42"],
   ]);
 });
+
+test("reply usage deduplicates identical provider receipts and does not guess conflicts", () => {
+  const context = {};
+  runInNewContext(read("core/completion-record.js"), context);
+  const usage = context.OwoCompletionRecord.usageFromTurnStats;
+  const row = { request_id: "same", model: "m", usage: { total_tokens: 17, prompt_tokens: 13, completion_tokens: 4 } };
+  assert.equal(usage({ model_calls: [row, row, { ...row, usage: null }] }).text, "17 Tokens");
+  assert.equal(usage({ model_calls: [row] }).input, 13);
+  const partial = usage({ model_calls: [row, { ...row, request_id: "missing", usage: null }] });
+  assert.match(partial.text, /17 Tokens.*1\/2/);
+  const conflict = usage({ model_calls: [row, { ...row, usage: { total_tokens: 18 } }] });
+  assert.equal(conflict.text, "用量未知");
+  assert.equal(usage({ total_tokens: 0 }).text, "用量未知");
+});
+
+test("reply footer shows measured tokens without requiring elapsed time or attaching twice", () => {
+  const children = [];
+  const bubble = {
+    querySelector: selector => selector.includes(".turn-duration") ? children[0] : null,
+    insertBefore: node => children.push(node),
+  };
+  const context = { window: {}, document: { createElement: tag => ({
+    tag, children: [], append(...nodes) { this.children.push(...nodes); },
+  }) } };
+  runInNewContext(read("core/completion-record.js"), context);
+  context.window.OwoCompletionRecord = context.OwoCompletionRecord;
+  const source = read("app.js");
+  runInNewContext(source.slice(source.indexOf("function attachTurnDuration("), source.indexOf("function attachAssistantMessageActions(")), context);
+  const stats = { model_calls: [{ usage: { total_tokens: 317, prompt_tokens: 300, completion_tokens: 17 } }] };
+  context.attachTurnDuration(bubble, stats);
+  context.attachTurnDuration(bubble, stats);
+  assert.equal(children.length, 1);
+  assert.equal(children[0].children[0].textContent, "317 Tokens");
+  assert.match(children[0].children[1].textContent, /输入 300 · 输出 17/);
+  assert.match(children[0].children[1].textContent, /积分无可归属/);
+  assert.match(read("app-domain.js"), /if \(message.assistant_turn_usage\) attachTurnDuration\(bubble, message.assistant_turn_usage\)/);
+});

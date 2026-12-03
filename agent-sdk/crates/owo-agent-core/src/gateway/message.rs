@@ -96,6 +96,13 @@ pub(crate) fn is_deepseek_family(model: &str) -> bool {
     bare.to_ascii_lowercase().starts_with("deepseek")
 }
 
+/// Stable provider usage linked to the final reply in local history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssistantTurnUsage {
+    pub duration_ms: u64,
+    pub model_calls: Vec<owo_agent_protocol::ModelRequestMetricV1>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
@@ -116,6 +123,8 @@ pub struct ChatMessage {
     /// Required by DeepSeek thinking/tool continuation. Older sessions default to None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_replay: Option<ReasoningReplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_turn_usage: Option<AssistantTurnUsage>,
 }
 
 impl ChatMessage {
@@ -133,6 +142,7 @@ impl ChatMessage {
             images: Vec::new(),
             input: None,
             reasoning_replay: None,
+            assistant_turn_usage: None,
         }
     }
 
@@ -145,6 +155,7 @@ impl ChatMessage {
             images: Vec::new(),
             input: None,
             reasoning_replay: None,
+            assistant_turn_usage: None,
         }
     }
     /// 带图片的用户消息（多模态：截图/贴图进主对话上下文）。
@@ -157,6 +168,7 @@ impl ChatMessage {
             images,
             input: None,
             reasoning_replay: None,
+            assistant_turn_usage: None,
         }
     }
 
@@ -169,6 +181,7 @@ impl ChatMessage {
             images: Vec::new(),
             input: None,
             reasoning_replay: None,
+            assistant_turn_usage: None,
         }
     }
 
@@ -181,6 +194,7 @@ impl ChatMessage {
             images: Vec::new(),
             input: None,
             reasoning_replay: None,
+            assistant_turn_usage: None,
         }
     }
 
@@ -193,6 +207,7 @@ impl ChatMessage {
             images: Vec::new(),
             input: None,
             reasoning_replay: None,
+            assistant_turn_usage: None,
         }
     }
 }

@@ -638,6 +638,42 @@ pub(crate) async fn turn(
                         outcome.usage.completion_tokens,
                     );
                 }
+                let model_calls: Vec<_> = outcome
+                    .model_calls
+                    .iter()
+                    .map(|call| owo_agent_protocol::ModelRequestMetricV1 {
+                        request_id: call.metadata.request_id.clone(),
+                        model: call.metadata.model.clone(),
+                        usage: call.metadata.usage.map(|usage| {
+                            owo_agent_protocol::ModelTokenUsageV1 {
+                                prompt_tokens: usage.prompt_tokens,
+                                completion_tokens: usage.completion_tokens,
+                                total_tokens: usage.total_tokens,
+                            }
+                        }),
+                        latency_ms: call.metadata.latency_ms,
+                        succeeded: call.succeeded,
+                    })
+                    .collect();
+                // Attach only to this turn's persisted final message. A rewind removes
+                // the usage receipt together with the response; identical replies do not collide.
+                if let Some(text) = outcome
+                    .final_text
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                {
+                    if let Some(message) = current.messages.last_mut().filter(|message| {
+                        message.role == "assistant"
+                            && message.tool_calls.as_ref().is_none_or(Vec::is_empty)
+                            && message.content.as_deref() == Some(text)
+                    }) {
+                        message.assistant_turn_usage =
+                            Some(owo_agent_core::gateway::AssistantTurnUsage {
+                                duration_ms: outcome.duration_ms,
+                                model_calls: model_calls.clone(),
+                            });
+                    }
+                }
                 // Delay successful terminal stats until session persistence succeeds.
                 success_stats = Some(SseEvent::TurnStats {
                     steps: outcome.steps,
@@ -648,23 +684,7 @@ pub(crate) async fn turn(
                     cost_usd,
                     completion_status: outcome.completion_status,
                     completion_record: current.completion_record.clone(),
-                    model_calls: outcome
-                        .model_calls
-                        .iter()
-                        .map(|call| owo_agent_protocol::ModelRequestMetricV1 {
-                            request_id: call.metadata.request_id.clone(),
-                            model: call.metadata.model.clone(),
-                            usage: call.metadata.usage.map(|usage| {
-                                owo_agent_protocol::ModelTokenUsageV1 {
-                                    prompt_tokens: usage.prompt_tokens,
-                                    completion_tokens: usage.completion_tokens,
-                                    total_tokens: usage.total_tokens,
-                                }
-                            }),
-                            latency_ms: call.metadata.latency_ms,
-                            succeeded: call.succeeded,
-                        })
-                        .collect(),
+                    model_calls,
                 });
             }
             Err(error) => {

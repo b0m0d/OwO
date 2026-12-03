@@ -649,3 +649,68 @@
 .account-dialog-actions > * {
   margin: 0;
 }
+
+/* Signed-in account center; preserve the compact login and desktop handoff. */
+.account-shell--overview { max-width: 650px; }
+.account-overview, .account-usage {
+  margin: 22px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--line);
+}
+.account-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.account-section-heading h2 { margin: 0; font-size: 15px; }
+.account-profile-state, .account-usage-state, .account-usage-period {
+  color: var(--mute);
+  font-size: 13px;
+}
+.account-profile, .account-usage-metrics {
+  margin: 12px 0 0;
+  display: grid;
+  gap: 8px 14px;
+}
+.account-profile { grid-template-columns: auto minmax(0, 1fr); }
+.account-profile dt, .account-usage-metrics dt { color: var(--mute); font-size: 13px; }
+.account-profile dd, .account-usage-metrics dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 620;
+}
+.account-usage-metrics { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+.account-usage-metrics > div {
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+.account-usage-state, .account-usage-period { margin: 8px 0 0; }
+.account-periods {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-2);
+}
+.account-periods button {
+  border: 0;
+  border-radius: 7px;
+  padding: 4px 9px;
+  color: var(--mute);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.account-periods button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--sh-1);
+}
+.account-periods button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.account-usage [hidden], .account-overview[hidden], .account-usage[hidden] { display: none !important; }
