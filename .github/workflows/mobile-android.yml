@@ -36,7 +36,7 @@ jobs:
           java-version: '17'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.16.0'
+          node-version: '24'
       - name: Build and verify the QA APK
         working-directory: agent-sdk/mobile/android
         run: |
@@ -48,11 +48,20 @@ jobs:
           stat -c '%n %s bytes' OwO-0.1.0-qa.apk > size.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs OwO-0.1.0-qa.apk > signer.txt
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging OwO-0.1.0-qa.apk > package.txt
+      - name: Build the production candidate for offline signing
+        if: matrix.api == 35
+        working-directory: agent-sdk/mobile/android
+        run: |
+          bash gradlew --no-daemon :app:assembleProductionRelease
+          cp app/build/outputs/apk/production/release/app-production-release-unsigned.apk "$RUNNER_TEMP/owo-evidence/OwO-0.1.0-production-unsigned.apk"
+          cd "$RUNNER_TEMP/owo-evidence"
+          sha256sum OwO-0.1.0-production-unsigned.apk >> SHA256SUMS
+          stat -c '%n %s bytes' OwO-0.1.0-production-unsigned.apk >> size.txt
       - name: Install isolated account and OwOBot services
         run: |
           npm --prefix agent-sdk/services/accounts ci --ignore-scripts --no-audit --no-fund
           npm install -g pnpm@10.33.0 --ignore-scripts --no-audit --no-fund
-          pnpm --dir agent-sdk/owobot/upstream --filter . install --frozen-lockfile --ignore-scripts
+          pnpm --dir agent-sdk/owobot/upstream install --frozen-lockfile --ignore-scripts
       - name: Verify account, gateway and OwOBot route contracts
         run: |
           node --test agent-sdk/services/accounts/*.test.mjs agent-sdk/desktop/electron/tests/mobile-gateway.test.mjs
