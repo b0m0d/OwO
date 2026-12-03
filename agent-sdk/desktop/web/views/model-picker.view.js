@@ -41,7 +41,7 @@
       }).join("");
       const priceHtml = pricing?.multiplierText
         ? '<span class="model-picker-price" title="' + escapeAttribute(pricing.title || "") + '">' +
-          escapeHtml((pricing.referenceOnly ? "参考 " : "") + pricing.multiplierText) + '</span>'
+          escapeHtml(pricing.multiplierText) + '</span>'
         : "";
       return '<div class="model-picker-row">' +
         '<button type="button" class="model-picker-choice" data-model-choice data-model="' + escapeAttribute(id) + '"' +

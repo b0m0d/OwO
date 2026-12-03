@@ -531,10 +531,11 @@ test("the actual main picker displays rates for the canonical custom trio withou
   };
   const html = mountModelPickerInTest(context, picker);
   assert.equal((html.match(/class="model-picker-price"/g) || []).length, 3);
-  assert.match(html, /参考 (0\.10|0\.20)x/);
-  assert.match(html, /参考 1\.00x/);
-  assert.match(html, /参考 (0\.15|0\.30)x/);
+  assert.match(html, />\s*(0\.10|0\.20)x<\/span>/);
+  assert.match(html, />\s*1\.00x<\/span>/);
+  assert.match(html, />\s*(0\.15|0\.30)x<\/span>/);
   assert.match(html, /不是 OwO 扣费/);
+  assert.doesNotMatch(html, /\u53c2\u8003/);
   for (const id of ids) assert.ok(html.includes('data-model="' + id + '"'));
   const { pickerPricing } = context.window.OwoModelDisplay;
   const at = Date.parse("2026-12-03T02:00:00Z");

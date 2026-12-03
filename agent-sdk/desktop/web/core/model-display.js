@@ -121,7 +121,7 @@
     return {
       ...rate,
       referenceOnly: true,
-      title: "OwO 官方积分倍率参考：" + rate.multiplierText + "；个人连接按服务商计费，不是 OwO 扣费。",
+      title: "OwO 官方积分倍率：" + rate.multiplierText + "；个人连接按服务商计费，不是 OwO 扣费。",
     };
   }
 
