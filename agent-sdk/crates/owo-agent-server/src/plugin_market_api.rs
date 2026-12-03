@@ -458,9 +458,12 @@ async fn uninstall(
     let target = state.data_root.join("plugins").join(&body.id);
     // Removing an active package would leave its connected tools, scripts or skills
     // loaded in the Daemon. Require the existing lifecycle endpoint first.
-    if target.is_dir() && state.plugin_state.lock()
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "插件状态不可用"))?
-        .is_enabled(&body.id)
+    if target.is_dir()
+        && state
+            .plugin_state
+            .lock()
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "插件状态不可用"))?
+            .is_enabled(&body.id)
     {
         return Err(err(StatusCode::CONFLICT, "请先禁用插件，再卸载"));
     }

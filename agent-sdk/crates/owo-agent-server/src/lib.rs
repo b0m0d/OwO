@@ -338,9 +338,14 @@ impl AppState {
     ) {
         if let Ok(mut sources) = self.hook_sources.lock() {
             let source = format!("plugin:{id}");
-            sources.plugins.retain(|hook| hook.source.as_deref() != Some(source.as_str()));
+            sources
+                .plugins
+                .retain(|hook| hook.source.as_deref() != Some(source.as_str()));
             sources.plugins.extend(hooks);
-            self.agent.set_hooks(owo_agent_core::hooks::HookManager::from_configs(&sources.merged()));
+            self.agent
+                .set_hooks(owo_agent_core::hooks::HookManager::from_configs(
+                    &sources.merged(),
+                ));
         }
     }
 

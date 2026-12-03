@@ -7238,15 +7238,23 @@ async fn plugin_lifecycle_standard_and_legacy_use_real_mcp_processes() {
     let echo = include_str!("../../../plugins/owo-demo-kit/servers/demo_server.py");
     std::fs::write(standard.join("echo.py"), echo).unwrap();
     std::fs::write(legacy.join("echo.py"), echo).unwrap();
-    std::fs::write(standard.join("hook.py"),
-        "import sys\nprint('test hook applied',file=sys.stderr)\nsys.exit(2)\n").unwrap();
-    std::fs::write(standard.join("plugin.json"), json!({
-        "$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-        "name":"lifecycle-kit","version":"1.0.0",
-        "extensions":{"com.owo.agent":{"hooks":[
-            {"event":"pre_tool_use","matcher":"fixture_*","command":"./hook.py"}
-        ]}}
-    }).to_string()).unwrap();
+    std::fs::write(
+        standard.join("hook.py"),
+        "import sys\nprint('test hook applied',file=sys.stderr)\nsys.exit(2)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        standard.join("plugin.json"),
+        json!({
+            "$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name":"lifecycle-kit","version":"1.0.0",
+            "extensions":{"com.owo.agent":{"hooks":[
+                {"event":"pre_tool_use","matcher":"fixture_*","command":"./hook.py"}
+            ]}}
+        })
+        .to_string(),
+    )
+    .unwrap();
     let fixture = json!({"type":"stdio","command":"python","args":["./echo.py"]});
     std::fs::write(standard.join("mcp.json"),
         json!({"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"alpha":fixture,"beta":fixture}}).to_string()).unwrap();
@@ -7254,78 +7262,234 @@ async fn plugin_lifecycle_standard_and_legacy_use_real_mcp_processes() {
         "id":"legacy-kit","name":"Legacy kit","version":"1.0.0",
         "mcp":{"name":"ignored-legacy-name","transport":"stdio","command":"python","args":["echo.py"]}
     }).to_string()).unwrap();
-    let (found, diagnostics) = owo_agent_core::plugin::discover_plugins_with_report(&state.workspace, &state.data_root);
+    let (found, diagnostics) =
+        owo_agent_core::plugin::discover_plugins_with_report(&state.workspace, &state.data_root);
     assert_eq!(found.len(), 2, "{diagnostics:?}");
     let app = build_router(state.clone());
     let toggle = |id: &str, enabled: bool| {
-        request(&state, "POST", &format!("/plugins/{id}/enabled"),
-            Some(if enabled { r#"{"enabled":true}"# } else { r#"{"enabled":false}"# }))
+        request(
+            &state,
+            "POST",
+            &format!("/plugins/{id}/enabled"),
+            Some(if enabled {
+                r#"{"enabled":true}"#
+            } else {
+                r#"{"enabled":false}"#
+            }),
+        )
     };
-    assert_eq!(app.clone().oneshot(toggle("lifecycle-kit", true)).await.unwrap().status(), 403);
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("lifecycle-kit", true))
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     assert!(state.agent.mcp_clients().names().is_empty());
-    assert_eq!(app.clone().oneshot(request(&state, "POST", "/workspace/trust",
-        Some(r#"{"trusted":true}"#))).await.unwrap().status(), 200);
-    assert_eq!(app.clone().oneshot(toggle("lifecycle-kit", true)).await.unwrap().status(), 200);
-    let snapshot = app.clone().oneshot(request(&state, "GET", "/plugins", None)).await.unwrap();
-    let bytes = axum::body::to_bytes(snapshot.into_body(), 100_000).await.unwrap();
+    assert_eq!(
+        app.clone()
+            .oneshot(request(
+                &state,
+                "POST",
+                "/workspace/trust",
+                Some(r#"{"trusted":true}"#)
+            ))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("lifecycle-kit", true))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let snapshot = app
+        .clone()
+        .oneshot(request(&state, "GET", "/plugins", None))
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(snapshot.into_body(), 100_000)
+        .await
+        .unwrap();
     let list: Value = serde_json::from_slice(&bytes).unwrap();
-    let row = list["plugins"].as_array().unwrap().iter()
-        .find(|row| row["id"] == "lifecycle-kit").unwrap();
-    assert_eq!(row["runtime"]["connected_servers"].as_array().unwrap().len(), 2);
+    let row = list["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "lifecycle-kit")
+        .unwrap();
+    assert_eq!(
+        row["runtime"]["connected_servers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(row["runtime"]["active_hooks"], 1);
     use owo_agent_core::hooks::{HookEvent, HookManager, HookOutcome};
     let current_hooks = || HookManager::from_configs(&state.hook_sources.lock().unwrap().merged());
-    assert!(matches!(current_hooks().run(HookEvent::PreToolUse, &json!({"tool":"fixture_echo"})).await,
-        HookOutcome::Blocked(reason) if reason.contains("test hook applied")));
+    assert!(
+        matches!(current_hooks().run(HookEvent::PreToolUse, &json!({"tool":"fixture_echo"})).await,
+        HookOutcome::Blocked(reason) if reason.contains("test hook applied"))
+    );
     for name in row["runtime"]["connected_servers"].as_array().unwrap() {
-        let client = state.agent.mcp_clients().get(name.as_str().unwrap()).unwrap();
-        let result = client.lock().await.call_tool("echo", json!({"text":"lifecycle-echo"})).await.unwrap();
+        let client = state
+            .agent
+            .mcp_clients()
+            .get(name.as_str().unwrap())
+            .unwrap();
+        let result = client
+            .lock()
+            .await
+            .call_tool("echo", json!({"text":"lifecycle-echo"}))
+            .await
+            .unwrap();
         assert!(result.to_string().contains("lifecycle-echo"));
     }
-    assert_eq!(app.clone().oneshot(toggle("legacy-kit", true)).await.unwrap().status(), 200);
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("legacy-kit", true))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     assert!(state.agent.mcp_clients().get("legacy-kit").is_some());
-    assert_eq!(app.clone().oneshot(toggle("lifecycle-kit", false)).await.unwrap().status(), 200);
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("lifecycle-kit", false))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     assert_eq!(state.agent.mcp_clients().names(), vec!["legacy-kit"]);
     assert!(state.hook_sources.lock().unwrap().plugins.is_empty());
-    assert_eq!(current_hooks().run(HookEvent::PreToolUse, &json!({"tool":"fixture_echo"})).await,
-        HookOutcome::Proceed);
-    let persisted = owo_agent_core::PluginStateStore::new(Some(state.data_root.join("plugin_state.json")));
+    assert_eq!(
+        current_hooks()
+            .run(HookEvent::PreToolUse, &json!({"tool":"fixture_echo"}))
+            .await,
+        HookOutcome::Proceed
+    );
+    let persisted =
+        owo_agent_core::PluginStateStore::new(Some(state.data_root.join("plugin_state.json")));
     assert!(!persisted.is_enabled("lifecycle-kit"));
     assert!(persisted.is_enabled("legacy-kit"));
-    assert_eq!(app.clone().oneshot(toggle("lifecycle-kit", true)).await.unwrap().status(), 200);
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("lifecycle-kit", true))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     assert_eq!(state.agent.mcp_clients().names().len(), 3);
-    assert_eq!(app.clone().oneshot(toggle("lifecycle-kit", false)).await.unwrap().status(), 200);
-    assert_eq!(app.clone().oneshot(toggle("legacy-kit", false)).await.unwrap().status(), 200);
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("lifecycle-kit", false))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("legacy-kit", false))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     assert!(state.agent.mcp_clients().names().is_empty());
 
     // A changed package must be authorized again. A failed second MCP
     // handshake must leave neither the first server nor the hook active.
     std::fs::write(standard.join("fail.py"), "raise SystemExit(1)\n").unwrap();
     let bad = json!({"type":"stdio","command":"python","args":["./fail.py"]});
-    std::fs::write(standard.join("mcp.json"), json!({
-        "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-        "mcpServers":{"alpha":fixture,"beta":bad}
-    }).to_string()).unwrap();
-    assert_eq!(app.clone().oneshot(toggle("lifecycle-kit", true)).await.unwrap().status(), 403);
-    assert_eq!(app.clone().oneshot(request(&state, "POST", "/workspace/trust",
-        Some(r#"{"trusted":true}"#))).await.unwrap().status(), 200);
-    assert_eq!(app.clone().oneshot(toggle("lifecycle-kit", true)).await.unwrap().status(), 502);
+    std::fs::write(
+        standard.join("mcp.json"),
+        json!({
+            "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers":{"alpha":fixture,"beta":bad}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("lifecycle-kit", true))
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(request(
+                &state,
+                "POST",
+                "/workspace/trust",
+                Some(r#"{"trusted":true}"#)
+            ))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("lifecycle-kit", true))
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
     assert!(state.agent.mcp_clients().names().is_empty());
     assert!(state.hook_sources.lock().unwrap().plugins.is_empty());
-    let reloaded = owo_agent_core::PluginStateStore::new(Some(state.data_root.join("plugin_state.json")));
+    let reloaded =
+        owo_agent_core::PluginStateStore::new(Some(state.data_root.join("plugin_state.json")));
     assert!(!reloaded.is_enabled("lifecycle-kit"));
-    assert!(owo_agent_core::plugin::discover_enabled_plugins(&state.workspace, &state.data_root, &reloaded).is_empty());
+    assert!(owo_agent_core::plugin::discover_enabled_plugins(
+        &state.workspace,
+        &state.data_root,
+        &reloaded
+    )
+    .is_empty());
 
     // Exercise the actual market uninstall handler with a confined fixture.
     let installed = state.data_root.join("plugins").join("installed-fixture");
     std::fs::create_dir_all(&installed).unwrap();
-    std::fs::write(installed.join("manifest.json"),
-        r#"{"id":"installed-fixture","name":"Installed fixture","version":"1.0.0"}"#).unwrap();
-    let uninstall = || request(&state, "POST", "/plugins/market/uninstall",
-        Some(r#"{"id":"installed-fixture"}"#));
-    assert_eq!(app.clone().oneshot(uninstall()).await.unwrap().status(), 409);
+    std::fs::write(
+        installed.join("manifest.json"),
+        r#"{"id":"installed-fixture","name":"Installed fixture","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    let uninstall = || {
+        request(
+            &state,
+            "POST",
+            "/plugins/market/uninstall",
+            Some(r#"{"id":"installed-fixture"}"#),
+        )
+    };
+    assert_eq!(
+        app.clone().oneshot(uninstall()).await.unwrap().status(),
+        409
+    );
     assert!(installed.is_dir());
-    assert_eq!(app.clone().oneshot(toggle("installed-fixture", false)).await.unwrap().status(), 200);
+    assert_eq!(
+        app.clone()
+            .oneshot(toggle("installed-fixture", false))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     assert_eq!(app.oneshot(uninstall()).await.unwrap().status(), 200);
     assert!(!installed.exists());
 }

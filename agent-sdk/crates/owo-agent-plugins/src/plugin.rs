@@ -1034,9 +1034,12 @@ impl PluginManager {
 /// Validate plugin IDs before treating them as a single filesystem component.
 pub fn valid_plugin_directory_id(id: &str) -> bool {
     !id.is_empty()
-        && id != "." && id != ".."
+        && id != "."
+        && id != ".."
         && !id.ends_with('.')
-        && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
 /// 递归拷贝目录（std 实现；忽略符号链接；R10：逐文件拒绝 `..` 组件/绝对路径/符号链接，
