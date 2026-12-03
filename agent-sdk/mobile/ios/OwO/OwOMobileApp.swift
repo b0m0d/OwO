@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 @main
@@ -113,6 +114,14 @@ private struct HomeView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .task(id: scenePhase) {
+            #if DEBUG
+            if scenePhase == .active {
+                Logger(subsystem: "homes.dafeiyu.owo.mobile.preflight", category: "ui")
+                    .notice("OwO native sign-in visible")
+            }
+            #endif
+        }
     }
 
     private var devices: some View {
