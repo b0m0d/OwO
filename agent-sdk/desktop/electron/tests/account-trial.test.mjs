@@ -74,3 +74,34 @@ test("trial prompt IPC is scoped to the signed-in workbench main frame", () => {
   assert.match(main, /ipcMain\.handle\("account:take-trial-prompt", \(\) => desktopAccount\.takeTrialPrompt\(\)\)/);
   assert.match(preload, /takeTrialPrompt: \(\) => ipcRenderer\.invoke\("account:take-trial-prompt"\)/);
 });
+
+
+test("desktop account usage accepts every range offered by the shipped renderer", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "owo-account-usage-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const page = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
+  const select = /<select data-credit-days>([\s\S]*?)<\/select>/.exec(page)?.[1];
+  assert.ok(select, "usage period selector");
+  const days = [...select.matchAll(/<option value="([0-9]+)"/g)].map(match => Number(match[1]));
+  assert.deepEqual(days, [7, 30]);
+  const origin = "http://127.0.0.1:5207";
+  const bearer = randomBytes(32).toString("base64url");
+  const client = new accountModule.DesktopAccount({
+    origin, dir,
+    safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value) },
+    fetch: async (url, options) => {
+      const endpoint = new URL(url);
+      assert.equal(endpoint.pathname, "/account/api/usage/summary");
+      assert.equal(options.headers.Authorization, "Bearer " + bearer);
+      const count = Number(endpoint.searchParams.get("days"));
+      return Response.json({ by_day: Array.from({length: count}, () => ({ calls: 0 })) });
+    },
+  });
+  client.activate(bearer, { email: "test@example.test", expiresAt: Date.now() + 60_000 });
+  for (const daysInWindow of days) {
+    const result = await client.usageSummary(daysInWindow);
+    assert.equal(result.status, "ready");
+    assert.equal(result.usage.by_day.length, daysInWindow);
+  }
+  await assert.rejects(client.usageSummary(31), /invalid_usage_period/);
+});

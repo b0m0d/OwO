@@ -279,7 +279,7 @@ class DesktopAccount {
   }
 
   async usageSummary(days) {
-    if (days !== 14 && days !== 30) throw new RangeError("account/invalid_usage_period");
+    if (days !== 7 && days !== 14 && days !== 30) throw new RangeError("account/invalid_usage_period");
     if (this.trialRequest) {
       const token = this.session?.token;
       await this.trialRequest;
