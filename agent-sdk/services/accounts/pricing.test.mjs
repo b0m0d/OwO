@@ -110,7 +110,7 @@ const existing = "legacy@example.test";
 const other = "other@example.test";
 const bearer = token => ({ Authorization: "Bearer " + token });
 
-async function accountFixture(t, timestamp, serveSite = false) {
+async function accountFixture(t, timestamp, serveSite = false, pilot = false, hostedUpstream = null, hostedTrialUntil = 0) {
   const root = resolve(tmpdir());
   const scratch = mkdtempSync(join(root, "owo-pricing-test-"));
   const database = join(scratch, "accounts.sqlite");
@@ -124,7 +124,13 @@ async function accountFixture(t, timestamp, serveSite = false) {
   const now = () => timestamp;
   const setNow = at => { timestamp = at; };
   const usageToken = randomToken();
-  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken });
+  let usagePilotAccountId;
+  if (pilot) {
+    const seed = new AccountStore(database, now);
+    try { usagePilotAccountId = seed.plan(existing).account_id; }
+    finally { seed.close(); }
+  }
+  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId, hostedUpstream, hostedTrialUntil });
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\LOCAL\\owo-pricing-" + randomToken() : join(scratch, "accounts.sock");
   server.listen(socketPath);
   await once(server, "listening");
@@ -402,4 +408,148 @@ test("concurrent requests reserve both quotas, and settlement, release and expir
   assert.equal(monthly.monthly.used, 100);
   setNow(Date.parse(monthly.monthly.resets_at));
   assert.equal((await authorizeOk("next-month", 1)).reserved_credits, 0.01);
+});
+
+test("a pilot meter is advertised and can settle only for its configured account", async t => {
+  const { get, post, browser, authorize, record } =
+    await accountFixture(t, Date.parse("2026-12-02T02:00:00Z"), false, true);
+  const web = browser(existing);
+  const outside = browser(other);
+  const pilot = await post("trial/start", web);
+  assert.equal(pilot.status, 200);
+  const plan = await pilot.json();
+  assert.equal(plan.metering_enabled, true);
+  assert.equal(plan.monthly.limit, 1000);
+  assert.equal(plan.weekly.limit, 500);
+  const unaffected = await get("plan", outside);
+  assert.equal(unaffected.metering_enabled, false);
+  const estimate = {
+    account_id: plan.account_id, event_id: "pilot-usage", model: flash,
+    max_prompt_tokens: 12_000, max_completion_tokens: 1000,
+  };
+  assert.equal((await authorize({ ...estimate, account_id: unaffected.account_id })).status, 403);
+  assert.equal((await authorize({ ...estimate, model: "custom-model" })).status, 400);
+  const authorized = await authorize(estimate);
+  assert.equal(authorized.status, 201);
+  const { authorization_id } = await authorized.json();
+  const { model, max_prompt_tokens, max_completion_tokens, ...key } = estimate;
+  const usage = { ...key, authorization_id, ...sample };
+  assert.equal((await record({ ...usage, account_id: unaffected.account_id })).status, 403);
+  assert.equal((await record(usage)).status, 201);
+  assert.equal((await record(usage)).status, 200);
+  const summary = await get("usage/summary", web);
+  assert.equal(summary.metering_enabled, true);
+  assert.equal(summary.monthly.used, 0.43);
+  assert.equal(summary.by_model[0].total_tokens, 13_000);
+  const otherSummary = await get("usage/summary", outside);
+  assert.equal(otherSummary.metering_enabled, false);
+  assert.equal(otherSummary.monthly.used, 0);
+});
+
+test("pilot account restriction rejects invalid or incomplete configuration", () => {
+  assert.throws(() => createAccountServer({
+    origin, database: ":memory:", usageToken: randomToken(), usagePilotAccountId: "wrong"
+  }), /OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID/);
+  assert.throws(() => createAccountServer({
+    origin, database: ":memory:", usagePilotAccountId: randomToken()
+  }), /OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID/);
+});
+
+test("hosted trial chats reconcile provider token usage for each model and reject duplicate or cross-account requests", async t => {
+  let calls = 0;
+  const seen = [];
+  const upstream = async input => {
+    calls++;
+    seen.push(input);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    return Response.json({
+      id: "fixture", choices: [{ message: {role: "assistant", content: "fixture answer"}, finish_reason: "stop" }],
+      usage: { prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 20 } },
+    });
+  };
+  const {store, get, post, browser} = await accountFixture(t, Date.parse("2026-12-02T02:00:00Z"), false, true, upstream);
+  const path = "hosted/chat/completions";
+  const request = model => ({model, messages: [{role: "user", content: "Hello"}], max_completion_tokens: 40});
+  const idem = n => ({ "Idempotency-Key": "fixture-request-" + n });
+  const owner = browser(existing);
+  const outsider = browser(other);
+  assert.equal((await post(path, {...owner, ...idem(1)}, request(flash))).status, 403); // Trial not started.
+  assert.equal((await post("trial/start", owner)).status, 200);
+  assert.equal((await post(path, {...outsider, ...idem(2)}, request(flash))).status, 403);
+  assert.equal((await post(path, {...owner, ...idem(3), Origin: "https://elsewhere.example"}, request(flash))).status, 403);
+  assert.equal((await post(path, {...owner, ...idem(4)}, request("unconfigured"))).status, 400);
+  const desktop = bearer(store.newSession(existing, "desktop").token);
+  const requests = await Promise.all([
+    post(path, {...desktop, ...idem(10)}, request(flash)),
+    post(path, {...desktop, ...idem(10)}, request(flash)),
+  ]);
+  assert.deepEqual(requests.map(r => r.status).sort(), [200,409]);
+  const flashReply = await requests.find(x => x.status === 200).json();
+  assert.equal(flashReply.usage.total_tokens, 150);
+  assert.equal(flashReply.owo_credits, 0.01);
+  const economyReply = await post(path, {...owner, ...idem(11)}, request(economy));
+  const kimiReply = await post(path, {...owner, ...idem(12)}, request(kimi));
+  assert.equal(economyReply.status, 200);
+  assert.equal((await economyReply.json()).owo_credits, 0.01);
+  assert.equal(kimiReply.status, 200);
+  assert.equal((await kimiReply.json()).owo_credits, 0.02);
+  assert.deepEqual(seen.map(x => x.model), [
+    "deepseek-v4-1-flash-261017", "deepseek-v4-1-flash-economy-261017", "kimi-k3-1-pro-261024",
+  ]);
+  assert.ok(seen.every(x => x.max_completion_tokens === 40 && x.stream === false && x.store === false));
+  assert.equal(calls, 3);
+  const bill = await get("usage/summary", owner);
+  assert.equal(bill.monthly.used, 0.04);
+  assert.equal(bill.weekly.used, 0.04);
+  assert.equal(bill.monthly.reserved, 0);
+  assert.equal((await get("usage/summary", outsider)).monthly.used, 0);
+});
+
+test("hosted pilot releases a known rejected call and never fabricates a missing token count", async t => {
+  const outcomes = [new Response(null, {status: 429}), Response.json({choices: []})];
+  const {get, post, browser, now, setNow} = await accountFixture(t, Date.parse("2026-12-02T02:00:00Z"),
+    false, true, async () => outcomes.shift());
+  const owner = browser(existing);
+  assert.equal((await post("trial/start", owner)).status, 200);
+  const body = {model: flash, messages: [{role: "user", content: "Hello"}]};
+  const path = "hosted/chat/completions";
+  assert.equal((await post(path, {...owner, "Idempotency-Key": "known-rejected-001"}, body)).status, 502);
+  assert.equal((await get("plan", owner)).monthly.reserved, 0);
+  assert.equal((await post(path, {...owner, "Idempotency-Key": "unknown-usage-001"}, body)).status, 502);
+  let plan = await get("plan", owner);
+  assert.equal(plan.monthly.used, 0);
+  assert.ok(plan.monthly.reserved > 0);
+  setNow(now() + 16 * 60_000);
+  plan = await get("plan", owner);
+  assert.equal(plan.monthly.reserved, 0);
+});
+
+test("expiring hosted trial allows two independently signed-in accounts without a pilot ID", async t => {
+  const at = Date.parse("2026-12-03T08:00:00Z");
+  const expires = at + 60_000;
+  const upstream = async () => Response.json({
+    choices: [{ message: { role: "assistant", content: "fixture" } }],
+    usage: { prompt_tokens: 34, completion_tokens: 16 },
+  });
+  const { get, post, browser, setNow } = await accountFixture(t, at, false, false, upstream, expires);
+  const route = "hosted/chat/completions";
+  const body = { model: economy, messages: [{ role: "user", content: "Hello" }], max_completion_tokens: 16 };
+  const headers = { "Idempotency-Key": "separate-account-001" };
+  const a = browser(existing), b = browser(other);
+  assert.equal((await post(route, headers, body)).status, 401);
+  assert.equal((await post(route, { ...a, ...headers }, body)).status, 403);
+  assert.equal((await post("trial/start", a)).status, 200);
+  assert.equal((await post("trial/start", b)).status, 200);
+  const bills = await Promise.all([a, b].map(async session => {
+    const reply = await post(route, { ...session, ...headers }, body);
+    assert.equal(reply.status, 200);
+    return get("usage/summary", session);
+  }));
+  for (const bill of bills) {
+    assert.equal(bill.monthly.remaining, 999.99);
+    assert.equal(bill.by_model[0].calls, 1);
+  }
+  setNow(expires);
+  assert.equal((await post(route, { ...a, "Idempotency-Key": "after-expiry-0000001" }, body)).status, 404);
+  assert.equal((await get("usage/summary", a)).monthly.remaining, 999.99);
 });

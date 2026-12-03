@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>OwO · 模型与积分测试</title>
+<style>body{font:16px/1.5 system-ui;margin:0;color-scheme:light dark}main{max-width:620px;margin:48px auto;padding:0 20px}button,textarea,select{font:inherit;padding:8px}textarea{box-sizing:border-box;width:100%;resize:vertical}label,textarea,select{display:block;margin-bottom:10px}button{margin-right:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere}#balance{font-variant-numeric:tabular-nums}</style>
+<main><a href="/account/">返回账户中心 / 登录</a><h1>模型与积分测试</h1>
+<p id="balance">正在读取账户…</p><button id="trial" type="button" hidden>开启 Pro 试用</button>
+<label for="model">模型</label><select id="model"><option value="deepseek-v4.1-flash-economy">DeepSeek Flash Economy</option><option value="deepseek-v4.1-flash">DeepSeek Flash</option><option value="kimi-k3.1-pro">Kimi K3.1 Pro</option></select>
+<label for="prompt">消息</label><textarea id="prompt" rows="4" maxlength="650" placeholder="输入一条简短消息"></textarea>
+<button id="send" type="button" disabled>发送并查看扣分</button><p id="status" role="status"></p><pre id="result"></pre></main><script src="/account/hosted-test/test.js" defer></script></html>

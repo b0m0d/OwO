@@ -6,6 +6,7 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AccountStore, digest, normalizeEmail, SESSION_MS, validNewPassword } from "./store.mjs";
 import { registrationFromEnv } from "./mailer.mjs";
+import { createArkTransport, hostedCompletion } from "./hosted-completion.mjs";
 
 const TOKEN = /^[a-zA-Z0-9_-]{43}$/;
 const MAX_BODY = 4096;
@@ -113,10 +114,21 @@ async function staticFile(req, res, pathname, siteRoot) {
 }
 
 export function createAccountServer({
-  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "",
+  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0,
 }) {
   if (usageToken && !tokenValue(usageToken)) throw new Error("OWO_ACCOUNT_USAGE_TOKEN 必须是 32 字节随机值的 Base64URL 表示");
+  if (usagePilotAccountId && (!usageToken || !tokenValue(usagePilotAccountId))) {
+    throw new Error("OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID requires a valid account ID and metering token");
+  }
+  if (hostedTrialUntil && (!Number.isSafeInteger(hostedTrialUntil) || hostedTrialUntil < 0 || hostedTrialUntil > now() + 24 * 60 * 60 * 1000)) {
+    throw new Error("Hosted trial must expire within 24 hours");
+  }
+  if (hostedUpstream && ((!usagePilotAccountId && !hostedTrialUntil) || !usageToken)) {
+    throw new Error("Hosted completion requires an explicit metering pilot or expiring trial");
+  }
   const usageKey = usageToken ? Buffer.from(usageToken) : null;
+  const canMeter = accountId => Boolean(usageKey && (!usagePilotAccountId || accountId === usagePilotAccountId));
+  const withMetering = snapshot => ({ ...snapshot, metering_enabled: canMeter(snapshot.account_id) });
   const publicUrl = new URL(origin);
   const loopback = publicUrl.hostname === "127.0.0.1" || publicUrl.hostname === "localhost";
   if (publicUrl.origin !== origin || (publicUrl.protocol !== "https:" && !(loopback && publicUrl.protocol === "http:"))) {
@@ -127,6 +139,7 @@ export function createAccountServer({
   const siteRoot = serveSite ? resolve(SITE) : null;
   const store = new AccountStore(database, now);
   const limit = createLimit(now);
+  const limitHosted = createLimit(now, 60_000);
   const limitMail = createLimit(now, 60 * 60 * 1000);
   let deliveries = 0;
   let closed = false;
@@ -203,20 +216,32 @@ export function createAccountServer({
           user: store.session(browserToken(req), "browser"),
           registrationEnabled: Boolean(registration),
         });
+      case "POST /account/api/hosted/chat/completions": {
+        if (!hostedUpstream || (hostedTrialUntil && now() >= hostedTrialUntil)) throw new HttpError(404, "not_found");
+        if (req.headers.authorization === undefined) requireOrigin(req);
+        const { email } = requireSession(req);
+        const account = store.plan(email);
+        if (!canMeter(account.account_id)) throw new HttpError(403, "metering_not_enabled_for_account");
+        if (account.trial.status !== "active") throw new HttpError(403, "active_trial_required");
+        if (!limitHosted(account.account_id, 6) || (hostedTrialUntil && !limitHosted("all-hosted-trial", 12))) throw new HttpError(429, "try_later");
+        const input = await json(req);
+        const answer = await hostedCompletion({ store, account, eventId: req.headers["idempotency-key"], input, upstream: hostedUpstream });
+        return reply(res, answer.status, answer.body);
+      }
       case "GET /account/api/plan": {
         const { email } = requireSession(req);
-        return reply(res, 200, { ...store.plan(email), metering_enabled: Boolean(usageKey) });
+        return reply(res, 200, withMetering(store.plan(email)));
       }
       case "POST /account/api/trial/start": {
         if (req.headers.authorization === undefined) requireOrigin(req);
         const { email } = requireSession(req);
-        return reply(res, 200, { ...store.startTrial(email), metering_enabled: Boolean(usageKey) });
+        return reply(res, 200, withMetering(store.startTrial(email)));
       }
       case "GET /account/api/usage/summary": {
         const { email } = requireSession(req);
         const days = searchParams.get("days") ?? "14";
         if (!/^(?:[1-9]|[12][0-9]|30)$/.test(days)) throw new HttpError(400, "invalid_days");
-        return reply(res, 200, { ...store.usageSummary(email, Number(days)), metering_enabled: Boolean(usageKey) });
+        return reply(res, 200, withMetering(store.usageSummary(email, Number(days))));
       }
       case "POST /account/api/usage/authorize":
       case "POST /account/api/usage/record": {
@@ -224,6 +249,7 @@ export function createAccountServer({
         const secret = desktopToken(req);
         if (!secret || !timingSafeEqual(Buffer.from(secret), usageKey)) throw new HttpError(401, "metering_required");
         const input = await json(req);
+        if (usagePilotAccountId && !canMeter(input?.account_id)) throw new HttpError(403, "metering_not_enabled_for_account");
         let result;
         const authorizing = pathname.endsWith("/authorize");
         try {
@@ -358,6 +384,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     serveSite: OWO_ACCOUNT_PREVIEW === "1", trustProxy: OWO_ACCOUNT_TRUST_PROXY === "1",
     registration: await registrationFromEnv(process.env),
     usageToken: process.env.OWO_ACCOUNT_USAGE_TOKEN,
+    usagePilotAccountId: process.env.OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID,
+    hostedTrialUntil: process.env.OWO_HOSTED_TRIAL_UNTIL
+      ? (Date.parse(process.env.OWO_HOSTED_TRIAL_UNTIL) || -1) : 0,
+    hostedUpstream: process.env.OWO_HOSTED_ARK_MODEL_API_KEY
+      ? createArkTransport(process.env.OWO_HOSTED_ARK_MODEL_API_KEY, process.env.OWO_HOSTED_ARK_MODE) : null,
   });
   server.listen(Number(OWO_ACCOUNT_PORT), "127.0.0.1", () => {
     console.log("OwO accounts listening at 127.0.0.1:" + server.address().port);

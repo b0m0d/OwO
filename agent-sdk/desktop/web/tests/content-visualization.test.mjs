@@ -497,8 +497,13 @@ test("账号积分页支持双标签切换、突出可用余量并同步模型�
   root.querySelector = selector => selector === "#credit-start-trial"
     ? elements["start-trial"] : elements[selector.slice("[data-credit-".length, -1)];
 
+  // The quote below expires at the next peak window. Do not use the CI runner's clock.
+  let now = Date.parse("2026-12-02T14:30:00.000Z");
+  class FixtureDate extends Date {
+    static now() { return now; }
+  }
   const window = { document: { createElement: tag => makeNode(tag) } };
-  vm.runInNewContext(readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8"), { window });
+  vm.runInNewContext(readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8"), { window, Date: FixtureDate });
   vm.runInNewContext(readFileSync(new URL("../views/usage-panel.view.js", import.meta.url), "utf8"), { window });
 
   const view = window.OwoAccountUsage.mount(root, {
@@ -541,5 +546,8 @@ test("账号积分页支持双标签切换、突出可用余量并同步模型�
   assert.match(elements.trend.innerHTML, /class="credit-chart-summary"/);
   assert.match(elements["model-rows"].innerHTML, /DeepSeek-V4\.1-Flash/);
   assert.match(elements["model-rows"].innerHTML, /0\.15x/);
+  now = Date.parse("2026-12-03T01:00:00.000Z");
+  await view.refresh();
+  assert.match(elements["model-rows"].innerHTML, /0\.30x/);
   assert.equal(window.OwoModelDisplay.pricing("deepseek-v4.1-flash", Date.parse("2026-12-02T02:30:00.000Z")).multiplierText, "0.15x");
 });

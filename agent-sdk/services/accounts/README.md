@@ -61,3 +61,55 @@ location /account/ {
 4. 在服务端交互式终端以服务账号运行 node admin.mjs 用户邮箱，使用与服务相同的 OWO_ACCOUNT_DB。输入初始密码时屏幕不会回显。重新设置该账号的密码会撤销既有会话。
 
 服务及站点测试可用 OWO_ACCOUNT_PREVIEW=1 在回环地址直接提供网页。开发模式下客户端可用 OWO_ACCOUNT_DEV_ORIGIN 指向相同的本地 HTTP 源，发布包固定使用官网 HTTPS。
+
+### Single-account metering rollout
+
+Set `OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID` together with `OWO_ACCOUNT_USAGE_TOKEN`
+to restrict both reservation and settlement to one immutable account ID. Other
+accounts keep their existing sign-in, plan, and trial behavior, report
+`metering_enabled: false`, and cannot be charged through these routes.
+Never give the metering token to a client.
+
+Enable both variables only after a trusted gateway has been verified to bind
+requests to that account and record provider-reported usage. Route custom API-key
+traffic outside the credit ledger. Verify a successful hosted settlement, a
+duplicate retry, and a custom-model call with no credit change before rollout.
+To stop metering, remove **both** variables and restart the account service;
+removing only the pilot account ID while leaving the token broadens metering.
+
+### First hosted trial request (server integration)
+
+The pilot exposes `POST /account/api/hosted/chat/completions` only when
+`OWO_HOSTED_ARK_MODEL_API_KEY` is set together with the two metering-pilot
+variables. It uses the standard Ark model API, not personal Coding Plan
+credentials. Do not enable it until the service owner has confirmed upstream
+model access and authorized the provider's usage charges. The key stays only
+in the server environment; there is no automatic fallback to a local proxy or
+another upstream.
+
+Authenticate with a desktop bearer or a same-origin browser session from the
+pilot account, with an active Pro trial. Send a unique `Idempotency-Key`
+(16–96 letters, digits, underscores or hyphens), the OwO model ID, and
+`messages` (text only, up to eight messages in a 4 KiB JSON request),
+optionally `max_completion_tokens` (1–512). This is a nonstreaming trial
+endpoint; existing desktop preset routing is not switched automatically.
+
+The endpoint reserves weekly and monthly quota before contacting Ark,
+reconciles the reported usage before returning the reply, and returns
+`owo_credits` plus the provider token counts. It never settles custom models.
+Known upstream rejections release the reserve; an ambiguous provider outcome
+holds the reservation until expiry without inventing usage. A duplicate
+request ID does not send a second upstream request. Review the matching
+usage summary and both quota balances when validating the first real call.
+
+### Temporary Coding Plan transport
+
+The default upstream remains the separate Ark model API. Set
+`OWO_HOSTED_ARK_MODE=coding-plan` to explicitly select the fixed Ark Coding Plan
+endpoint, with no fallback to the model API. For a time-boxed trial without an
+account allowlist, configure `OWO_ACCOUNT_USAGE_TOKEN` and set
+`OWO_HOSTED_TRIAL_UNTIL` to an ISO timestamp at most 24 hours in the future.
+Only authenticated accounts with an active trial can call the text endpoint;
+the endpoint rejects new calls once the trial window expires. Stored credit
+receipts remain visible. The provider credential is server-side only and
+must not be put in the app, a public response, or source control.
