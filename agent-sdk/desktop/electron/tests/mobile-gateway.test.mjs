@@ -162,3 +162,37 @@ test("private Serve refuses an occupied HTTPS port and confirms the local bindin
   config.AllowFunnel = { [tailnetHost]: true };
   await assert.rejects(tailscale.start(origin, true), /8443/);
 });
+
+test("native devices must be approved in the workbench and cannot decide tool approvals", async () => {
+  const { gateway, send, calls } = fixture();
+  const access = "A".repeat(43);
+  const headers = { authorization: "Bearer " + access };
+  const noBrowser = { ...headers, origin: undefined };
+  let valid = true;
+  gateway.nativeAccess = async key => key === access && valid
+    ? { status: "ready", data: { session: "B".repeat(43), expires_at: Date.now() + 60_000 } }
+    : { status: "denied" };
+  const task = { workspace_id: project.id, command_id: randomUUID(), type: "start", payload: { text: "One task" } };
+
+  assert.equal((await send("/native/connect", { headers, body: { platform: "android" } })).statusCode, 403);
+  assert.equal((await send("/native/connect", { headers: noBrowser, body: { platform: "android" } })).statusCode, 202);
+  assert.equal((await send("/native/threads", { headers })).statusCode, 401);
+  const pending = gateway.status().pending;
+  assert.ok(pending);
+  gateway.review(pending.id, true);
+  const device = (await send("/native/bootstrap", { headers })).json();
+  assert.deepEqual(device.capabilities, ["tasks", "desktop_approval"]);
+  assert.equal(device.csrf, undefined);
+  for (const type of ["approval", "stop", "shell"]) {
+    assert.equal((await send("/native/commands", { headers: noBrowser, body: { ...task, type } })).statusCode, 403);
+  }
+  assert.equal((await send("/native/commands", { headers: noBrowser, body: { ...task, workspace_id: randomUUID() } })).statusCode, 403);
+  assert.equal((await send("/native/commands", { headers: noBrowser, body: task })).statusCode, 200);
+  assert.equal(calls.filter(item => item.route === "/commands").length, 1);
+
+  valid = false;
+  assert.equal((await send("/native/threads", { headers })).json().error, "native_access_expired");
+  valid = true;
+  gateway.revoke(device.device.id);
+  assert.equal((await send("/native/threads", { headers })).statusCode, 401);
+});

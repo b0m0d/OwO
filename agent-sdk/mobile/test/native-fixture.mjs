@@ -147,6 +147,14 @@ const control = createServer((req, res) => {
       });
       return json(res, reply.status, await reply.json());
     }
+    if (req.url === "/offline") {
+      gateway.close();
+      return json(res, 200, {});
+    }
+    if (req.url === "/online") {
+      await gateway.listen({ origin: desktopOrigin, port: 18793, tailscale: false });
+      return json(res, 200, {});
+    }
     if (req.url === "/revoke") {
       for (const device of gateway.status().devices) gateway.revoke(device.id);
       return json(res, 200, {});

@@ -67,6 +67,7 @@ def main(apk, credentials, output):
         data = adb("exec-out", "screencap", "-p")
         assert data.startswith(b"\x89PNG\r\n\x1a\n")
         (output / (name + ".png")).write_bytes(data)
+        print("Captured " + name, flush=True)
 
     def login(email, password):
         view("text", "登录 OwO")
@@ -101,10 +102,10 @@ def main(apk, credentials, output):
         counts = control("/status")
         assert counts["accepted"] == 1 and counts["decisions"] == 1 and counts["thread"] and counts["run"]
 
-        adb("reverse", "--remove", "tcp:18793")
+        control("/offline", "POST")
         view("text", "电脑暂不可达。", prefix=True)
         screenshot("07-offline")
-        adb("reverse", "tcp:18793", "tcp:18793")
+        control("/online", "POST")
         view("text", "已完成")
         control("/revoke", "POST")
         view("text", "设备授权已失效。重新连接后在电脑上确认。")
