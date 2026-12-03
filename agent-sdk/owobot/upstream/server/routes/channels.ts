@@ -67,7 +67,7 @@ export interface ChannelRouteDeps {
   roomMemberContexts: Pick<RoomContextTracker, "request">;
   skillReview: Pick<SkillReview, "dropThread">;
   groupSpeakers: ReadonlyMap<string, { botId: string }>;
-  groupTurnOperations: ReadonlyMap<string, ReadonlySet<{ threadId: string; cancelled: boolean }>>;
+  groupTurnOperations: ReadonlyMap<string, ReadonlySet<{ id?: string; threadId: string; cancelled: boolean }>>;
   lastReply: Pick<Map<string, string>, "delete">;
   cloudThreadRefusal(auth: RequestAuth, threadId: string): string | null;
   messageSender(auth: RequestAuth): ResolvedSender | undefined;
@@ -663,6 +663,10 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       }
       const activeOperations = [...(groupTurnOperations.get(group.id) ?? [])]
         .filter((operation) => !operation.cancelled);
+      if (body.expectedRunId !== undefined && (!deps.owobotManaged || body.expectedRunRevision !== body.expectedRunId ||
+          !activeOperations.some(operation => operation.threadId === body.threadId && operation.id === body.expectedRunId))) {
+        return json(res, 409, { error: "the room has moved on to another turn" });
+      }
       const targetThreadIds = body.threadId !== undefined
         ? [body.threadId]
         : activeOperations.length > 0
