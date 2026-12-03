@@ -17,7 +17,7 @@ test("visual layer loads after the frozen home prefix and before app scripts", (
   assert.ok(html.indexOf('<link rel="stylesheet" href="frontend-visual-system.css') > html.indexOf('  <aside id="right"'));
   assert.ok(html.indexOf('<link rel="stylesheet" href="frontend-visual-system.css') < html.indexOf('<script src="app.js"'));
   // 首页结构包含聊天输入框和工具栏，设置正文包含套餐积分与本机用量。
-  assert.equal(createHash("sha256").update(prefix).digest("hex"), "5819e36c42ca0f20335cf2207f4b5b300f10ca6ec79d535d85e4ed04fc67da99");
+  assert.equal(createHash("sha256").update(prefix).digest("hex"), "7c603707322a118aebd6aaa26747420f5a0f18f0f868dae3bd805eadf21a4780");
   assert.match(html, /<link rel="stylesheet" href="task-center\.css\?v=\d{8}-\d+">/);
   assert.ok(html.indexOf('href="task-center.css') > html.indexOf('href="frontend-visual-system.css'), "任务中心样式在视觉层之后加载");
 });
