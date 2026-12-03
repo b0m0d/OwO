@@ -2031,6 +2031,15 @@ function pluginCard(plugin) {
         .join("") +
       "</details>"
     : "";
+  const runtime = plugin.runtime;
+  const connected = Array.isArray(runtime?.connected_servers) ? runtime.connected_servers.length : 0;
+  const effective = runtime?.trust_blocked && enabled ? "工作区未信任"
+    : !enabled ? "已禁用"
+    : runtime?.configured_servers > 0 && connected < runtime.configured_servers
+      ? "已启用 · MCP 未全部连接" : "已启用";
+  const runtimeHtml = enabled && runtime
+    ? '<span class="ps-chip">' + esc("MCP " + connected + "/" + runtime.configured_servers +
+      " · 活跃 hooks " + runtime.active_hooks) + "</span>" : "";
   const hidden = plugin.tools_hidden ? '<span class="ps-chip">工具已隐藏</span>' : "";
   const signed = plugin.signed
     ? '<span class="ps-chip" title="签名在安装/更新时校验">已签名</span>'
@@ -2046,7 +2055,8 @@ function pluginCard(plugin) {
     "</div>" +
     `<p class="ps-card-desc">${esc(plugin.description || "暂无描述")}</p>` +
     '<div class="ps-chips">' +
-    `<span class="ps-chip">${enabled ? "已启用" : "已禁用"}</span>` +
+    `<span class="ps-chip">${esc(effective)}</span>` +
+    runtimeHtml +
     `<span class="ps-chip" title="插件包格式">${formatLabel}</span>` +
     signed +
     `<span class="ps-chip">${esc((plugin.permissions || []).join("、") || "无权限声明")}</span>` +
@@ -2059,14 +2069,15 @@ function pluginCard(plugin) {
     "</div>";
   card.querySelector("button").addEventListener("click", async () => {
     try {
-      await api(`/plugins/${encodeURIComponent(plugin.id)}/enabled`, {
+      const result = await api(`/plugins/${encodeURIComponent(plugin.id)}/enabled`, {
         method: "POST",
         body: JSON.stringify({ enabled: !enabled }),
       });
-      showToast(`插件 ${plugin.name} 已${enabled ? "禁用" : "启用"}`);
+      showToast(`插件 ${plugin.name} 已${enabled ? "禁用" : "启用"}${result.restart_required ? "；插件技能重启核心后更新" : ""}`);
       await refreshPlugins();
     } catch (error) {
       showToast(`切换失败：${friendlyError(error)}`);
+      await refreshPlugins();
     }
   });
   return card;

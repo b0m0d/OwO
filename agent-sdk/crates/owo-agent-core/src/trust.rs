@@ -128,8 +128,14 @@ impl TrustStore {
         let key = Self::key(workspace);
         let file = self.load_file();
         let record = file.workspaces.get(&key).cloned();
-        let fingerprint = fingerprint(workspace);
-        let reasons = risky_entries(workspace);
+        let (fingerprint, complete) = match fingerprint(workspace) {
+            Ok(fingerprint) => (fingerprint, true),
+            Err(_) => (String::new(), false),
+        };
+        let mut reasons = risky_entries(workspace);
+        if !complete {
+            reasons.push("标准插件内容无法完整验证".to_string());
+        }
         let recorded_fingerprint = record.as_ref().map(|record| record.fingerprint.clone());
         let explicitly_revoked = record.as_ref().is_some_and(|record| !record.trusted);
         let fingerprint_changed = record
@@ -138,7 +144,7 @@ impl TrustStore {
             .unwrap_or(false);
         let trusted = record
             .as_ref()
-            .map(|record| record.trusted && !fingerprint_changed)
+            .map(|record| record.trusted && complete && !fingerprint_changed)
             .unwrap_or(false);
         TrustStatus {
             workspace: key,
@@ -161,7 +167,7 @@ impl TrustStore {
             TrustRecord {
                 trusted: true,
                 trusted_at: chrono::Utc::now().to_rfc3339(),
-                fingerprint: fingerprint(workspace),
+                fingerprint: fingerprint(workspace)?,
             },
         );
         self.save_file(&file)?;
@@ -178,7 +184,7 @@ impl TrustStore {
             TrustRecord {
                 trusted: false,
                 trusted_at: chrono::Utc::now().to_rfc3339(),
-                fingerprint: fingerprint(workspace),
+                fingerprint: fingerprint(workspace).unwrap_or_default(),
             },
         );
         self.save_file(&file)?;
@@ -225,7 +231,10 @@ fn risky_entries(workspace: &Path) -> Vec<String> {
     if let Ok(entries) = std::fs::read_dir(workspace.join("plugins")) {
         let mut names: Vec<String> = entries
             .flatten()
-            .filter(|entry| entry.path().join("manifest.json").is_file())
+            .filter(|entry| {
+                entry.path().join("manifest.json").is_file()
+                    || owo_agent_plugins::agent_plugins::is_agent_plugin_dir(&entry.path())
+            })
             .filter_map(|entry| entry.file_name().into_string().ok())
             .collect();
         names.sort();
@@ -243,10 +252,12 @@ fn risky_entries(workspace: &Path) -> Vec<String> {
 /// 配置指纹：settings/hooks 所在文件 + 项目规则 + 插件 manifest 的内容哈希。
 ///
 /// 只做 sha256，不解析内容；文件集合有界（插件 manifest 最多 64 个）。
-fn fingerprint(workspace: &Path) -> String {
+fn fingerprint(workspace: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     let mut files: Vec<PathBuf> = Vec::new();
+    let mut remaining_bytes = 32 * 1024 * 1024_u64;
+    let mut remaining_entries = 4096_usize;
     for name in ["settings.json", "AGENTS.md", "CLAUDE.md"] {
         let path = workspace.join(name);
         if path.is_file() {
@@ -254,20 +265,102 @@ fn fingerprint(workspace: &Path) -> String {
         }
     }
     if let Ok(entries) = std::fs::read_dir(workspace.join("plugins")) {
-        let mut manifests: Vec<PathBuf> = entries
+        let mut packages: Vec<_> = entries
             .flatten()
-            .map(|entry| entry.path().join("manifest.json"))
-            .filter(|path| path.is_file())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.join("manifest.json").is_file()
+                    || owo_agent_plugins::agent_plugins::is_agent_plugin_dir(path)
+            })
             .collect();
-        manifests.sort();
-        files.extend(manifests.into_iter().take(64));
+        packages.sort();
+        if packages.len() > 64 {
+            return Err("Too many workspace plugin packages to verify".into());
+        }
+        for root in packages {
+            if owo_agent_plugins::agent_plugins::is_agent_plugin_dir(&root) {
+                digest_workspace_plugin(
+                    &root,
+                    &mut remaining_entries,
+                    &mut remaining_bytes,
+                    &mut hasher,
+                )?;
+            } else {
+                files.push(root.join("manifest.json"));
+            }
+        }
     }
     for file in files {
         if let Ok(bytes) = std::fs::read(&file) {
             hasher.update(bytes);
         }
     }
-    format!("{:x}", hasher.finalize())
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Hash standard package contents, including scripts, without letting a workspace
+/// force unbounded filesystem work. Failure leaves the workspace explicitly untrusted.
+fn digest_workspace_plugin(
+    root: &Path,
+    entries: &mut usize,
+    bytes: &mut u64,
+    hasher: &mut sha2::Sha256,
+) -> Result<(), String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let error = |e: std::io::Error| e.to_string();
+    if !std::fs::symlink_metadata(root)
+        .map_err(error)?
+        .file_type()
+        .is_dir()
+    {
+        return Err("Plugin root must be a real directory".into());
+    }
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).map_err(error)? {
+            *entries = entries
+                .checked_sub(1)
+                .ok_or("Too many workspace plugin entries")?;
+            let entry = entry.map_err(error)?;
+            let kind = entry.file_type().map_err(error)?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                files.push(entry.path());
+            } else {
+                return Err("Unsupported entry in workspace plugin".into());
+            }
+        }
+    }
+    files.sort();
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    hasher.update(name.len().to_le_bytes());
+    hasher.update(name.as_bytes());
+    for path in files {
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy();
+        let mut file = std::fs::File::open(&path).map_err(error)?;
+        let mut file_hash = sha2::Sha256::new();
+        let mut buf = [0; 8192];
+        loop {
+            let count = file.read(&mut buf).map_err(error)?;
+            if count == 0 {
+                break;
+            }
+            *bytes = bytes
+                .checked_sub(count as u64)
+                .ok_or("Workspace plugin content exceeds trust scan budget")?;
+            file_hash.update(&buf[..count]);
+        }
+        hasher.update(relative.len().to_le_bytes());
+        hasher.update(relative.as_bytes());
+        hasher.update(file_hash.finalize());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -283,6 +376,29 @@ mod tests {
         assert!(!status.gated, "没有危险配置的仓库不应进入信任门");
         assert!(!status.trusted);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standard_package_requires_trust_again_when_a_script_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = tmp.path().join("plugins").join("example");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"example","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(plugin.join("hook.py"), "pass").unwrap();
+        let trust = TrustStore::new(tmp.path().join("data"));
+        assert!(trust.status(tmp.path()).gated);
+        assert!(trust.trust(tmp.path()).unwrap().trusted);
+        std::fs::write(
+            plugin.join("hook.py"),
+            "# harmless new fixture version\npass",
+        )
+        .unwrap();
+        let changed = trust.status(tmp.path());
+        assert!(changed.changed && changed.gated && !changed.trusted);
     }
 
     #[test]

@@ -232,6 +232,8 @@ pub struct AppState {
     pub elements: Arc<Mutex<owo_agent_core::ElementRegistry>>,
     /// 插件启用状态（进程级热卸载的持久化基础）。
     pub plugin_state: Arc<Mutex<owo_agent_core::plugin::PluginStateStore>>,
+    /// Serializes plugin toggles with the initial MCP registration.
+    pub plugin_lifecycle: Arc<tokio::sync::Mutex<()>>,
     /// hooks 的来源快照（settings.json 与插件包分开存，合并后交给 Agent）。
     pub hook_sources: Arc<Mutex<HookSources>>,
     /// 持久场景图（跨请求保持模板命中率/历史命中先验；元素每请求从注册表刷新）。
@@ -325,6 +327,25 @@ impl AppState {
             drop(sources);
             self.agent
                 .set_hooks(owo_agent_core::hooks::HookManager::from_configs(&merged));
+        }
+    }
+
+    /// Change a single plugin's hooks without admitting newly discovered packages.
+    pub(crate) fn set_plugin_hooks_for(
+        &self,
+        id: &str,
+        hooks: Vec<owo_agent_core::hooks::HookConfig>,
+    ) {
+        if let Ok(mut sources) = self.hook_sources.lock() {
+            let source = format!("plugin:{id}");
+            sources
+                .plugins
+                .retain(|hook| hook.source.as_deref() != Some(source.as_str()));
+            sources.plugins.extend(hooks);
+            self.agent
+                .set_hooks(owo_agent_core::hooks::HookManager::from_configs(
+                    &sources.merged(),
+                ));
         }
     }
 
@@ -532,6 +553,7 @@ impl AppState {
             ))),
             audit_flushed: Arc::new(Mutex::new(0)),
             workspace,
+            plugin_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             plugin_state: Arc::new(Mutex::new(owo_agent_core::plugin::PluginStateStore::new(
                 Some(data_root.join("plugin_state.json")),
             ))),

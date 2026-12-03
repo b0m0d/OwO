@@ -298,6 +298,7 @@ pub(crate) async fn run_serve(args: ServeArgs) -> Result<(), Box<dyn std::error:
         Arc::clone(&state.agent),
         mcp_configs,
         Arc::clone(&state.plugin_state),
+        Some(Arc::clone(&state.plugin_lifecycle).lock_owned().await),
     );
     let result = axum::serve(listener, app).await;
     state.stop_owobot().await;
