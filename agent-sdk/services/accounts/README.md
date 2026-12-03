@@ -101,3 +101,15 @@ Known upstream rejections release the reserve; an ambiguous provider outcome
 holds the reservation until expiry without inventing usage. A duplicate
 request ID does not send a second upstream request. Review the matching
 usage summary and both quota balances when validating the first real call.
+
+### Temporary Coding Plan transport
+
+The default upstream remains the separate Ark model API. Set
+`OWO_HOSTED_ARK_MODE=coding-plan` to explicitly select the fixed Ark Coding Plan
+endpoint, with no fallback to the model API. For a time-boxed trial without an
+account allowlist, configure `OWO_ACCOUNT_USAGE_TOKEN` and set
+`OWO_HOSTED_TRIAL_UNTIL` to an ISO timestamp at most 24 hours in the future.
+Only authenticated accounts with an active trial can call the text endpoint;
+the endpoint rejects new calls once the trial window expires. Stored credit
+receipts remain visible. The provider credential is server-side only and
+must not be put in the app, a public response, or source control.

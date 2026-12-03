@@ -10,12 +10,20 @@ const MAX_PROMPT = 8192; // Conservative reservation for the route's 4 KiB JSON 
 const MAX_RESPONSE_BYTES = 128 * 1024;
 const KEY = /^[A-Za-z0-9_-]{1,256}$/;
 
-export function createArkTransport(key) {
+const ARK_CODING_URL = "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions";
+const CODING_MODELS = new Map([...MODELS].map(([alias, model]) => [model, alias]));
+
+export function createArkTransport(key, mode = "model-api") {
+  if (!["model-api", "coding-plan"].includes(mode)) throw new Error("Invalid hosted Ark mode");
+  const codingPlan = mode === "coding-plan";
   if (!KEY.test(key)) throw new Error("Invalid OWO_HOSTED_ARK_MODEL_API_KEY");
-  return body => fetch(ARK_URL, {
+  return body => fetch(codingPlan ? ARK_CODING_URL : ARK_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
-    body: JSON.stringify(body),
+    body: JSON.stringify(codingPlan ? {
+      model: CODING_MODELS.get(body.model), messages: body.messages,
+      max_tokens: body.max_completion_tokens, stream: false,
+    } : body),
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
   });

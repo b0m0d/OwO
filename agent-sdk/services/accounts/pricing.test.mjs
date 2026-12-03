@@ -110,7 +110,7 @@ const existing = "legacy@example.test";
 const other = "other@example.test";
 const bearer = token => ({ Authorization: "Bearer " + token });
 
-async function accountFixture(t, timestamp, serveSite = false, pilot = false, hostedUpstream = null) {
+async function accountFixture(t, timestamp, serveSite = false, pilot = false, hostedUpstream = null, hostedTrialUntil = 0) {
   const root = resolve(tmpdir());
   const scratch = mkdtempSync(join(root, "owo-pricing-test-"));
   const database = join(scratch, "accounts.sqlite");
@@ -130,7 +130,7 @@ async function accountFixture(t, timestamp, serveSite = false, pilot = false, ho
     try { usagePilotAccountId = seed.plan(existing).account_id; }
     finally { seed.close(); }
   }
-  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId, hostedUpstream });
+  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId, hostedUpstream, hostedTrialUntil });
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\LOCAL\\owo-pricing-" + randomToken() : join(scratch, "accounts.sock");
   server.listen(socketPath);
   await once(server, "listening");
@@ -522,4 +522,34 @@ test("hosted pilot releases a known rejected call and never fabricates a missing
   setNow(now() + 16 * 60_000);
   plan = await get("plan", owner);
   assert.equal(plan.monthly.reserved, 0);
+});
+
+test("expiring hosted trial allows two independently signed-in accounts without a pilot ID", async t => {
+  const at = Date.parse("2026-12-03T08:00:00Z");
+  const expires = at + 60_000;
+  const upstream = async () => Response.json({
+    choices: [{ message: { role: "assistant", content: "fixture" } }],
+    usage: { prompt_tokens: 34, completion_tokens: 16 },
+  });
+  const { get, post, browser, setNow } = await accountFixture(t, at, false, false, upstream, expires);
+  const route = "hosted/chat/completions";
+  const body = { model: economy, messages: [{ role: "user", content: "Hello" }], max_completion_tokens: 16 };
+  const headers = { "Idempotency-Key": "separate-account-001" };
+  const a = browser(existing), b = browser(other);
+  assert.equal((await post(route, headers, body)).status, 401);
+  assert.equal((await post(route, { ...a, ...headers }, body)).status, 403);
+  assert.equal((await post("trial/start", a)).status, 200);
+  assert.equal((await post("trial/start", b)).status, 200);
+  const bills = await Promise.all([a, b].map(async session => {
+    const reply = await post(route, { ...session, ...headers }, body);
+    assert.equal(reply.status, 200);
+    return get("usage/summary", session);
+  }));
+  for (const bill of bills) {
+    assert.equal(bill.monthly.remaining, 999.99);
+    assert.equal(bill.by_model[0].calls, 1);
+  }
+  setNow(expires);
+  assert.equal((await post(route, { ...a, "Idempotency-Key": "after-expiry-0000001" }, body)).status, 404);
+  assert.equal((await get("usage/summary", a)).monthly.remaining, 999.99);
 });
