@@ -72,3 +72,19 @@ It uses its own application identity and contains the OwO desktop, release core,
 Use the default installer entry point for the IME-connected OwO desktop.
 The runtime manifest and the core's `--version` identify their source commit.
 For local validation, `-OwobotDemo -Configuration debug` writes a separate installer under `agent-sdk/dist/owobot-demo-debug/`.
+
+
+## OwO 手机端内测
+
+Windows 桌面端的 **设置 → 手机控制** 可以授权一个 OwOBot 工作区。手机和电脑接入同一 Tailscale 私网。电脑需启用 MagicDNS 和 HTTPS，OwO 会在私网的 8443 端口启动 Serve。
+
+在电脑选定工作区并启用手机控制后，用手机扫描安装二维码。iPhone 从 Safari 的分享菜单添加到主屏幕，Android 从 Chrome 的菜单安装。再从主屏幕打开 OwO，输入电脑生成的六位码，由电脑确认设备。关闭桌面窗口时可在托盘继续运行。接通电源时可以开启保持唤醒。
+
+手机沿用授权工作区的会话和审批。电脑暂不可达时可保留草稿，重新连接后手动发送。手机的任务入口与 Windows 桌面主 Agent 分开，首版从 OwOBot 群聊接收任务。
+
+运行定向验证时使用隔离工作区和模型。
+
+    node --test agent-sdk/desktop/electron/tests/mobile-gateway.test.mjs
+    pnpm --dir agent-sdk/owobot/upstream exec vitest run server/routes/owo-mobile.test.ts
+
+跨网验收需要一台已连接 Tailscale 的 Windows 与一台手机。用流量发送任务，锁屏后恢复并核对进度，再在电脑端打开同一会话核对结果。撤销设备后，已打开的手机连接应立即结束。

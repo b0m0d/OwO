@@ -16,6 +16,16 @@ contextBridge.exposeInMainWorld("owo", {
       return () => ipcRenderer.removeListener("account:state", listener);
     },
   },
+  mobile: {
+    status: () => ipcRenderer.invoke("mobile:status"),
+    pick: () => ipcRenderer.invoke("mobile:pick"),
+    enable: input => ipcRenderer.invoke("mobile:enable", input),
+    disable: () => ipcRenderer.invoke("mobile:disable"),
+    setPower: value => ipcRenderer.invoke("mobile:power", value),
+    issue: () => ipcRenderer.invoke("mobile:issue"),
+    review: (id, accepted) => ipcRenderer.invoke("mobile:review", id, accepted),
+    revoke: id => ipcRenderer.invoke("mobile:revoke", id),
+  },
   updater: {
     status: () => ipcRenderer.invoke("updater:status"),
     check: () => ipcRenderer.invoke("updater:check"),

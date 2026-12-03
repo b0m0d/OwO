@@ -23,6 +23,11 @@ export function collaborationPath(path: string): string {
   const group = new URLSearchParams(location.search).get("group");
   if (!group) return "/owobot" + path;
   const url = new URL("/owobot" + path, location.origin);
+  const response = /^\/api\/threads\/([\w-]+)\/respond$/.exec(path);
+  if (response && new URLSearchParams(location.search).get("mode") !== "chat") {
+    url.pathname = "/owobot/api/groups/" + encodeURIComponent(group) + "/messages";
+    url.searchParams.set("owoApproval", response[1]!);
+  }
   url.searchParams.set("owoProject", group);
   return url.pathname + url.search;
 }
