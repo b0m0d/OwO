@@ -1019,6 +1019,9 @@ impl PluginManager {
 
     /// 卸载：移除激活目录（备份保留由调用方决定）。
     pub fn uninstall(&self, id: &str) -> Result<Vec<String>, String> {
+        if !valid_plugin_directory_id(id) {
+            return Err("Invalid plugin identifier".into());
+        }
         let target = self.data_root.join("plugins").join(id);
         if !target.exists() {
             return Err(format!("插件 {id} 未安装"));
@@ -1026,6 +1029,14 @@ impl PluginManager {
         std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
         Ok(vec![format!("已卸载 {id}")])
     }
+}
+
+/// Validate plugin IDs before treating them as a single filesystem component.
+pub fn valid_plugin_directory_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "." && id != ".."
+        && !id.ends_with('.')
+        && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
 /// 递归拷贝目录（std 实现；忽略符号链接；R10：逐文件拒绝 `..` 组件/绝对路径/符号链接，

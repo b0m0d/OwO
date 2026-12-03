@@ -27,13 +27,37 @@ pub(super) async fn plugins_list(State(state): State<Arc<AppState>>) -> Json<Val
         .lock()
         .map(|guard| guard.disabled_ids())
         .unwrap_or_default();
+    let trust = state.trust_store.status(&state.workspace);
     let items: Vec<Value> = plugins
         .into_iter()
         .map(|(path, manifest)| {
             let enabled = !plugin_state.contains(&manifest.id);
-            let tools_hidden = state
-                .agent
-                .tool_disabled(&owo_agent_core::tools::mcp_tool_prefix(&manifest.id));
+            let configured = owo_agent_core::plugin_mcp_configs(&path, &manifest);
+            let connected = state.agent.mcp_clients().names();
+            let connected_servers: Vec<_> = configured
+                .iter()
+                .map(|mcp| &mcp.name)
+                .filter(|name| connected.contains(name))
+                .collect();
+            let tools_hidden = !enabled
+                || (!configured.is_empty()
+                    && configured.iter().all(|mcp| {
+                        state
+                            .agent
+                            .tool_disabled(&owo_agent_core::tools::mcp_tool_prefix(&mcp.name))
+                    }));
+            let hook_source = format!("plugin:{}", manifest.id);
+            let active_hooks = state
+                .hook_sources
+                .lock()
+                .map(|sources| {
+                    sources
+                        .plugins
+                        .iter()
+                        .filter(|hook| hook.source.as_deref() == Some(hook_source.as_str()))
+                        .count()
+                })
+                .unwrap_or(0);
             // 签名状态：历史格式看清单字段；规范包看包根是否有 plugin.sig.json
             // （只报告"有无"，不在此处重算摘要——验签发生在安装/更新/check）。
             let signed = manifest.signature.is_some()
@@ -54,6 +78,12 @@ pub(super) async fn plugins_list(State(state): State<Arc<AppState>>) -> Json<Val
                 "enabled": enabled,
                 "signed": signed,
                 "tools_hidden": tools_hidden,
+                "runtime": {
+                    "configured_servers": configured.len(),
+                    "connected_servers": connected_servers,
+                    "active_hooks": active_hooks,
+                    "trust_blocked": trust.gated && !trust.trusted,
+                },
                 "permissions": manifest.permissions,
                 // 历史单服务器字段（保留兼容）；Agent Plugins 包见 mcp_servers。
                 "mcp": manifest.mcp.as_ref().map(|mcp| json!({
@@ -89,62 +119,117 @@ pub(super) async fn plugins_list(State(state): State<Arc<AppState>>) -> Json<Val
     Json(json!({ "count": items.len(), "plugins": items }))
 }
 
+type PluginError = (StatusCode, String);
+
+fn persist_enabled(state: &AppState, id: &str, enabled: bool) -> Result<(), PluginError> {
+    state
+        .plugin_state
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "插件状态不可用".into()))?
+        .set_enabled(id, enabled)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))
+}
+
 pub(super) async fn plugin_enabled(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<PluginEnabledRequest>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    {
-        let mut plugin_state = state.plugin_state.lock().map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "插件状态锁中毒".to_string(),
-            )
-        })?;
-        plugin_state
-            .set_enabled(&id, request.enabled)
-            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+) -> Result<Json<Value>, PluginError> {
+    let _lifecycle = state.plugin_lifecycle.lock().await;
+    let plugins = owo_agent_core::discover_plugins(&state.workspace, &state.data_root);
+    let Some((path, manifest)) = plugins.iter().find(|(_, manifest)| manifest.id == id) else {
+        // Keep the historical idempotent disable response, without creating orphan state.
+        if request.enabled {
+            return Err((StatusCode::NOT_FOUND, "未找到插件".into()));
+        }
+        owo_agent_server::event_stream::hub()
+            .publish_invalidate(owo_agent_server::event_stream::InvalidateDomain::Plugins);
+        return Ok(Json(
+            json!({"ok":true,"id":id,"enabled":false,"tools":0,"process_killed":false}),
+        ));
+    };
+    let trust = state.trust_store.status(&state.workspace);
+    if request.enabled && trust.gated && !trust.trusted {
+        return Err((StatusCode::FORBIDDEN, "工作区未受信任；未启动插件".into()));
     }
-    let prefix = owo_agent_core::tools::mcp_tool_prefix(&id);
+
+    let configs = owo_agent_core::plugin_mcp_configs(path, manifest);
+    let prefix = |name: &str| owo_agent_core::tools::mcp_tool_prefix(name);
+    let manual = std::fs::read_to_string(state.data_root.join("mcp-servers.json"))
+        .ok()
+        .and_then(|data| serde_json::from_str::<Vec<owo_agent_core::McpServerConfig>>(&data).ok())
+        .unwrap_or_default();
+    let mut occupied: std::collections::HashSet<_> =
+        manual.iter().map(|config| prefix(&config.name)).collect();
+    for (other_path, other) in plugins.iter().filter(|(_, other)| other.id != id) {
+        occupied.extend(
+            owo_agent_core::plugin_mcp_configs(other_path, other)
+                .iter()
+                .map(|config| prefix(&config.name)),
+        );
+    }
+    let mut own = std::collections::HashSet::new();
+    if configs.iter().any(|config| {
+        let namespace = prefix(&config.name);
+        occupied.contains(&namespace) || !own.insert(namespace)
+    }) {
+        return Err((
+            StatusCode::CONFLICT,
+            "MCP 工具命名冲突；未修改插件状态".into(),
+        ));
+    }
+
+    // Deny model dispatch until the entire set connects. A partial failure
+    // must not leave a running or visible subset presented as enabled.
+    persist_enabled(&state, &id, false)?;
+    for config in &configs {
+        state
+            .agent
+            .set_tool_prefix_enabled(&prefix(&config.name), false);
+    }
+    state.set_plugin_hooks_for(&id, Vec::new());
     let mut process_killed = false;
+    for config in &configs {
+        process_killed |= state
+            .agent
+            .shutdown_mcp_server(&config.name)
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "插件已禁用，但进程关闭未确认；请重启核心".into(),
+                )
+            })?;
+    }
     let mut tools = 0usize;
     if request.enabled {
-        // 启用：重新连接插件 MCP 服务器并注册工具（幂等：先清理旧连接再连接）。
-        let _ = state.agent.shutdown_mcp_server(&id).await;
-        let discovered = owo_agent_core::discover_plugins(&state.workspace, &state.data_root);
-        let Some((manifest_path, manifest)) = discovered.into_iter().find(|(_, m)| m.id == id)
-        else {
-            return Err((
-                StatusCode::NOT_FOUND,
-                format!("插件 {id} 不存在（已从工作区移除？）"),
-            ));
-        };
-        match owo_agent_core::plugin_mcp_config(&manifest_path, &manifest) {
-            Some(config) => match state.agent.connect_mcp_server(&config).await {
-                Ok(count) => {
-                    tools = count;
-                    state.agent.set_tool_prefix_enabled(&prefix, true);
-                }
-                Err(error) => {
-                    // 连接失败仍标记启用（状态持久化），工具不可用由 UI 提示。
-                    return Err((
+        let activate = async {
+            for config in &configs {
+                tools += state.agent.connect_mcp_server(config).await.map_err(|_| {
+                    (
                         StatusCode::BAD_GATEWAY,
-                        format!("插件 MCP 服务器连接失败：{error}"),
-                    ));
-                }
-            },
-            None => {
-                // 无 MCP 声明（纯视图插件）：仅恢复前缀。
-                state.agent.set_tool_prefix_enabled(&prefix, true);
+                        format!("MCP 连接失败：{}", config.name),
+                    )
+                })?;
             }
+            persist_enabled(&state, &id, true)
         }
-    } else {
-        // 禁用：进程级热卸载（kill 子进程 + 撤销工具）。
-        process_killed = state
-            .agent
-            .shutdown_mcp_server(&id)
-            .await
-            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .await;
+        if let Err(error) = activate {
+            for config in &configs {
+                let _ = state.agent.shutdown_mcp_server(&config.name).await;
+            }
+            return Err(error);
+        }
+        for config in &configs {
+            state
+                .agent
+                .set_tool_prefix_enabled(&prefix(&config.name), true);
+        }
+        state.set_plugin_hooks_for(
+            &id,
+            owo_agent_core::hooks::plugin_hook_configs(&id, &manifest.hooks),
+        );
     }
     if let Ok(mut audit) = state.agent.audit_log().lock() {
         audit.record(
@@ -153,27 +238,24 @@ pub(super) async fn plugin_enabled(
             Some(id.clone()),
             Some(true),
             format!(
-                "插件 {} 已{}（{}）",
-                id,
-                if request.enabled { "启用" } else { "禁用" },
-                if request.enabled {
-                    format!("重新连接 MCP，工具 {tools} 个")
-                } else if process_killed {
-                    "进程级热卸载（子进程已终止）".to_string()
-                } else {
-                    "无 MCP 子进程".to_string()
-                }
+                "enabled={}, servers={}, tools={}",
+                request.enabled,
+                configs.len(),
+                tools
             ),
         );
     }
-    // §3.2：插件启停成功后发布 plugins 域失效（失败路径提前 return，不发布）。
     owo_agent_server::event_stream::hub()
         .publish_invalidate(owo_agent_server::event_stream::InvalidateDomain::Plugins);
+    let restart_required = path
+        .parent()
+        .is_some_and(|root| root.join("skills").is_dir());
     Ok(Json(json!({
         "ok": true,
         "id": id,
         "enabled": request.enabled,
         "process_killed": process_killed,
         "tools": tools,
+        "restart_required": restart_required,
     })))
 }

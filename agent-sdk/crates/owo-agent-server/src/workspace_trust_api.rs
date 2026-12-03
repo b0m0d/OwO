@@ -56,6 +56,7 @@ pub(super) async fn workspace_trust_set(
     State(state): State<Arc<AppState>>,
     Json(request): Json<WorkspaceTrustRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let _plugin_lifecycle = state.plugin_lifecycle.lock().await;
     let status = if request.trusted {
         state.trust_store.trust(&state.workspace)
     } else {

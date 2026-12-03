@@ -1413,11 +1413,13 @@ pub(crate) fn spawn_mcp_connections(
     agent: Arc<Agent>,
     configs: Vec<McpServerConfig>,
     plugin_state: Arc<Mutex<owo_agent_core::plugin::PluginStateStore>>,
+    lifecycle_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if configs.is_empty() {
         return None;
     }
     Some(tokio::spawn(async move {
+        let _lifecycle_guard = lifecycle_guard;
         for (server_name, client) in connect_mcp_clients(&configs).await {
             let (tools, resources, prompts) = {
                 let connected = client.lock().await;
@@ -1487,6 +1489,7 @@ mod mcp_startup_tests {
                 format!("http://{address}/mcp"),
             )],
             plugin_state,
+            None,
         )
         .expect("配置了 MCP 时应返回后台任务句柄");
 

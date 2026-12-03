@@ -451,7 +451,19 @@ async fn uninstall(
     State(state): State<Arc<owo_agent_server::AppState>>,
     Json(body): Json<UninstallBody>,
 ) -> ApiResult {
+    let _lifecycle = state.plugin_lifecycle.lock().await;
+    if !owo_agent_core::plugin::valid_plugin_directory_id(&body.id) {
+        return Err(err(StatusCode::BAD_REQUEST, "无效的插件标识"));
+    }
     let target = state.data_root.join("plugins").join(&body.id);
+    // Removing an active package would leave its connected tools, scripts or skills
+    // loaded in the Daemon. Require the existing lifecycle endpoint first.
+    if target.is_dir() && state.plugin_state.lock()
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "插件状态不可用"))?
+        .is_enabled(&body.id)
+    {
+        return Err(err(StatusCode::CONFLICT, "请先禁用插件，再卸载"));
+    }
     let removed = list_files(&target);
     let manager = manager_for(&state.data_root);
     let manager = manager
