@@ -6,6 +6,7 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AccountStore, digest, normalizeEmail, SESSION_MS, validNewPassword } from "./store.mjs";
 import { registrationFromEnv } from "./mailer.mjs";
+import { createMobileRegistry } from "./mobile-registry.mjs";
 import { createArkTransport, hostedCompletion } from "./hosted-completion.mjs";
 
 const TOKEN = /^[a-zA-Z0-9_-]{43}$/;
@@ -114,7 +115,7 @@ async function staticFile(req, res, pathname, siteRoot) {
 }
 
 export function createAccountServer({
-  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0,
+  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0, nativeMobile = false,
 }) {
   if (usageToken && !tokenValue(usageToken)) throw new Error("OWO_ACCOUNT_USAGE_TOKEN 必须是 32 字节随机值的 Base64URL 表示");
   if (usagePilotAccountId && (!usageToken || !tokenValue(usagePilotAccountId))) {
@@ -138,6 +139,7 @@ export function createAccountServer({
   const cookie = secure ? "__Host-owo_account" : "owo_account_local";
   const siteRoot = serveSite ? resolve(SITE) : null;
   const store = new AccountStore(database, now);
+  const mobile = nativeMobile ? createMobileRegistry({ now, store, loopback: !secure && loopback }) : null;
   const limit = createLimit(now);
   const limitHosted = createLimit(now, 60_000);
   const limitMail = createLimit(now, 60 * 60 * 1000);
@@ -162,6 +164,20 @@ export function createAccountServer({
 
   function desktopToken(req) {
     return tokenValue(req.headers.authorization?.match(/^Bearer ([a-zA-Z0-9_-]+)$/i)?.[1]);
+  }
+
+  function requireNative(req) {
+    if (!mobile) throw new HttpError(404, "not_found");
+    if (req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) {
+      throw new HttpError(403, "native_client_required");
+    }
+  }
+
+  function requireMobileSession(req) {
+    requireNative(req);
+    const session = store.session(desktopToken(req), "mobile");
+    if (!session) throw new HttpError(401, "login_required");
+    return session;
   }
 
   function requireDesktopSession(req) {
@@ -297,8 +313,11 @@ export function createAccountServer({
         if (!session) throw new HttpError(400, "invalid_code");
         return replySignedIn(req, res, session, 201);
       }
-      case "POST /account/api/login": {
-        requireOrigin(req);
+      case "POST /account/api/login":
+      case "POST /account/api/mobile/login": {
+        const isMobile = pathname.endsWith("/mobile/login");
+        if (isMobile) requireNative(req);
+        else requireOrigin(req);
         const input = await json(req);
         const email = normalizeEmail(input.email);
         const password = input.password;
@@ -310,10 +329,47 @@ export function createAccountServer({
         }
         hashing += 1;
         let session;
-        try { session = await store.login(email, password); }
+        try { session = await store.login(email, password, isMobile ? "mobile" : "browser"); }
         finally { hashing -= 1; }
         if (!session) throw new HttpError(401, "invalid_login");
-        return replySignedIn(req, res, session);
+        return isMobile ? reply(res, 200, session) : replySignedIn(req, res, session);
+      }
+      case "GET /account/api/mobile/session":
+        return reply(res, 200, requireMobileSession(req));
+      case "DELETE /account/api/mobile/session":
+        requireNative(req);
+        store.signOut(desktopToken(req), "mobile");
+        return reply(res, 200, { ok: true });
+      case "GET /account/api/mobile/devices": {
+        const { email } = requireMobileSession(req);
+        return reply(res, 200, { devices: mobile.list(email) });
+      }
+      case "POST /account/api/mobile/access": {
+        const { email } = requireMobileSession(req);
+        const sessionHash = digest(desktopToken(req));
+        if (!limitHosted("native-access:" + sessionHash, 12)) throw new HttpError(429, "try_later");
+        const input = await json(req);
+        if (requireMobileSession(req).email !== email) throw new HttpError(401, "login_required");
+        const claim = mobile.issue(email, sessionHash, input.id);
+        if (!claim) throw new HttpError(404, "desktop_unavailable");
+        return reply(res, 200, claim);
+      }
+      case "POST /account/api/desktop/native/presence":
+      case "DELETE /account/api/desktop/native/presence":
+      case "POST /account/api/desktop/native/validate": {
+        requireNative(req);
+        requireDesktopSession(req);
+        const input = await json(req);
+        const { email } = requireDesktopSession(req);
+        const sessionHash = digest(desktopToken(req));
+        if (pathname.endsWith("/validate")) {
+          const principal = mobile.validate(email, sessionHash, input);
+          if (!principal) throw new HttpError(403, "invalid_access");
+          return reply(res, 200, principal);
+        }
+        if (req.method === "DELETE") mobile.unpublish(email, sessionHash, input);
+        else if (!mobile.publish(email, sessionHash, input)) throw new HttpError(409, "presence_conflict");
+        return reply(res, 200, { ok: true });
       }
       case "POST /account/api/logout":
         requireOrigin(req);
@@ -382,6 +438,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { server } = createAccountServer({
     origin: OWO_ACCOUNT_ORIGIN, database: OWO_ACCOUNT_DB,
     serveSite: OWO_ACCOUNT_PREVIEW === "1", trustProxy: OWO_ACCOUNT_TRUST_PROXY === "1",
+    nativeMobile: process.env.OWO_NATIVE_MOBILE_ENABLED === "1",
     registration: await registrationFromEnv(process.env),
     usageToken: process.env.OWO_ACCOUNT_USAGE_TOKEN,
     usagePilotAccountId: process.env.OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID,

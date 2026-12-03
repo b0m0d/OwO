@@ -33,6 +33,11 @@
       status.textContent = data.error || (data.online
         ? data.awake ? "已开启 · 插电保持唤醒" : "已开启 · 关窗后可在托盘运行"
         : data.enabled ? "暂不可用" : "已关闭");
+      const native = $("mobileNativeStatus");
+      if (native) native.textContent = data.nativeOnline
+        ? "用同一个 OwO 账号登录 App，即可找到此电脑。首次连接在这里确认。"
+        : data.online ? "原生 App 的设备发现服务暂未连接。"
+          : "开启手机控制后，用同一个 OwO 账号在 App 中查找此电脑。";
       keepAwake.checked = data.keepAwake === true;
       enable.hidden = data.online;
       disable.hidden = !data.enabled;

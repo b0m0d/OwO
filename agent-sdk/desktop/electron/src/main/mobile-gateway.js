@@ -72,8 +72,8 @@ function readToken(req) {
 }
 
 class MobileGateway {
-  constructor({ assets, authorizes, workspace, saveDevices, devices, computer, owner, backend }) {
-    Object.assign(this, { assets, authorizes, workspace, saveDevices, computer, owner, backend });
+  constructor({ assets, authorizes, workspace, saveDevices, devices, computer, owner, backend, nativeAccess }) {
+    Object.assign(this, { assets, authorizes, workspace, saveDevices, computer, owner, backend, nativeAccess });
     this.devices = devices.filter(device => device.expiresAt > Date.now());
     this.connections = new Map();
     this.streams = new Map();
@@ -143,6 +143,9 @@ class MobileGateway {
 
   issueCode() {
     if (!this.authorizes() || !this.server) throw fail(403, "请先启用手机控制");
+    if (this.claim?.nativeSession && this.claim.status === "pending" && this.claim.expiresAt > Date.now()) {
+      throw fail(409, "请先处理待确认的设备申请");
+    }
     this.offer = { code: String(randomInt(0, 1_000_000)).padStart(6, "0"), expiresAt: Date.now() + PAIR_MS, attempts: 5 };
     this.claim = null;
     return { code: this.offer.code, expiresAt: this.offer.expiresAt };
@@ -159,10 +162,12 @@ class MobileGateway {
     }
     const devices = this.devices.filter(device => device.expiresAt > Date.now());
     if (devices.length >= MAX_DEVICES) throw fail(409, "请先移除一台已绑定设备");
-    const token = secret();
+    const token = claim.nativeSession ? null : secret();
     const device = {
-      id: randomUUID(), hash: hash(token), owner: this.owner, workspaceId: this.workspace.id,
-      name: claim.name, createdAt: Date.now(), expiresAt: Date.now() + DEVICE_MS, lastSeen: null,
+      id: randomUUID(), owner: this.owner, workspaceId: this.workspace.id,
+      ...(token ? { hash: hash(token) } : { nativeSession: claim.nativeSession }),
+      name: claim.name, createdAt: Date.now(), expiresAt: Math.min(Date.now() + DEVICE_MS, claim.sessionExpires ?? Infinity),
+      lastSeen: null,
     };
     this.saveDevices([...devices, device]);
     this.devices = [...devices, device];
@@ -194,6 +199,9 @@ class MobileGateway {
   async pair(req, res, suffix) {
     if (req.method === "POST" && suffix === "/pair/claim") {
       const offer = this.offer;
+      if (this.claim?.nativeSession && this.claim.status === "pending" && this.claim.expiresAt > Date.now()) {
+        throw fail(409, "请先处理待确认的设备申请");
+      }
       if (!offer || offer.expiresAt <= Date.now() || offer.attempts <= 0) throw fail(429, "请在电脑上重新生成配对码");
       const input = await bodyOf(req);
       if (offer !== this.offer || offer.expiresAt <= Date.now() || offer.attempts <= 0) throw fail(409, "请重新配对");
@@ -207,7 +215,7 @@ class MobileGateway {
       return send(res, 202, { id: claim.id, proof: claim.proof, expires_at: claim.expiresAt });
     }
     const claim = this.claim;
-    if (req.method === "GET" && claim && suffix === "/pair/claim/" + claim.id) {
+    if (req.method === "GET" && claim?.proof && suffix === "/pair/claim/" + claim.id) {
       const proof = req.headers["x-owo-claim"];
       if (!sessionPattern.test(typeof proof === "string" ? proof : "") || !equal(proof, claim.proof)) throw fail(404, "申请不存在");
       if (claim.expiresAt <= Date.now()) throw fail(410, "配对申请已过期");
@@ -215,6 +223,35 @@ class MobileGateway {
       return send(res, 200, { status: claim.status });
     }
     throw fail(404, "申请不存在");
+  }
+
+  currentNative(session) {
+    return this.devices.find(item => item.nativeSession === session && item.owner === this.owner &&
+      item.workspaceId === this.workspace.id && item.expiresAt > Date.now());
+  }
+
+  async connectNative(req, res, principal) {
+    const current = () => this.claim?.nativeSession === principal.session && this.claim.expiresAt > Date.now()
+      ? this.claim : null;
+    if (req.method === "GET") {
+      const claim = current();
+      return send(res, 200, { status: this.currentNative(principal.session) ? "ready"
+        : claim?.status === "pending" ? "pending" : claim?.status === "denied" ? "denied" : "required" });
+    }
+    if (req.method !== "POST") throw fail(404, "接口不存在");
+    const { platform } = await bodyOf(req);
+    if (!this.authorizes() || res.destroyed) throw fail(401, "设备授权已失效");
+    if (platform !== "android" && platform !== "ios") throw fail(400, "设备类型无效");
+    if (this.currentNative(principal.session)) return send(res, 200, { status: "ready" });
+    if (current()?.status === "pending") return send(res, 200, { status: "pending" });
+    if (this.claim?.status === "pending" && this.claim.expiresAt > Date.now()) {
+      throw fail(409, "请先在电脑上处理已有的配对申请");
+    }
+    const expiresAt = Math.min(Date.now() + PAIR_MS, principal.expires_at);
+    if (expiresAt <= Date.now()) throw fail(401, "设备授权已失效");
+    this.claim = { id: randomUUID(), nativeSession: principal.session, sessionExpires: principal.expires_at,
+      name: platform === "android" ? "OwO Android" : "OwO iPhone", status: "pending", expiresAt };
+    return send(res, 202, { status: "pending" });
   }
 
   async handle(req, res) {
@@ -232,10 +269,15 @@ class MobileGateway {
     if (!this.authorizes()) throw fail(503, "电脑上的 OwOBot 暂不可用");
     const site = req.headers["sec-fetch-site"];
     const sameOrigin = req.headers.origin === this.origin;
-    if (req.method === "POST" && (!sameOrigin || (site && site !== "same-origin"))) throw fail(403, "来源校验未通过");
-    if (req.headers.origin && !sameOrigin) throw fail(403, "来源校验未通过");
     if (!req.url?.startsWith("/") || req.url.startsWith("//")) throw fail(404, "页面不存在");
     const url = new URL(req.url, this.origin);
+    const native = url.pathname.startsWith(API + "/native/");
+    if (native) {
+      if (req.headers.origin !== undefined || site !== undefined) throw fail(403, "来源校验未通过");
+    } else if ((req.method === "POST" && (!sameOrigin || (site && site !== "same-origin"))) ||
+        (req.headers.origin && !sameOrigin)) {
+      throw fail(403, "来源校验未通过");
+    }
     if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/mobile") {
       res.writeHead(308, { location: PREFIX });
       return res.end();
@@ -247,13 +289,30 @@ class MobileGateway {
       return res.end(req.method === "HEAD" ? undefined : item.data);
     }
 
-    const suffix = url.pathname.slice(API.length);
-    if (suffix.startsWith("/pair/")) return this.pair(req, res, suffix);
-    const session = this.current(req);
-    if (!session) throw fail(401, "需要与电脑配对");
-    const { device, token } = session;
-    if (req.method === "POST" && (!sessionPattern.test(req.headers["x-owo-csrf"] ?? "") ||
-        !equal(req.headers["x-owo-csrf"], csrf(token)))) throw fail(403, "会话校验未通过");
+    const suffix = url.pathname.slice((native ? API + "/native" : API).length);
+    let device, token, isCurrent;
+    if (native) {
+      const access = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? "")?.[1];
+      if (!access || !this.nativeAccess) throw fail(401, "需要与电脑配对");
+      const result = await this.nativeAccess(access);
+      if (result.status === "unavailable") throw fail(503, "账号服务暂不可用");
+      if (result.status !== "ready") return send(res, 409, { error: "native_access_expired" });
+      const principal = result.data;
+      if (!sessionPattern.test(principal?.session ?? "") || !Number.isSafeInteger(principal.expires_at) ||
+          principal.expires_at <= Date.now() || !this.authorizes() || res.destroyed) {
+        throw fail(401, "设备授权已失效");
+      }
+      if (suffix === "/connect") return this.connectNative(req, res, principal);
+      device = this.currentNative(principal.session);
+      isCurrent = () => this.currentNative(principal.session)?.id === device?.id && Boolean(device);
+    } else {
+      if (suffix.startsWith("/pair/")) return this.pair(req, res, suffix);
+      ({ device, token } = this.current(req) ?? {});
+      isCurrent = () => Boolean(this.current(req));
+      if (device && req.method === "POST" && (!sessionPattern.test(req.headers["x-owo-csrf"] ?? "") ||
+          !equal(req.headers["x-owo-csrf"], csrf(token)))) throw fail(403, "会话校验未通过");
+    }
+    if (!device) throw fail(401, "需要与电脑配对");
     this.limit(device.id);
     if (!device.lastSeen || Date.now() - device.lastSeen > 60_000) {
       const updated = this.devices.map(item => item.id === device.id ? { ...item, lastSeen: Date.now() } : item);
@@ -264,25 +323,30 @@ class MobileGateway {
       const response = await this.backend.request("/workspace", { method: "GET" });
       if (!response.ok) throw fail(503, "工作区暂不可用");
       const project = await response.json();
-      if (project.id !== device.workspaceId || !this.current(req) || !this.authorizes()) throw fail(403, "工作区授权已失效");
+      if (project.id !== device.workspaceId || !isCurrent() || !this.authorizes()) throw fail(403, "工作区授权已失效");
       return send(res, 200, {
         computer: { name: this.computer, state: "online" }, workspace: this.workspace,
         device: { id: device.id, name: device.name, expires_at: device.expiresAt },
-        workspaces: [this.workspace], csrf: csrf(token), capabilities: ["tasks", "sse", "approval_once", "artifacts"],
+        workspaces: [this.workspace],
+        ...(native ? { capabilities: ["tasks", "desktop_approval"] }
+          : { csrf: csrf(token), capabilities: ["tasks", "sse", "approval_once", "artifacts"] }),
       });
     }
     if (req.method === "POST" && suffix === "/device/disconnect") {
       this.revoke(device.id);
-      res.setHeader("set-cookie", cookie("", 0));
+      if (!native) res.setHeader("set-cookie", cookie("", 0));
       return send(res, 200, { ok: true });
     }
     let payload;
     const allowedGet = /^\/(?:threads(?:\/[0-9a-f-]{36}(?:\/events)?)?|commands\/[0-9a-f-]{36}|artifacts\/[A-Za-z0-9._-]{1,200})$/i.test(suffix);
-    if (req.method === "POST" && suffix === "/commands") payload = await bodyOf(req);
-    else if (req.method !== "GET" || !allowedGet) throw fail(404, "接口不存在");
+    const nativeGet = /^\/(?:threads(?:\/[0-9a-f-]{36})?|commands\/[0-9a-f-]{36})$/i.test(suffix);
+    if (req.method === "POST" && suffix === "/commands") {
+      payload = await bodyOf(req);
+      if (native && payload.type !== "start" && payload.type !== "follow_up") throw fail(403, "请在电脑上完成此操作");
+    } else if (req.method !== "GET" || !(native ? nativeGet : allowedGet)) throw fail(404, "接口不存在");
     if (payload && payload.workspace_id !== device.workspaceId) throw fail(403, "设备未获得此工作区权限");
-    if (!this.current(req) || !this.authorizes() || res.destroyed) throw fail(401, "设备授权已失效");
-    return this.forward(req, res, device, suffix, url.searchParams, payload);
+    if (!isCurrent() || !this.authorizes() || res.destroyed) throw fail(401, "设备授权已失效");
+    return this.forward(req, res, device, suffix, url.searchParams, payload, isCurrent);
   }
 
   limit(id) {
@@ -292,7 +356,7 @@ class MobileGateway {
     else if (++entry.count > 240) throw fail(429, "请求过快，请稍后再试");
   }
 
-  async forward(req, res, device, suffix, query, payload) {
+  async forward(req, res, device, suffix, query, payload, isCurrent) {
     const streaming = suffix.endsWith("/events");
     const file = suffix.startsWith("/artifacts/");
     const abort = new AbortController();
@@ -325,7 +389,7 @@ class MobileGateway {
     const response = await this.backend.request(suffix + (forwarded.size ? "?" + forwarded : ""), {
       method: req.method, headers, body: payload ? JSON.stringify(payload) : undefined, signal: abort.signal, streaming: streaming || file,
     });
-    if (abort.signal.aborted || res.destroyed || !this.current(req) || !this.authorizes()) {
+    if (abort.signal.aborted || res.destroyed || !isCurrent() || !this.authorizes()) {
       await response.body?.cancel();
       if (!res.destroyed) res.destroy();
       return;

@@ -1,0 +1,81 @@
+name: OwO Android app
+
+on:
+  push:
+    branches: ['feat/owo-native-mobile-*']
+    paths:
+      - '.github/workflows/mobile-android.yml'
+      - 'agent-sdk/mobile/android/**'
+      - 'agent-sdk/mobile/test/**'
+      - 'agent-sdk/desktop/electron/src/main/mobile-*.js'
+      - 'agent-sdk/services/accounts/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 30
+            profile: pixel_4
+          - api: 35
+            profile: pixel_7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Build and verify the QA APK
+        working-directory: agent-sdk/mobile/android
+        run: |
+          bash gradlew --no-daemon :app:assembleQaDebug
+          mkdir -p "$RUNNER_TEMP/owo-evidence"
+          cp app/build/outputs/apk/qa/debug/app-qa-debug.apk "$RUNNER_TEMP/owo-evidence/OwO-0.1.0-qa.apk"
+          cd "$RUNNER_TEMP/owo-evidence"
+          sha256sum OwO-0.1.0-qa.apk > SHA256SUMS
+          stat -c '%n %s bytes' OwO-0.1.0-qa.apk > size.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs OwO-0.1.0-qa.apk > signer.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging OwO-0.1.0-qa.apk > package.txt
+      - name: Install isolated account and OwOBot services
+        run: |
+          npm --prefix agent-sdk/services/accounts ci --ignore-scripts --no-audit --no-fund
+          npm install -g pnpm@10.33.0 --ignore-scripts --no-audit --no-fund
+          pnpm --dir agent-sdk/owobot/upstream --filter . install --frozen-lockfile --ignore-scripts
+      - name: Verify account, gateway and OwOBot route contracts
+        run: |
+          node --test agent-sdk/services/accounts/*.test.mjs agent-sdk/desktop/electron/tests/mobile-gateway.test.mjs
+          pnpm --dir agent-sdk/owobot/upstream exec vitest run server/routes/owo-mobile.test.ts
+      - name: Enable KVM access for the hosted emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash agent-sdk/mobile/test/android-qa.sh
+      - name: Save APK, signatures and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: owo-android-qa-api-${{ matrix.api }}-${{ github.sha }}
+          path: ${{ runner.temp }}/owo-evidence/
+          if-no-files-found: error
+          retention-days: 7

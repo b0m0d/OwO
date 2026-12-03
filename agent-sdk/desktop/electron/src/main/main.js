@@ -1664,6 +1664,7 @@ require('./pet-feed.js').installPetFeed({pet:()=>petWindow,main:()=>mainWindow,w
 const mobileControl = new MobileControl({
   directory: () => app.getPath("userData"),
   currentOwner: () => desktopAccount?.status().email || null,
+  accountRequest: (...args) => desktopAccount?.sessionRequest(...args) ?? Promise.resolve({ status: "signed_out" }),
   powerMonitor, powerSaveBlocker,
   workspaceOptions: {
     core: () => core,

@@ -551,8 +551,9 @@
               </div>
               <label class="settings-row"><span class="settings-row-label"><strong>插电时保持唤醒</strong><span>休眠时，手机会显示电脑暂不可达</span></span><input id="mobileKeepAwake" type="checkbox"></label>
               <div class="settings-row"><div class="settings-row-label"><strong>Tailscale 私网</strong><span>让电脑和手机连接同一私网，并开启 HTTPS</span></div><div class="settings-row-control"><button type="button" id="mobileEnable">启用手机控制</button><button type="button" id="mobileDisable" hidden>关闭</button></div></div>
+              <div class="settings-row"><div class="settings-row-label"><strong>OwO 手机 App</strong><span id="mobileNativeStatus">开启手机控制后，用同一个 OwO 账号在 App 中查找此电脑。</span></div></div>
               <div id="mobileShare" hidden>
-                <div class="settings-row"><div class="settings-row-label"><strong>安装入口</strong><span id="mobileLink"></span><span>手机打开后添加到主屏幕，再从主屏幕打开配对。</span></div><button type="button" id="mobileCopy">复制链接</button></div>
+                <div class="settings-row"><div class="settings-row-label"><strong>网页版配对</strong><span id="mobileLink"></span><span>扫码或复制链接后，使用六位配对码。</span></div><button type="button" id="mobileCopy">复制链接</button></div>
                 <img id="mobileQr" width="144" height="144" alt="OwO 手机端安装二维码">
                 <div class="settings-row"><div class="settings-row-label"><strong>配对码</strong><span id="mobileCode" hidden></span></div><button type="button" id="mobileIssue">生成六位配对码</button></div>
               </div>

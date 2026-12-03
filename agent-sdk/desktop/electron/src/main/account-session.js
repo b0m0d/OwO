@@ -232,13 +232,18 @@ class DesktopAccount {
     }
   }
 
-  async sessionRequest(route, method = "GET") {
+  async sessionRequest(route, method = "GET", body) {
     if (!this.authorized()) return { status: "signed_out" };
     const { token } = this.session;
     const sameSession = () => this.session?.token === token && this.authorized();
     try {
-      const response = await this.request(route, { method, headers: { Authorization: "Bearer " + token } });
+      const headers = { Authorization: "Bearer " + token };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const response = await this.request(route, {
+        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
       if (!sameSession() || response.status === 401) return { status: "signed_out" };
+      if (route === "desktop/native/validate" && response.status === 403) return { status: "denied" };
       if (!response.ok) return { status: "unavailable" };
       const data = await response.json();
       if (!sameSession()) return { status: "signed_out" };

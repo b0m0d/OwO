@@ -1,0 +1,9 @@
+.gradle/
+.idea/
+**/build/
+local.properties
+*.jks
+*.p12
+*.apk
+hs_err_pid*.log
+replay_pid*.log

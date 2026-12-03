@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'homes.dafeiyu.owo.mobile'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'homes.dafeiyu.owo.mobile'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        resValue 'string', 'app_name', 'OwO'
+    }
+
+    flavorDimensions += 'environment'
+    productFlavors {
+        production {
+            dimension 'environment'
+            buildConfigField 'String', 'ACCOUNT_ORIGIN', '"https://owo.dafeiyu.homes"'
+            buildConfigField 'boolean', 'LOCAL_QA', 'false'
+        }
+        qa {
+            dimension 'environment'
+            applicationIdSuffix '.qa'
+            versionNameSuffix '-qa'
+            resValue 'string', 'app_name', 'OwO 娴嬭瘯'
+            buildConfigField 'String', 'ACCOUNT_ORIGIN', '"http://127.0.0.1:18790"'
+            buildConfigField 'boolean', 'LOCAL_QA', 'true'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

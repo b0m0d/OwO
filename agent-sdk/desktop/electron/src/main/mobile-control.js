@@ -7,6 +7,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { MobileGateway, uuidPattern } = require("./mobile-gateway.js");
 const { createTailscale, LOOPBACK_PORT } = require("./mobile-tailscale.js");
 const { MobileWorkspace } = require("./mobile-workspace.js");
+const { MobileDirectoryConnection } = require("./mobile-directory.js");
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); }
@@ -39,8 +40,8 @@ function validateSelection(input) {
 }
 
 class MobileControl {
-  constructor({ directory, currentOwner, workspaceOptions, powerMonitor, powerSaveBlocker, tailscale = createTailscale() }) {
-    Object.assign(this, { directory, currentOwner, workspaceOptions, powerMonitor, powerSaveBlocker, tailscale });
+  constructor({ directory, currentOwner, accountRequest, workspaceOptions, powerMonitor, powerSaveBlocker, tailscale = createTailscale() }) {
+    Object.assign(this, { directory, currentOwner, accountRequest, workspaceOptions, powerMonitor, powerSaveBlocker, tailscale });
     this.gateway = null;
     this.serial = Promise.resolve();
     this.epoch = 0;
@@ -76,7 +77,7 @@ class MobileControl {
     const savedDevices = settings.devices.filter(device => device.expiresAt > Date.now() &&
         device.workspaceId === settings.workspaceId).map(({ id, name, createdAt, lastSeen, expiresAt }) => ({ id, name, createdAt, lastSeen, expiresAt }));
     return {
-      enabled: settings.enabled, online: Boolean(gateway), computer: os.hostname(),
+      enabled: settings.enabled, online: Boolean(gateway), nativeOnline: Boolean(this.discovery?.online && gateway), computer: os.hostname(),
       workspace: settings.project?.workspace ?? "",
       workgroup: gateway?.workspace.name ?? "",
       keepAwake: settings.keepAwake, awake: this.blocker !== null, error: this.error,
@@ -100,8 +101,15 @@ class MobileControl {
     }
     const project = { id: workspace.id, name: path.basename(settings.project.workspace) || workspace.name };
     if (!authorizes()) throw new Error("登录状态已变化。");
+    const desktopId = uuidPattern.test(settings.desktopId ?? "") ? settings.desktopId : randomUUID();
+    const discovery = this.accountRequest ? new MobileDirectoryConnection({
+      request: (route, method, body) => (method === "DELETE" ? this.currentOwner() === owner : authorizes())
+        ? this.accountRequest(route, method, body) : Promise.resolve({ status: "signed_out" }),
+      id: desktopId, name: os.hostname(), origin,
+    }) : null;
     const gateway = new MobileGateway({
       assets: path.join(__dirname, "..", "mobile"), authorizes, workspace: project,
+      nativeAccess: discovery ? access => discovery.authorize(access) : null,
       computer: os.hostname(), owner, devices: settings.devices, backend,
       saveDevices: devices => this.update(owner, { devices }),
     });
@@ -118,11 +126,13 @@ class MobileControl {
       if (typeof svg !== "string" || !svg.startsWith("<svg")) throw new Error("无法生成手机入口二维码。");
       if (!authorizes()) throw new Error("登录状态已变化。");
       this.update(owner, {
-        enabled: true, origin, project: settings.project, workspaceId: project.id,
+        enabled: true, origin, desktopId, project: settings.project, workspaceId: project.id,
         keepAwake: settings.keepAwake, devices: settings.devices,
       });
       this.owner = owner;
       this.gateway = gateway;
+      this.discovery = discovery;
+      discovery?.start();
       this.qr = "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
       this.error = "";
       this.syncPower();
@@ -170,6 +180,10 @@ class MobileControl {
 
   pause(removeRoute = false) {
     const origin = this.gateway?.origin;
+    if (this.discovery) {
+      void this.discovery.stop().catch(() => {});
+      this.discovery = null;
+    }
     this.epoch++;
     this.gateway?.close();
     this.gateway = null;
