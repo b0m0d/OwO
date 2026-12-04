@@ -9,8 +9,12 @@ const [, , scratch, tls] = process.argv;
 if (!scratch || !tls) throw new Error("Pass private test and TLS directories");
 const root = resolve(scratch);
 await mkdir(root, { recursive: true, mode: 0o700 });
+const release = process.env.OWO_ANDROID_RELEASE_APK;
+const releaseBytes = release ? await readFile(release) : null;
+const officialOrigin = "https://owo.dafeiyu.homes";
 const accounts = createAccountServer({
-  origin: "https://127.0.0.1:18790", database: join(root, "accounts.sqlite"), nativeMobileRelay: true,
+  origin: release ? officialOrigin : "https://127.0.0.1:18790",
+  database: join(root, "accounts.sqlite"), nativeMobileRelay: true,
 });
 const primary = "android-a@example.test";
 const other = "android-b@example.test";
@@ -24,6 +28,12 @@ const cert = await readFile(join(tls, "service.pem"));
 
 const seen = new Set();
 const serve = (req, res) => {
+  if (releaseBytes && req.method === "GET" && req.url === "/downloads/OwO-0.1.1.apk" &&
+      req.socket.servername === "owo.dafeiyu.homes") {
+    res.writeHead(200, { "Content-Type": "application/vnd.android.package-archive",
+      "Content-Length": releaseBytes.length, "Cache-Control": "no-store" });
+    return res.end(releaseBytes);
+  }
   const type = req.url.startsWith("/account/api/desktop/native/v2/") ? "desktop" :
     req.url.startsWith("/account/api/mobile/") ? "android" : null;
   if (type) {
@@ -31,6 +41,7 @@ const serve = (req, res) => {
     if (!seen.has(source)) {
       seen.add(source);
       console.log(source);
+      if (release && type === "android") console.log("Android release SNI " + req.socket.servername);
     }
   }
   accounts.server.emit("request", req, res);

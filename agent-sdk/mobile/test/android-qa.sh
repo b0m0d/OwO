@@ -45,6 +45,18 @@ test -f "$fixture/desktop-ready.json"
   sudo ip netns exec "$desktop" ss -lnt
   adb shell ip route
 } > "$evidence/network.txt"
-python3 agent-sdk/mobile/test/android-ui.py "$evidence/OwO-0.1.1-qa.apk" "$fixture" "$evidence"
+apk="$evidence/OwO-0.1.1-qa.apk"
+if [ -n "${OWO_ANDROID_RELEASE_APK:-}" ]; then
+  apk="$fixture/downloaded.apk"
+  curl --noproxy '*' --fail --silent --show-error --max-time 12 --resolve owo.dafeiyu.homes:443:127.0.0.1 \
+    --cacert "$tls/res/raw/owo_qa_ca.pem" -D "$evidence/download-headers.txt" \
+    https://owo.dafeiyu.homes/downloads/OwO-0.1.1.apk -o "$apk"
+  cmp "$OWO_ANDROID_RELEASE_APK" "$apk"
+  sha256sum "$apk" | awk '{print $1}' > "$evidence/download-sha256.txt"
+fi
+python3 agent-sdk/mobile/test/android-ui.py "$apk" "$fixture" "$evidence"
 grep -E '^desktop 192\.0\.2\.2 -> 192\.0\.2\.1 TLSv1\.[23]$' "$evidence/relay.log"
 grep -E '^android 127\.0\.0\.1 -> 127\.0\.0\.1 TLSv1\.[23]$' "$evidence/relay.log"
+if [ -n "${OWO_ANDROID_RELEASE_APK:-}" ]; then
+  grep -Fx 'Android release SNI owo.dafeiyu.homes' "$evidence/relay.log"
+fi

@@ -10,12 +10,27 @@ on:
       - 'agent-sdk/desktop/electron/src/main/mobile-*.js'
       - 'agent-sdk/services/accounts/**'
   workflow_dispatch:
+    inputs:
+      release_preflight:
+        description: Verify an exact signed APK in a disposable emulator
+        type: boolean
+        default: false
+      apk_delta:
+        type: string
+        required: false
+      apk_sha256:
+        type: string
+        required: false
+      certificate_sha256:
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   install-and-test:
+    if: ${{ !inputs.release_preflight }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -92,6 +107,71 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: owo-android-qa-api-${{ matrix.api }}-${{ github.sha }}
+          path: ${{ runner.temp }}/owo-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  release-preflight:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_preflight && github.ref_name == 'feat/owo-native-mobile-release-preflight-20261204' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47239302391'
+          name: owo-android-qa-api-35-7ce12dd4d320844b071659fb9b0c78290b5d06d2
+          path: ${{ runner.temp }}/owo-known-build
+      - name: Verify the exact signed APK
+        run: |
+          evidence="$RUNNER_TEMP/owo-evidence"
+          candidate="$RUNNER_TEMP/owo-release"
+          mkdir -p "$evidence" "$candidate"
+          apk="$candidate/OwO-0.1.1.apk"
+          python3 agent-sdk/mobile/test/release-apk-input.py unpack \
+            "$RUNNER_TEMP/owo-known-build/OwO-0.1.1-production-unsigned.apk" "$GITHUB_EVENT_PATH" "$apk" | tee "$evidence/exact-apk.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" > "$evidence/signer.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$evidence/package.txt"
+          expected="$(cat "$candidate/expected-cert.txt")"
+          grep -F "Signer #1 certificate SHA-256 digest: $expected" "$evidence/signer.txt"
+          grep -F "package: name='homes.dafeiyu.owo.mobile' versionCode='2' versionName='0.1.1'" "$evidence/package.txt"
+      - name: Prepare test HTTPS and isolated relay services
+        run: |
+          bash agent-sdk/mobile/test/relay-qa-tls.sh "$RUNNER_TEMP/owo-qa-tls"
+          npm --prefix agent-sdk/services/accounts ci --ignore-scripts --no-audit --no-fund
+          npm install -g pnpm@10.33.0 --ignore-scripts --no-audit --no-fund
+          pnpm --dir agent-sdk/owobot/upstream install --frozen-lockfile --ignore-scripts
+      - name: Enable KVM access for the hosted emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_4
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -writable-system
+          script: bash agent-sdk/mobile/test/release-emulator.sh "$RUNNER_TEMP/owo-release/OwO-0.1.1.apk"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owo-android-release-preflight-${{ github.sha }}
           path: ${{ runner.temp }}/owo-evidence/
           if-no-files-found: error
           retention-days: 7

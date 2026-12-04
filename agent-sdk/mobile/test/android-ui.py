@@ -1,4 +1,5 @@
 """Exercise the installed APK on an isolated Android emulator."""
+import hashlib
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PACKAGE = "homes.dafeiyu.owo.mobile.qa"
+PACKAGE = os.environ.get("OWO_ANDROID_E2E_PACKAGE", "homes.dafeiyu.owo.mobile.qa")
 CONTROL = "http://127.0.0.1:18794"
 
 
@@ -69,7 +70,14 @@ def main(apk, fixture, output):
     output.mkdir(parents=True, exist_ok=True)
     users = json.loads((fixture / "local-test-accounts.json").read_text(encoding="utf-8"))
     computer = json.loads((fixture / "desktop-ready.json").read_text(encoding="utf-8"))["computer"]
-    reverse = os.environ["OWO_ANDROID_QA_ORIGIN"] == "https://127.0.0.1:18790"
+    origin = os.environ["OWO_ANDROID_QA_ORIGIN"]
+    reverse = origin == "https://127.0.0.1:18790"
+    is_release = PACKAGE == "homes.dafeiyu.owo.mobile"
+    assert (is_release and origin == "https://owo.dafeiyu.homes") or (
+        PACKAGE == "homes.dafeiyu.owo.mobile.qa" and origin in {
+            "https://127.0.0.1:18790", "https://10.0.2.2:18790",
+        }
+    )
 
     def screenshot(name):
         data = adb("exec-out", "screencap", "-p")
@@ -92,6 +100,13 @@ def main(apk, fixture, output):
         assert b"tcp:18793" not in connections
         (output / "android-reverse.txt").write_bytes(connections)
         assert b"Success" in adb("install", "-r", str(apk))
+        installed_hash = None
+        if is_release:
+            installed_path = adb("shell", "pm", "path", PACKAGE).decode().strip()
+            assert installed_path.startswith("package:") and "\n" not in installed_path
+            installed = adb("exec-out", "cat", installed_path.removeprefix("package:"))
+            assert installed == apk.read_bytes(), "Installed APK differs from the download"
+            installed_hash = hashlib.sha256(installed).hexdigest()
         adb("shell", "am", "start", "-W", "-n", PACKAGE + "/homes.dafeiyu.owo.mobile.MainActivity")
         view("text", "登录 OwO")
         screenshot("01-login")
@@ -134,6 +149,8 @@ def main(apk, fixture, output):
         counts["device"] = adb("shell", "getprop", "ro.product.model").decode().strip()
         counts["fixture"] = "HTTPS relay, desktop controller and OwOBot mobile route with a deterministic local provider"
         counts["android_transport"] = "adb reverse" if reverse else "emulator host gateway"
+        if is_release:
+            counts.update(package=PACKAGE, installed_apk_sha256=installed_hash, origin=origin)
         counts["desktop_transport"] = "isolated namespace 192.0.2.2/30, outbound TLS, no default route"
         (output / "flow.json").write_text(json.dumps(counts, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(counts))
