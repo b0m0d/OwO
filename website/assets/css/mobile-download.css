@@ -49,10 +49,6 @@
   font-size: 14px;
 }
 
-.mobile-download-platforms li + li {
-  border-top: 1px solid var(--line);
-}
-
 .mobile-download-platforms a {
   display: inline-flex;
   align-items: center;

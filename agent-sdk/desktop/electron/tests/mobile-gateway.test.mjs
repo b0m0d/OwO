@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { Readable, Writable } from "node:stream";
 import { test } from "node:test";
 import gatewayModule from "../src/main/mobile-gateway.js";
+import relayModule from "../src/main/mobile-relay-connection.js";
 import tailscaleModule from "../src/main/mobile-tailscale.js";
 
 const { MobileGateway } = gatewayModule;
+const { MobileRelayConnection } = relayModule;
 const { createTailscale, LOOPBACK_PORT } = tailscaleModule;
 const project = { id: randomUUID(), name: "Desktop project" };
 const origin = "https://computer.test.ts.net:8443";
@@ -44,7 +46,7 @@ function call(gateway, route, { body, headers = {}, noProxy = false } = {}) {
   return { result, finished };
 }
 
-function fixture() {
+function fixture({ simulateListener = true } = {}) {
   let records = [];
   let auth = true;
   const calls = [];
@@ -66,7 +68,7 @@ function fixture() {
   };
   const gateway = new MobileGateway({ authorizes: () => auth, workspace: project, computer: "Windows",
     owner: "fixture-user", devices: [], saveDevices: value => { records = value; }, backend });
-  Object.assign(gateway, { origin, host, tailscale: true, server: {} });
+  if (simulateListener) Object.assign(gateway, { origin, host, tailscale: true, server: {} });
   async function send(route, init) {
     const { result, finished } = call(gateway, route, init);
     await finished;
@@ -195,4 +197,32 @@ test("native devices must be approved in the workbench and cannot decide tool ap
   valid = true;
   gateway.revoke(device.device.id);
   assert.equal((await send("/native/threads", { headers })).statusCode, 401);
+});
+
+test("the outbound relay authorizes one workspace, rejects approval operations and revokes locally", async () => {
+  const { gateway, calls, signOut } = fixture({ simulateListener: false });
+  const relay = new MobileRelayConnection({ gateway, id: randomUUID(), name: "Windows" });
+  const principal = { session: "R".repeat(43), expires_at: Date.now() + 60_000 };
+  const request = (method, path, body, session = principal) => relay.execute({
+    method, path, body, principal: session, expires_at: Date.now() + 20_000,
+  }, new AbortController().signal);
+  assert.equal(gateway.server, undefined);
+  assert.equal((await request("GET", "/threads")).status, 401);
+  assert.equal((await request("POST", "/connect", { platform: "android" })).body.status, "pending");
+  assert.equal((await request("GET", "/bootstrap")).status, 401);
+  gateway.review(gateway.status().pending.id, true);
+  assert.deepEqual((await request("GET", "/bootstrap")).body.workspace, project);
+  assert.equal((await request("GET", "/threads", undefined, { ...principal, session: "S".repeat(43) })).status, 401);
+  const task = { workspace_id: project.id, command_id: randomUUID(), type: "start", payload: { text: "One task" } };
+  assert.equal((await request("POST", "/commands", { ...task, workspace_id: randomUUID() })).status, 403);
+  for (const type of ["approval", "stop", "shell"]) {
+    assert.equal((await request("POST", "/commands", { ...task, type })).status, 403);
+  }
+  assert.equal((await request("GET", "/threads/" + randomUUID() + "/events")).status, 403);
+  assert.equal((await request("POST", "/commands", task)).status, 200);
+  assert.equal(calls.filter(item => item.route === "/commands").length, 1);
+  gateway.revoke(gateway.status().devices[0].id);
+  assert.equal((await request("POST", "/commands", task)).status, 401);
+  signOut();
+  assert.equal((await request("POST", "/connect", { platform: "android" })).status, 403);
 });

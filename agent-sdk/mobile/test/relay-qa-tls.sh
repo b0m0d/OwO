@@ -15,4 +15,4 @@ extendedKeyUsage=serverAuth
 subjectAltName=IP:127.0.0.1,IP:10.0.2.2,IP:192.0.2.1
 CERT
 openssl x509 -req -in "$target/service.csr" -CA "$target/res/raw/owo_qa_ca.pem" \
-  -CAkey "$target/ca.key" -CAcreateserial -days 2 -extfile "$target/leaf.ext" -out "$target/service.pem"
+  -CAkey "$target/ca.key" -CAserial "$target/issuer.srl" -CAcreateserial -days 2 -extfile "$target/leaf.ext" -out "$target/service.pem"
