@@ -27,7 +27,7 @@ export function createArkTransport(key, mode = "model-api") {
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
     body: JSON.stringify(codingPlan ? {
       model: CODING_MODELS.get(body.model), messages: body.messages,
-      max_tokens: body.max_completion_tokens, stream: false,
+      max_tokens: body.max_completion_tokens, stream: false, thinking: body.thinking,
     } : body),
     redirect: "error",
     signal: AbortSignal.timeout(50_000),

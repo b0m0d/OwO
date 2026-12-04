@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import desktopModule from "../../desktop/electron/src/main/account-session.js";
 import { createAccountServer } from "./server.mjs";
-import { hostedCompletion } from "./hosted-completion.mjs";
+import { createArkTransport, hostedCompletion } from "./hosted-completion.mjs";
 import { AccountStore, randomToken } from "./store.mjs";
 import { DAY_MS, creditWindows, deepSeekPricing, isDeepSeekPeak, priceUsage, pricing, usageRate } from "./pricing.mjs";
 
@@ -504,6 +504,24 @@ test("hosted trial chats reconcile provider token usage for each model and rejec
   assert.equal(bill.weekly.used, 0.04);
   assert.equal(bill.monthly.reserved, 0);
   assert.equal((await get("usage/summary", outsider)).monthly.used, 0);
+});
+
+test("Coding Plan transport forwards the server's disabled thinking for ordinary chat", async t => {
+  let wire;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.match(url, /\/api\/coding\/v3\/chat\/completions$/);
+    wire = JSON.parse(options.body);
+    return Response.json({});
+  });
+  const source = createArkTransport("fixture_key_not_a_secret", "coding-plan");
+  await source({
+    model: "deepseek-v4-1-flash-261017", messages: [{role: "user", content: "Hello"}],
+    max_completion_tokens: 8192, thinking: {type: "disabled"}, stream: false,
+  });
+  assert.equal(wire.model, flash);
+  assert.equal(wire.max_tokens, 8192);
+  assert.deepEqual(wire.thinking, {type: "disabled"});
+  assert.equal(wire.tools, undefined);
 });
 
 test("long hosted reply remains visible and is settled once when capped", async t => {
