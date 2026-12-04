@@ -188,7 +188,7 @@ export class AccountStore {
     });
   }
 
-  async login(email, password) {
+  async login(email, password, kind = "browser") {
     const user = this.db.prepare("SELECT salt, hash FROM accounts WHERE email = ?").get(email);
     const salt = user ? Buffer.from(user.salt, "base64url") : dummySalt;
     const expected = user ? Buffer.from(user.hash, "base64url") : dummyHash;
@@ -197,7 +197,7 @@ export class AccountStore {
     // Password resets invalidate concurrent attempts that already started hashing.
     return this.transaction(() => {
       const current = this.db.prepare("SELECT hash FROM accounts WHERE email = ?").get(email);
-      return current?.hash === user.hash ? this.newSession(email, "browser") : null;
+      return current?.hash === user.hash ? this.newSession(email, kind) : null;
     });
   }
 
@@ -210,9 +210,13 @@ export class AccountStore {
   }
 
   session(token, kind) {
+    return this.sessionByHash(digest(token), kind);
+  }
+
+  sessionByHash(hash, kind) {
     return this.db.prepare(
       "SELECT email, expires AS expiresAt FROM sessions WHERE hash = ? AND kind = ? AND expires > ?"
-    ).get(digest(token), kind, this.now()) || null;
+    ).get(hash, kind, this.now()) || null;
   }
 
   signOut(token, kind) {

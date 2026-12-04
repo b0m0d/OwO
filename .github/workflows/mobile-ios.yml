@@ -1,0 +1,61 @@
+name: OwO iOS simulator
+
+on:
+  push:
+    branches: ['feat/owo-native-mobile-*']
+    paths:
+      - '.github/workflows/mobile-ios.yml'
+      - 'agent-sdk/mobile/ios/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-launch:
+    runs-on: macos-15-intel
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build native simulator app
+        run: |
+          xcodebuild -version
+          xcodebuild -project agent-sdk/mobile/ios/OwO.xcodeproj -scheme OwO -configuration Debug -sdk iphonesimulator -derivedDataPath "$RUNNER_TEMP/owo-ios" CODE_SIGNING_ALLOWED=NO build
+      - name: Install and launch on an iPhone simulator
+        run: |
+          app="$RUNNER_TEMP/owo-ios/Build/Products/Debug-iphonesimulator/OwO.app"
+          result="$RUNNER_TEMP/owo-ios-evidence"
+          mkdir -p "$result"
+          xcrun simctl list devices booted
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in reversed(list(devices.values())) for d in runtime if d["name"].startswith("iPhone") and d["isAvailable"]))')"
+          xcrun simctl boot "$device" || xcrun simctl list devices booted | grep -F "$device"
+          xcrun simctl bootstatus "$device" -b
+          codesign --force --sign - --timestamp=none "$app"
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch --terminate-running-process "$device" homes.dafeiyu.owo.mobile | tee "$result/launch.txt"
+          visible=false
+          for attempt in $(seq 1 30); do
+            xcrun simctl spawn "$device" log show --style compact --last 3m \
+              --predicate 'subsystem == "homes.dafeiyu.owo.mobile.preflight" AND eventMessage == "OwO native sign-in visible"' \
+              > "$result/login-state.txt" 2>&1 || true
+            if grep -Fq 'OwO native sign-in visible' "$result/login-state.txt"; then
+              visible=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "$visible" != true ]; then
+            xcrun simctl spawn "$device" log show --style compact --last 5m --predicate 'process == "OwO" OR eventMessage CONTAINS[c] "homes.dafeiyu.owo.mobile"' > "$result/launch-diagnostics.txt" 2>&1 || true
+            xcrun simctl io "$device" screenshot "$result/launch-failed.png" || true
+            exit 1
+          fi
+          xcrun simctl io "$device" screenshot "$result/iphone-login.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owo-ios-simulator-${{ github.sha }}
+          path: ${{ runner.temp }}/owo-ios-evidence/
+          if-no-files-found: error
+          retention-days: 7

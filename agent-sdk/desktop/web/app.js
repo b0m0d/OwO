@@ -2475,9 +2475,14 @@ async function toggleDesktopPet() {
 let settingsSearch = null;
 // IME 接入设置独立挂载，切到「输入法」分类时刷新一次。
 const imeAccessSettings = window.OwoImeSettings?.createTaskAccess({ document });
+const mobileSettings = window.OwoMobileSettings?.mount($("mobileSettings"), () => {
+  const catalog = composerModelCatalog();
+  return catalog.entries.find((entry) => entry.id === getHomeModel(catalog));
+});
 function setSettingsTab(name) {
   if (!document.querySelector('.settings-tab[data-settings-tab="' + name + '"]')) return;
   if (name === "ime") void imeAccessSettings?.refresh();
+  if (name === "mobile") void mobileSettings?.refresh();
   settingsSearch?.clear();
   if (name === "models") window.owoMediaProfilesSettings?.refresh();
   for (const item of document.querySelectorAll(".settings-nav-item")) {

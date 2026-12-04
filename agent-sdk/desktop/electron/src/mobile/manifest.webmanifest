@@ -1,0 +1,17 @@
+{
+  "id": "/mobile/",
+  "name": "OwO 手机端",
+  "short_name": "OwO",
+  "description": "用手机向 Windows 上的 OwOBot 发任务、看结果和处理审批。",
+  "lang": "zh-CN",
+  "start_url": "/mobile/",
+  "scope": "/mobile/",
+  "display": "standalone",
+  "background_color": "#f7faf8",
+  "theme_color": "#f7faf8",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

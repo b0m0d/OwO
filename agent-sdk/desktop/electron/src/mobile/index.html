@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f7faf8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151d1a" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./style.v1.css">
+  <title>OwO 手机端</title>
+  <script defer src="./app.v1.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <button type="button" class="icon-button" id="openHistory" aria-label="打开任务历史" aria-haspopup="dialog" hidden>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 6.5h15m-15 5.5h15m-15 5.5h9"/></svg>
+      </button>
+      <img class="brand" id="brand" src="./icon-192.png" width="38" height="38" alt="">
+      <div class="topbar-copy"><h1 id="pageTitle">OwO</h1><p id="connection"><i aria-hidden="true"></i><span>连接电脑中…</span></p></div>
+      <button id="stop" type="button" class="text-button stop" hidden>停止</button>
+    </header>
+
+    <main id="content" class="content" tabindex="-1">
+      <div class="view" id="mainView"></div>
+    </main>
+
+    <div class="composer-wrap" id="composerWrap" hidden>
+      <div class="notice pending" id="outbox" hidden></div>
+      <p class="form-message" id="formMessage" role="status" hidden></p>
+      <form class="composer" id="composer">
+        <label class="sr-only" for="prompt">任务说明</label>
+        <textarea id="prompt" rows="1" maxlength="16000" autocomplete="off" placeholder="告诉 OwO 要做什么…" enterkeyhint="enter"></textarea>
+        <span class="composer-scope" id="composerScope">OwOBot · 工作群</span>
+        <button id="send" class="send" type="submit" aria-label="发送任务">
+          <span id="sendText" hidden>保存草稿</span>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <dialog class="drawer" id="history" aria-labelledby="historyTitle">
+    <div class="drawer-header"><h2 id="historyTitle">最近工作</h2><button class="icon-button" id="closeHistory" type="button" aria-label="关闭任务历史"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <button class="text-button create" id="newTask" type="button">＋ 新建任务</button>
+    <div class="history-list" id="historyList"></div>
+    <button class="text-button drawer-settings" id="openDevices" type="button">设备与连接</button>
+  </dialog>
+
+  <dialog class="sheet" id="devices" aria-labelledby="devicesTitle">
+    <div class="drawer-header"><h2 id="devicesTitle">设备与连接</h2><button class="icon-button" id="closeDevices" type="button" aria-label="关闭设备设置"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <div id="deviceDetails"></div>
+    <button class="text-button disconnect" id="disconnect" type="button">解除这台手机的绑定</button>
+  </dialog>
+  <noscript>需要开启 JavaScript 才能使用 OwO 手机端。</noscript>
+</body>
+</html>

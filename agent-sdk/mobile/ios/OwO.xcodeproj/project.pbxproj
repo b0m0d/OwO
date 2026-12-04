@@ -1,0 +1,62 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        A10000000000000000000001 = {isa = PBXProject; buildConfigurationList = A10000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", en, Base); mainGroup = A10000000000000000000003; productRefGroup = A10000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000005);};
+        A10000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000006, A10000000000000000000007); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+        A10000000000000000000003 = {isa = PBXGroup; children = (A10000000000000000000008, A10000000000000000000004); sourceTree = "<group>";};
+        A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000009); name = Products; sourceTree = "<group>";};
+        A10000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = A1000000000000000000000A; buildPhases = (A1000000000000000000000B, A1000000000000000000000C, A1000000000000000000000D); buildRules = (); dependencies = (); name = OwO; productName = OwO; productReference = A10000000000000000000009; productType = "com.apple.product-type.application";};
+        A10000000000000000000006 = {isa = XCBuildConfiguration; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Debug;};
+        A10000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Release;};
+        A10000000000000000000008 = {isa = PBXGroup; children = (A10000000000000000000011, A10000000000000000000012, A10000000000000000000013, A10000000000000000000014, A10000000000000000000015); path = OwO; sourceTree = "<group>";};
+        A10000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OwO.app; sourceTree = BUILT_PRODUCTS_DIR;};
+        A1000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000E, A1000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+        A1000000000000000000000B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000021, A10000000000000000000022, A10000000000000000000023); runOnlyForDeploymentPostprocessing = 0;};
+        A1000000000000000000000C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+        A1000000000000000000000D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000024); runOnlyForDeploymentPostprocessing = 0;};
+        A1000000000000000000000E = {
+            isa = XCBuildConfiguration; name = Debug;
+            buildSettings = {
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 1;
+                ENABLE_PREVIEWS = YES;
+                INFOPLIST_FILE = OwO/Info.plist;
+                MARKETING_VERSION = 0.1.0;
+                PRODUCT_BUNDLE_IDENTIFIER = homes.dafeiyu.owo.mobile;
+                PRODUCT_NAME = OwO;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+        };
+        A1000000000000000000000F = {
+            isa = XCBuildConfiguration; name = Release;
+            buildSettings = {
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 1;
+                INFOPLIST_FILE = OwO/Info.plist;
+                MARKETING_VERSION = 0.1.0;
+                PRODUCT_BUNDLE_IDENTIFIER = homes.dafeiyu.owo.mobile;
+                PRODUCT_NAME = OwO;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_COMPILATION_MODE = wholemodule;
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+        };
+        A10000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwOMobileApp.swift; sourceTree = "<group>";};
+        A10000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workbench.swift; sourceTree = "<group>";};
+        A10000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAPI.swift; sourceTree = "<group>";};
+        A10000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>";};
+        A10000000000000000000015 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>";};
+        A10000000000000000000021 = {isa = PBXBuildFile; fileRef = A10000000000000000000011;};
+        A10000000000000000000022 = {isa = PBXBuildFile; fileRef = A10000000000000000000012;};
+        A10000000000000000000023 = {isa = PBXBuildFile; fileRef = A10000000000000000000013;};
+        A10000000000000000000024 = {isa = PBXBuildFile; fileRef = A10000000000000000000014;};
+    };
+    rootObject = A10000000000000000000001;
+}

@@ -1,0 +1,51 @@
+name: OwO Windows mobile preflight
+
+on:
+  push:
+    branches: ['feat/owo-native-mobile-*']
+    paths:
+      - '.github/workflows/mobile-windows-preflight.yml'
+      - 'agent-sdk/mobile/preflight/desktop-preflight.ps1'
+      - 'agent-sdk/desktop/electron/electron-builder.mobile-preflight.yml'
+      - 'agent-sdk/desktop/electron/src/**'
+      - 'agent-sdk/desktop/web/**'
+      - 'agent-sdk/owobot/upstream/server/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows-mobile-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fetch the verified v0.1.6 installer from its build
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47182500168'
+          name: owo-agent-windows-v0.1.6
+          path: ${{ runner.temp }}/owo-baseline
+      - name: Rebuild the mobile shell and install the isolated candidate
+        run: |
+          .\agent-sdk\mobile\preflight\desktop-preflight.ps1 -BaselineInstaller "$env:RUNNER_TEMP\owo-baseline\OwO-Agent-Setup-0.1.6-x64.exe" -Output "$env:RUNNER_TEMP\owo-mobile-preflight" -InstallSmoke
+      - name: Save the candidate outside the release channel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: owo-desktop-mobile-preflight-${{ github.sha }}
+          path: ${{ runner.temp }}/owo-mobile-preflight/
+          if-no-files-found: error
+          retention-days: 14
