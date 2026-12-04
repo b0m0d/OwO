@@ -103,7 +103,7 @@ function accountAuthorized() {
 const trustedWindows = new WeakSet();
 const ACCOUNT_CHANNELS = new Set([
   "account:status", "account:login", "account:resume", "account:sign-out", "account:usage-summary", "account:start-trial",
-  "account:take-trial-prompt", "account:hosted-chat-grant",
+  "account:take-trial-prompt", "account:hosted-chat-grant", "account:hosted-work-grant", "account:hosted-work-availability",
 ]);
 // Local task dialogs receive only their own two channels, never the shell bridge.
 const taskDialogTrust = new WeakMap();
@@ -139,7 +139,7 @@ function isTrustedIpcSender(event, channel) {
     }
     return accountAuthorized() && Boolean(coreState.port) &&
       frame.url.startsWith(webUiUrl(coreState.port)) &&
-      ["account:status", "account:sign-out", "account:usage-summary", "account:start-trial", "account:take-trial-prompt", "account:hosted-chat-grant"].includes(channel);
+      ["account:status", "account:sign-out", "account:usage-summary", "account:start-trial", "account:take-trial-prompt", "account:hosted-chat-grant", "account:hosted-work-grant", "account:hosted-work-availability"].includes(channel);
   }
   if (!accountAuthorized()) return false;
   if (channel.startsWith("mobile:")) {
@@ -1705,6 +1705,8 @@ ipcMain.handle("account:resume", restoreDesktopAccount);
 ipcMain.handle("account:sign-out", () => desktopAccount.signOut());
 ipcMain.handle("account:usage-summary", (_event, days) => desktopAccount.usageSummary(days));
 ipcMain.handle("account:hosted-chat-grant", async (_event, model, eventId) => (await hostedChatBridge)?.grant(model, eventId) ?? null);
+ipcMain.handle("account:hosted-work-availability", () => desktopAccount.hostedWorkAvailability());
+ipcMain.handle("account:hosted-work-grant", async (_event, model, eventId) => (await hostedChatBridge)?.grant(model, eventId, true) ?? null);
 ipcMain.handle("account:start-trial", () => desktopAccount.startTrial());
 ipcMain.handle("account:take-trial-prompt", () => desktopAccount.takeTrialPrompt());
 

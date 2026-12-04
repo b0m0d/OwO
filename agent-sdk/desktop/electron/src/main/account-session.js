@@ -254,7 +254,24 @@ class DesktopAccount {
     }
   }
 
-  async hostedCompletion(body, eventId) {
+  async hostedWorkAvailability() {
+    if (!this.authorized()) return null;
+    const revision = this.revision;
+    const { token } = this.session;
+    const saved = this.hostedWorkPlan;
+    if (saved?.revision === revision && saved.token === token && saved.until > this.now()) {
+      return saved.enabled;
+    }
+    const { status, data } = await this.sessionRequest("plan");
+    if (revision !== this.revision || token !== this.session?.token || !this.authorized() ||
+        status !== "ready") return null;
+    // An older reachable Accounts service has no hosted Work route.
+    const enabled = data.hosted_work_available === true;
+    this.hostedWorkPlan = { revision, token, enabled, until: this.now() + 30_000 };
+    return enabled;
+  }
+
+  async hostedCompletion(body, eventId, work = false) {
     const error = (status, code) => ({ status, body: { error: code } });
     if (!this.authorized()) return error(401, "login_required");
     const { token } = this.session;
@@ -263,8 +280,8 @@ class DesktopAccount {
       return error(400, "idempotency_key_required");
     }
     try {
-      const response = await this.fetch(this.origin + "/account/api/hosted/chat/completions", {
-        method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(40_000),
+      const response = await this.fetch(this.origin + (work ? "/account/api/hosted/work/completions" : "/account/api/hosted/chat/completions"), {
+        method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(work ? 40_000 : 57_000),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": eventId },
         body,
       });

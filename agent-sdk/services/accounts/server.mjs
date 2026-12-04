@@ -9,6 +9,7 @@ import { registrationFromEnv } from "./mailer.mjs";
 import { createMobileRegistry } from "./mobile-registry.mjs";
 import { createMobileRelay, RELAY_RESULT_BYTES } from "./mobile-relay.mjs";
 import { createArkTransport, hostedCompletion } from "./hosted-completion.mjs";
+import { hostedWorkCompletion, MAX_WORK_BODY } from "./hosted-work.mjs";
 
 const TOKEN = /^[a-zA-Z0-9_-]{43}$/;
 const MAX_BODY = 4096;
@@ -116,7 +117,7 @@ async function staticFile(req, res, pathname, siteRoot) {
 }
 
 export function createAccountServer({
-  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0, sharedHostedTest = false, nativeMobile = false, nativeMobileRelay = false,
+  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedWorkEnabled = false, hostedTrialUntil = 0, sharedHostedTest = false, nativeMobile = false, nativeMobileRelay = false,
 }) {
   if (usageToken && !tokenValue(usageToken)) throw new Error("OWO_ACCOUNT_USAGE_TOKEN 必须是 32 字节随机值的 Base64URL 表示");
   if (usagePilotAccountId && (!usageToken || !tokenValue(usagePilotAccountId))) {
@@ -252,9 +253,29 @@ export function createAccountServer({
         const answer = await hostedCompletion({ store, account, eventId: req.headers["idempotency-key"], input, upstream: hostedUpstream });
         return reply(res, answer.status, answer.body);
       }
+      case "POST /account/api/hosted/work/completions": {
+        if (!hostedWorkEnabled || !hostedUpstream || (hostedTrialUntil && now() >= hostedTrialUntil)) {
+          throw new HttpError(404, "hosted_work_not_enabled");
+        }
+        const { email } = requireDesktopSession(req);
+        const account = store.plan(email);
+        if (!canMeter(account.account_id)) throw new HttpError(403, "metering_not_enabled_for_account");
+        if (account.trial.status !== "active") throw new HttpError(403, "active_trial_required");
+        if (!limitHosted("work:" + account.account_id, 16) || !limitHosted("all-hosted-work", 32)) {
+          throw new HttpError(429, "try_later");
+        }
+        const input = await json(req, MAX_WORK_BODY);
+        if (requireDesktopSession(req).email !== email) throw new HttpError(401, "login_required");
+        const answer = await hostedWorkCompletion({ store, account, eventId: req.headers["idempotency-key"], input, upstream: hostedUpstream });
+        return reply(res, answer.status, answer.body);
+      }
       case "GET /account/api/plan": {
         const { email } = requireSession(req);
-        return reply(res, 200, withMetering(store.plan(email)));
+        const plan = withMetering(store.plan(email));
+        return reply(res, 200, { ...plan,
+          hosted_work_available: Boolean(hostedWorkEnabled && hostedUpstream && plan.metering_enabled &&
+            (!hostedTrialUntil || now() < hostedTrialUntil)),
+        });
       }
       case "POST /account/api/trial/start": {
         if (req.headers.authorization === undefined) requireOrigin(req);
@@ -503,6 +524,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     sharedHostedTest: process.env.OWO_HOSTED_SHARED_TEST === "1",
     hostedTrialUntil: process.env.OWO_HOSTED_TRIAL_UNTIL
       ? (Date.parse(process.env.OWO_HOSTED_TRIAL_UNTIL) || -1) : 0,
+    hostedWorkEnabled: process.env.OWO_HOSTED_WORK === "1",
     hostedUpstream: process.env.OWO_HOSTED_ARK_MODEL_API_KEY
       ? createArkTransport(process.env.OWO_HOSTED_ARK_MODEL_API_KEY, process.env.OWO_HOSTED_ARK_MODE) : null,
   });
