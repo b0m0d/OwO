@@ -15,34 +15,31 @@ esac
 
 adb root
 timeout 60 adb wait-for-device
-# ADB can lose its transport as remount -R triggers the debug emulator reboot.
-# Check the actual reboot and require a successful remount before using test TLS.
-adb remount -R || echo 'ADB transport closed during remount/reboot; verifying outcome'
-sleep 8
-timeout 150 adb wait-for-device
-for attempt in $(seq 1 60); do
-  ready="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-  if [ "$ready" = 1 ]; then break; fi
-  sleep 2
-done
-test "$ready" = 1
-echo 'Test Android system boot completed after remount'
-adb root
-timeout 60 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
-adb remount
 
+# Create an ephemeral trust/hosts overlay in the disposable emulator only.
+# Keep the Android read-only partitions intact, so the emulator never reboots.
+# App process and zygote must see the same mounts as init.
+stage=/data/local/tmp/owo-release-qa
 ca="$tls/res/raw/owo_qa_ca.pem"
 subject="$(openssl x509 -in "$ca" -noout -subject_hash_old)"
-trusted="/system/etc/security/cacerts/$subject.0"
-adb push "$ca" "$trusted"
-adb shell chmod 0644 "$trusted"
-adb shell restorecon "$trusted"
+adb shell "mkdir -p $stage/cacerts && cp -p /system/etc/security/cacerts/* $stage/cacerts/"
+adb push "$ca" "$stage/cacerts/$subject.0"
 adb shell cat /system/etc/hosts > "$RUNNER_TEMP/owo-release-hosts"
 printf '\n10.0.2.2 %s\n' "$host" >> "$RUNNER_TEMP/owo-release-hosts"
-adb push "$RUNNER_TEMP/owo-release-hosts" /system/etc/hosts
-adb shell chmod 0644 /system/etc/hosts
-adb shell restorecon /system/etc/hosts
+adb push "$RUNNER_TEMP/owo-release-hosts" "$stage/hosts"
+adb shell "chmod 0755 $stage $stage/cacerts; chmod 0644 $stage/hosts $stage/cacerts/*; chown -R 0:0 $stage; chcon -R u:object_r:system_file:s0 $stage"
+adb shell "nsenter -t 1 -m -- mount -o bind $stage/cacerts /system/etc/security/cacerts"
+adb shell "nsenter -t 1 -m -- mount -o bind $stage/hosts /system/etc/hosts"
+# There can be a separate mount namespace for the app's zygote.
+adb shell "for pid in \$(pidof zygote zygote64); do
+  nsenter -t \$pid -m -- test -f /system/etc/security/cacerts/$subject.0 ||
+    nsenter -t \$pid -m -- mount -o bind $stage/cacerts /system/etc/security/cacerts || exit 1
+  nsenter -t \$pid -m -- grep -Fq '$host' /system/etc/hosts ||
+    nsenter -t \$pid -m -- mount -o bind $stage/hosts /system/etc/hosts || exit 1
+done"
+adb shell "test -f /system/etc/security/cacerts/$subject.0 && grep -Fq '$host' /system/etc/hosts"
+echo 'Disposable Android trust and DNS overlay ready without reboot'
 
 # Scope all HTTPS in this disposable emulator to the fixture's host alias.
 adb shell 'iptables -I OUTPUT 1 -p tcp --dport 443 ! -d 10.0.2.2 -j REJECT'
