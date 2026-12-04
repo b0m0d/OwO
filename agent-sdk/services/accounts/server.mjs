@@ -114,7 +114,7 @@ async function staticFile(req, res, pathname, siteRoot) {
 }
 
 export function createAccountServer({
-  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0,
+  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0, sharedHostedTest = false,
 }) {
   if (usageToken && !tokenValue(usageToken)) throw new Error("OWO_ACCOUNT_USAGE_TOKEN 必须是 32 字节随机值的 Base64URL 表示");
   if (usagePilotAccountId && (!usageToken || !tokenValue(usagePilotAccountId))) {
@@ -123,7 +123,10 @@ export function createAccountServer({
   if (hostedTrialUntil && (!Number.isSafeInteger(hostedTrialUntil) || hostedTrialUntil < 0 || hostedTrialUntil > now() + 24 * 60 * 60 * 1000)) {
     throw new Error("Hosted trial must expire within 24 hours");
   }
-  if (hostedUpstream && ((!usagePilotAccountId && !hostedTrialUntil) || !usageToken)) {
+  if (sharedHostedTest && (!hostedUpstream || !usageToken || usagePilotAccountId || hostedTrialUntil)) {
+    throw new Error("Shared hosted test requires a metered upstream and cannot combine with other rollout modes");
+  }
+  if (hostedUpstream && ((!usagePilotAccountId && !hostedTrialUntil && !sharedHostedTest) || !usageToken)) {
     throw new Error("Hosted completion requires an explicit metering pilot or expiring trial");
   }
   const usageKey = usageToken ? Buffer.from(usageToken) : null;
@@ -223,7 +226,7 @@ export function createAccountServer({
         const account = store.plan(email);
         if (!canMeter(account.account_id)) throw new HttpError(403, "metering_not_enabled_for_account");
         if (account.trial.status !== "active") throw new HttpError(403, "active_trial_required");
-        if (!limitHosted(account.account_id, 6) || (hostedTrialUntil && !limitHosted("all-hosted-trial", 12))) throw new HttpError(429, "try_later");
+        if (!limitHosted(account.account_id, 6) || ((hostedTrialUntil || sharedHostedTest) && !limitHosted("all-hosted-trial", 12))) throw new HttpError(429, "try_later");
         const input = await json(req);
         const answer = await hostedCompletion({ store, account, eventId: req.headers["idempotency-key"], input, upstream: hostedUpstream });
         return reply(res, answer.status, answer.body);
@@ -385,6 +388,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     registration: await registrationFromEnv(process.env),
     usageToken: process.env.OWO_ACCOUNT_USAGE_TOKEN,
     usagePilotAccountId: process.env.OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID,
+    sharedHostedTest: process.env.OWO_HOSTED_SHARED_TEST === "1",
     hostedTrialUntil: process.env.OWO_HOSTED_TRIAL_UNTIL
       ? (Date.parse(process.env.OWO_HOSTED_TRIAL_UNTIL) || -1) : 0,
     hostedUpstream: process.env.OWO_HOSTED_ARK_MODEL_API_KEY

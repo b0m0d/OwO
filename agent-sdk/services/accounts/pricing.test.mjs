@@ -110,7 +110,7 @@ const existing = "legacy@example.test";
 const other = "other@example.test";
 const bearer = token => ({ Authorization: "Bearer " + token });
 
-async function accountFixture(t, timestamp, serveSite = false, pilot = false, hostedUpstream = null, hostedTrialUntil = 0) {
+async function accountFixture(t, timestamp, serveSite = false, pilot = false, hostedUpstream = null, hostedTrialUntil = 0, sharedHostedTest = false) {
   const root = resolve(tmpdir());
   const scratch = mkdtempSync(join(root, "owo-pricing-test-"));
   const database = join(scratch, "accounts.sqlite");
@@ -130,7 +130,7 @@ async function accountFixture(t, timestamp, serveSite = false, pilot = false, ho
     try { usagePilotAccountId = seed.plan(existing).account_id; }
     finally { seed.close(); }
   }
-  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId, hostedUpstream, hostedTrialUntil });
+  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId, hostedUpstream, hostedTrialUntil, sharedHostedTest });
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\LOCAL\\owo-pricing-" + randomToken() : join(scratch, "accounts.sock");
   server.listen(socketPath);
   await once(server, "listening");
@@ -552,4 +552,26 @@ test("expiring hosted trial allows two independently signed-in accounts without 
   setNow(expires);
   assert.equal((await post(route, { ...a, "Idempotency-Key": "after-expiry-0000001" }, body)).status, 404);
   assert.equal((await get("usage/summary", a)).monthly.remaining, 999.99);
+});
+
+test("persistent shared test meters two active trial accounts without a gateway expiry", async t => {
+  const at = Date.parse("2026-12-03T08:00:00Z");
+  let calls = 0;
+  const upstream = async () => {
+    calls++;
+    return Response.json({choices:[{message:{role:"assistant",content:"fixture"}}],usage:{prompt_tokens:34,completion_tokens:16}});
+  };
+  const { get, post, browser, setNow } = await accountFixture(t, at, false, false, upstream, 0, true);
+  const route = "hosted/chat/completions";
+  const message = { model:economy, messages:[{role:"user",content:"Hello"}],max_completion_tokens:16 };
+  const a = browser(existing), b = browser(other);
+  const send = (session,id) => post(route, {...session,"Idempotency-Key":"shared-billing-"+id}, message);
+  assert.equal((await send({}, "missing-session")).status,401);
+  assert.equal((await send(a,"missing-trial")).status,403);
+  for (const session of [a,b]) assert.equal((await post("trial/start",session)).status,200);
+  setNow(at + 2 * 24 * 60 * 60 * 1000);
+  for (let i=0;i<6;i++) for (const [id, session] of [["a",a],["b",b]]) assert.equal((await send(session,id+i)).status,200);
+  assert.equal((await send(a,"rate-limited")).status,429);
+  assert.equal(calls,12);
+  for (const session of [a,b]) assert.equal((await get("usage/summary",session)).by_model[0].calls,6);
 });
