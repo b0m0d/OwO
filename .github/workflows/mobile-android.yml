@@ -10,12 +10,18 @@ on:
       - 'agent-sdk/desktop/electron/src/main/mobile-*.js'
       - 'agent-sdk/services/accounts/**'
   workflow_dispatch:
+    inputs:
+      production_only:
+        description: Build the unsigned APK for offline signing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   install-and-test:
+    if: ${{ !inputs.production_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -54,16 +60,6 @@ jobs:
           stat -c '%n %s bytes' OwO-0.1.1-qa.apk > size.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs OwO-0.1.1-qa.apk > signer.txt
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging OwO-0.1.1-qa.apk > package.txt
-      - name: Build the production candidate for offline signing
-        if: matrix.api == 35
-        working-directory: agent-sdk/mobile/android
-        run: |
-          bash gradlew --no-daemon :app:assembleProductionRelease
-          cp app/build/outputs/apk/production/release/app-production-release-unsigned.apk "$RUNNER_TEMP/owo-evidence/OwO-0.1.1-production-unsigned.apk"
-          cd "$RUNNER_TEMP/owo-evidence"
-          sha256sum OwO-0.1.1-production-unsigned.apk >> SHA256SUMS
-          stat -c '%n %s bytes' OwO-0.1.1-production-unsigned.apk >> size.txt
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging OwO-0.1.1-production-unsigned.apk > production-package.txt
       - name: Install isolated account and OwOBot services
         run: |
           npm --prefix agent-sdk/services/accounts ci --ignore-scripts --no-audit --no-fund
@@ -93,5 +89,35 @@ jobs:
         with:
           name: owo-android-qa-api-${{ matrix.api }}-${{ github.sha }}
           path: ${{ runner.temp }}/owo-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+
+  build-production-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build and record the unsigned production APK
+        working-directory: agent-sdk/mobile/android
+        run: |
+          bash gradlew --no-daemon :app:assembleProductionRelease
+          mkdir -p "$RUNNER_TEMP/owo-production"
+          cp app/build/outputs/apk/production/release/app-production-release-unsigned.apk "$RUNNER_TEMP/owo-production/OwO-0.1.1-production-unsigned.apk"
+          cd "$RUNNER_TEMP/owo-production"
+          sha256sum OwO-0.1.1-production-unsigned.apk > SHA256SUMS
+          stat -c '%n %s bytes' OwO-0.1.1-production-unsigned.apk > size.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging OwO-0.1.1-production-unsigned.apk > production-package.txt
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owo-android-production-${{ github.sha }}
+          path: ${{ runner.temp }}/owo-production/
           if-no-files-found: error
           retention-days: 7
