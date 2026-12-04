@@ -43,7 +43,7 @@ http {
 EOF
 nginx -p "$qa/nginx/" -c nginx.conf -t
 nginx -p "$qa/nginx/" -c nginx.conf
-fixed_origin=(--connect-to owo.dafeiyu.homes:443:127.0.0.1:18443)
+fixed_origin=(--noproxy '*' --connect-to owo.dafeiyu.homes:443:127.0.0.1:18443)
 curl --fail --silent --show-error "${fixed_origin[@]}" https://owo.dafeiyu.homes/account/api/health
 for path in /account/api/mobile/session /account/api/mobile/v2/devices; do
   curl --silent --show-error "${fixed_origin[@]}" -w ' HTTP %{http_code}\n' "https://owo.dafeiyu.homes$path"
@@ -62,7 +62,7 @@ done
 .\agent-sdk\mobile\preflight\desktop-preflight.ps1 -BaselineInstaller 'D:\build-input\OwO-Agent-Setup-0.1.6-x64.exe' -Output 'D:\qa-output\owo-android'
 ```
 
-脚本核对基线、沿用该包中验证过的核心及 CLI / 输入网关组件，并构建当前评审提交的 Electron、网页工作台和 OwOBot。候选使用独立 App ID 和文件名。用一次性 Windows VM 安装候选，避免账号深链协议和本机正式安装互相覆盖。Windows CI 的安装冒烟测试覆盖真实账号登录页，任务端到端测试由下面的跨网验收完成。
+脚本核对基线、沿用该包中验证过的核心及 CLI / 输入网关组件，并构建当前评审提交的 Electron、网页工作台和 OwOBot。候选使用独立 App ID 和文件名。独立 Windows 候选供隔离验收，现行 0.1.6 安装包继续由原发布通道提供。用一次性 Windows VM 安装候选，避免账号深链协议和本机正式安装互相覆盖。Windows CI 的安装冒烟测试覆盖真实账号登录页，任务端到端测试由下面的跨网验收完成。
 
 ## 签名和同一 APK 下载验收
 
@@ -100,6 +100,6 @@ wc -c < OwO-0.1.1.apk
 
 ## 发布和回滚
 
-1. 由发布负责人备份账号数据库和官网当前首页，准备一个可回退的账号服务版本。先保持新中继关闭，确认账号、桌面会话与 0.1.6 用量正常。[Nginx 配置片段](relay-nginx.conf)对新建任务和桌面回执单独放宽请求体，其他旧接口继续沿用已有约束。应用配置前执行 `nginx -t`。账号中继队列驻留在单实例内存，发布和重启会使未确认的回执过期。Android 会以原命令 ID 重试，桌面的任务回执继续负责去重。
+1. 由发布负责人备份账号数据库和官网当前首页，准备一个可回退的账号服务版本。启用公开 Android 下载前，为目标用户提供包含手机控制的桌面发布版本。先保持新中继关闭，确认账号、桌面会话与 0.1.6 用量正常。[Nginx 配置片段](relay-nginx.conf)对新建任务和桌面回执单独放宽请求体，其他旧接口继续沿用已有约束。应用配置前执行 `nginx -t`。账号中继队列驻留在单实例内存，发布和重启会使未确认的回执过期。Android 会以原命令 ID 重试，桌面的任务回执继续负责去重。
 2. 审核隔离验收结果后开启 `OWO_NATIVE_MOBILE_RELAY_ENABLED=1`。官网先上传同一签名 APK，验证公网端回读的哈希、证书、MIME 和 Android 系统安装。以当前线上首页应用官网补丁，保留 Windows 0.1.6 链接和原动效。然后将 Android 行的「待发布」换成 `<a href="/downloads/OwO-0.1.1.apk" download>下载 APK</a>`。保留持有稳定签名密钥的升级路径。
 3. 回滚官网 Android 入口到「待发布」或逆向应用官网补丁。将 `OWO_NATIVE_MOBILE_RELAY_ENABLED` 关闭并重启账号服务；必要时恢复已备份的 Nginx 路由配置。桌面可关闭手机控制并撤销授权。已有桌面任务和账号数据由原运行规则处理。发布的 Android 包继续用同一正式证书升级。
