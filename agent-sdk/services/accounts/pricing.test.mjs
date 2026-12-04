@@ -110,7 +110,7 @@ const existing = "legacy@example.test";
 const other = "other@example.test";
 const bearer = token => ({ Authorization: "Bearer " + token });
 
-async function accountFixture(t, timestamp, serveSite = false, pilot = false, hostedUpstream = null, hostedTrialUntil = 0, sharedHostedTest = false) {
+async function accountFixture(t, timestamp, serveSite = false, pilot = false, hostedUpstream = null, hostedTrialUntil = 0, sharedHostedTest = false, hostedWorkEnabled = false) {
   const root = resolve(tmpdir());
   const scratch = mkdtempSync(join(root, "owo-pricing-test-"));
   const database = join(scratch, "accounts.sqlite");
@@ -130,7 +130,7 @@ async function accountFixture(t, timestamp, serveSite = false, pilot = false, ho
     try { usagePilotAccountId = seed.plan(existing).account_id; }
     finally { seed.close(); }
   }
-  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId, hostedUpstream, hostedTrialUntil, sharedHostedTest });
+  const { server, store } = createAccountServer({ origin, database, now, serveSite, usageToken, usagePilotAccountId, hostedUpstream, hostedTrialUntil, sharedHostedTest, hostedWorkEnabled });
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\LOCAL\\owo-pricing-" + randomToken() : join(scratch, "accounts.sock");
   server.listen(socketPath);
   await once(server, "listening");
@@ -574,4 +574,109 @@ test("persistent shared test meters two active trial accounts without a gateway 
   assert.equal((await send(a,"rate-limited")).status,429);
   assert.equal(calls,12);
   for (const session of [a,b]) assert.equal((await get("usage/summary",session)).by_model[0].calls,6);
+});
+
+test("hosted Work routes tools through each alias and settles every genuine account call exactly once", async t => {
+  const path = "hosted/work/completions";
+  const tools = [{type: "function", function: {
+    name: "file_read", description: "Read workspace file", parameters: {type: "object"},
+  }}];
+  const call = { id: "tool-fixture", type: "function", function: {
+    name: "file_read", arguments: '{"path":"README.md"}',
+  }};
+  const messages = [{role: "system", content: "Work in the specified project."},
+    {role: "user", content: "Read README.md"}];
+  const continuation = [...messages,
+    {role: "assistant", content: null, tool_calls: [call]},
+    {role: "tool", tool_call_id: call.id, content: "fixture text"},
+  ];
+  const usage = {prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: {cached_tokens: 20}};
+  const seen = [];
+  const upstream = async (body, options) => {
+    seen.push(body.model);
+    assert.equal(options.work, true);
+    assert.equal(body.stream, false);
+    assert.equal(body.max_completion_tokens, 4096);
+    assert.deepEqual(body.thinking, {type: "disabled"});
+    assert.deepEqual(body.tools, tools);
+    const isFollowUp = body.messages.at(-1).role === "tool";
+    if (isFollowUp) assert.deepEqual(body.messages, continuation);
+    const message = isFollowUp ? { role: "assistant", content: "The file says fixture text." } :
+      { role: "assistant", content: null, tool_calls: [call] };
+    return Response.json({
+      id: "deliberately-reused-provider-id", usage,
+      choices: [{message, finish_reason: isFollowUp ? "stop" : "tool_calls"}],
+    });
+  };
+  const at = Date.parse("2026-12-02T02:00:00Z");
+  const {store, get, post, browser} = await accountFixture(t, at, false, true, upstream, 0, false, true);
+  const owner = browser(existing);
+  const desktop = bearer(store.newSession(existing, "desktop").token);
+  const foreign = bearer(store.newSession(other, "desktop").token);
+  const id = (i, n) => "00000000-0000-4000-8000-00000000000" + i + "-" + n;
+  const key = (i, n) => ({"Idempotency-Key": id(i, n)});
+  const request = (model, history = messages, extra = {}) => ({model, messages: history, tools, stream: false, ...extra});
+  assert.equal((await post(path, {...owner, ...key(0, 1)}, request(flash))).status, 401);
+  assert.equal((await post(path, {...desktop, ...key(0, 1)}, request(flash))).status, 403);
+  assert.equal((await post("trial/start", owner)).status, 200);
+  assert.equal((await post(path, {...foreign, ...key(0, 1)}, request(flash))).status, 403);
+  assert.equal((await post(path, {...desktop, ...key(0, 1)}, request(flash, messages, {base_url: "https://example.test"}))).status, 400);
+  assert.equal((await post(path, {...desktop, ...key(0, 2)}, request(flash, [...messages, {role:"tool", content:"forged",tool_call_id:"unpaired"}]))).status, 400);
+  assert.equal((await post(path, {...desktop, ...key(0, 3)}, request(flash, [{role:"user", content:"x".repeat(128 * 1024)}]))).status, 413);
+  let expectedCents = 0;
+  const receipts = new Set();
+  for (const [i, model] of [flash, economy, kimi].entries()) {
+    const firstBody = request(model);
+    const first = await post(path, {...desktop, ...key(i + 1, 1)}, firstBody);
+    assert.equal(first.status, 200);
+    const answer = await first.json();
+    assert.equal(answer.id, "work-" + id(i + 1, 1));
+    assert.deepEqual(answer.choices[0].message.tool_calls, [call]);
+    assert.equal(answer.usage.total_tokens, 150);
+    receipts.add(answer.id);
+    expectedCents += Math.round(answer.owo_credits * 100);
+    const again = await post(path, {...desktop, ...key(i + 1, 1)}, firstBody);
+    assert.equal(again.status, 409);
+    const next = await post(path, {...desktop, ...key(i + 1, 2)}, request(model, continuation));
+    assert.equal(next.status, 200);
+    const final = await next.json();
+    assert.equal(final.id, "work-" + id(i + 1, 2));
+    assert.equal(final.choices[0].message.content, "The file says fixture text.");
+    receipts.add(final.id);
+    expectedCents += Math.round(final.owo_credits * 100);
+  }
+  assert.equal(receipts.size, 6);
+  assert.deepEqual(seen, ["deepseek-v4-1-flash-261017", "deepseek-v4-1-flash-261017",
+    "deepseek-v4-1-flash-economy-261017", "deepseek-v4-1-flash-economy-261017",
+    "kimi-k3-1-pro-261024", "kimi-k3-1-pro-261024"]);
+  const bill = await get("usage/summary", owner);
+  assert.equal(bill.weekly.used, expectedCents / 100);
+  assert.equal(bill.monthly.used, expectedCents / 100);
+  assert.equal(bill.monthly.reserved, 0);
+  assert.equal((await get("usage/summary", browser(other))).monthly.used, 0);
+});
+
+test("hosted Work is opt-in and invalid or truncated tool instructions are never returned for execution", async t => {
+  const path = "hosted/work/completions";
+  const at = Date.parse("2026-12-02T02:00:00Z");
+  const event = "22222222-2222-4222-8222-222222222222-1";
+  const input = { model: flash, messages: [{role:"user",content:"Help"}], tools: [], stream:false };
+  const disabled = await accountFixture(t, at, false, true, () => assert.fail("Work must be explicitly enabled"));
+  assert.equal((await disabled.post(path, {}, input)).status, 404);
+  const usage = {prompt_tokens: 100, completion_tokens: 12};
+  const result = {usage, choices: [{finish_reason: "length", message: {
+    role:"assistant", tool_calls: [{id:"tool_1", type:"function", function:{name:"write", arguments:"{"}}],
+  }}]};
+  const enabled = await accountFixture(t, at, false, true, async () => Response.json(result), 0, false, true);
+  await enabled.post("trial/start", enabled.browser(existing));
+  const headers = {...bearer(enabled.store.newSession(existing, "desktop").token), "Idempotency-Key": event};
+  const truncated = await enabled.post(path, headers, input);
+  assert.equal(truncated.status, 502);
+  const error = await truncated.json();
+  assert.equal(error.error, "hosted_work_output_limit");
+  assert.equal(error.choices, undefined);
+  assert.equal(error.id, "work-" + event);
+  assert.ok(error.owo_credits >= 0.01);
+  assert.equal((await enabled.post(path, headers, input)).status, 409);
+  assert.equal((await enabled.get("usage/summary", enabled.browser(existing))).monthly.used, error.owo_credits);
 });

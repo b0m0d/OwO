@@ -63,3 +63,37 @@ test("signing out during a hosted request cannot return the former account's rec
   complete(Response.json({ owo_credits: 0.04 }));
   assert.deepEqual(await pending, { status: 401, body: { error: "login_required" } });
 });
+
+test("native Work grants are mode-specific, short-lived, and accept ordered unique calls only", async t => {
+  const seen = [];
+  const account = new DesktopAccount({
+    origin: "http://127.0.0.1:8150",
+    fetch: async (url, opts) => {
+      assert.equal(url, "http://127.0.0.1:8150/account/api/hosted/work/completions");
+      assert.equal(opts.headers.Authorization, "Bearer " + accountBearer);
+      seen.push(opts.headers["Idempotency-Key"]);
+      return Response.json({ owo_credits: 0.05 });
+    },
+  });
+  account.session = { token: accountBearer, validUntil: Date.now() + 60_000 };
+  const bridge = await startHostedChatBridge(account);
+  t.after(() => bridge.close());
+  const url = "http://127.0.0.1:" + bridge.env.OWO_DESKTOP_HOSTED_CHAT_PORT;
+  const send = (grant, i, path = "/work-completion", request = body) => fetch(url + path, {
+    method: "POST", body: request,
+    headers: { Authorization: "Bearer " + grant, "Idempotency-Key": i === 0 ? id : id + "-" + i },
+  });
+  const grant = bridge.grant(model, id, true);
+  assert.notEqual(grant, accountBearer);
+  assert.equal((await send(grant, 0, "/completion")).status, 404);
+  assert.equal((await send(bridge.grant(model, id), 1)).status, 404);
+  assert.equal((await send(grant, 2)).status, 404);
+  assert.equal((await send(grant, 1, "/work-completion", body.replace(model, "deepseek-v4.1-flash"))).status, 403);
+  const parallel = await Promise.all([send(grant, 1), send(grant, 1)]);
+  assert.equal(parallel.filter(response => response.status === 200).length, 1);
+  assert.ok(parallel.every(response => [200, 403, 404].includes(response.status)));
+  assert.equal((await send(grant, 2)).status, 200);
+  account.revision++;
+  assert.equal((await send(grant, 3)).status, 404);
+  assert.deepEqual(seen, [id + "-1", id + "-2"]);
+});

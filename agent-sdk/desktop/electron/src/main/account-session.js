@@ -254,7 +254,7 @@ class DesktopAccount {
     }
   }
 
-  async hostedCompletion(body, eventId) {
+  async hostedCompletion(body, eventId, work = false) {
     const error = (status, code) => ({ status, body: { error: code } });
     if (!this.authorized()) return error(401, "login_required");
     const { token } = this.session;
@@ -263,7 +263,7 @@ class DesktopAccount {
       return error(400, "idempotency_key_required");
     }
     try {
-      const response = await this.fetch(this.origin + "/account/api/hosted/chat/completions", {
+      const response = await this.fetch(this.origin + (work ? "/account/api/hosted/work/completions" : "/account/api/hosted/chat/completions"), {
         method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(40_000),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": eventId },
         body,

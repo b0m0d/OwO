@@ -683,6 +683,12 @@ async function apiRaw(path, options = {}) {
 function friendlyError(error, options = {}) {
   const msg = String((error && error.message) || error || "");
   const hostedErrors = [
+    ["hosted_work_not_enabled", "当前账号服务尚未开放 OwO 工作模式的托管模型。没有调用其他模型。"],
+    ["hosted_work_context_too_large", "本次工作上下文超出托管模型限制。请缩小任务范围后再试。"],
+    ["hosted_work_call_limit", "已达到这次工作的托管模型调用上限。请查看已完成的步骤，再发一条消息继续。"],
+    ["hosted_work_output_limit", "模型回复超出单次调用上限，未执行截断的工具指令。实际用量请以「用量与计费」为准。"],
+    ["hosted_work_reply_invalid", "模型返回了无效的工具指令，未执行。实际用量请以「用量与计费」为准。"],
+    ["unsupported_hosted_work_request", "托管模型不支持这次工作请求的上下文或工具。没有调用其他模型。"],
     ["active_trial_required", "OwO 内置模型需要开通 Pro 试用。请在「用量与计费」中开通后重试。"],
     ["quota_exceeded", "OwO 积分额度不足，请在「用量与计费」查看周额度和月额度。"],
     ["hosted_request_too_large", "这条消息超出 OwO 托管聊天的长度限制，请缩短后再发。"],
@@ -5550,11 +5556,13 @@ function composerModelCatalog() {
   const entries = [];
   const customModels = [];
   const seen = new Set();
-  const hostedIds = window.owo?.account?.hostedChatGrant && currentSessionMode() === "chat"
+  const chatMode = typeof currentSessionMode === "function" && currentSessionMode() === "chat";
+  const hasHostedGrant = chatMode ? window.owo?.account?.hostedChatGrant : window.owo?.account?.hostedWorkGrant;
+  const hostedIds = hasHostedGrant
     ? ["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"] : [];
   const legacyChatAliases = new Map();
   // The old bundled relay may already be saved as a custom connection.
-  // Match the OwO endpoint, not just a model name; leave BYOK and Work alone.
+  // Match the obsolete OwO endpoint, not just a model name; preserve genuine BYOK.
   for (const record of loadCustomModels()) {
     const id = record.id;
     if (!id || seen.has(id)) continue;
@@ -5572,7 +5580,8 @@ function composerModelCatalog() {
     entries.push({ id, label: record.label || id, custom: true, connection });
   }
   for (const hosted of hostedIds) {
-    const id = seen.has(hosted) ? 'owo-hosted:' + hosted : hosted;
+    // Work keeps built-in and direct provider IDs distinct, even when they share an alias.
+    const id = !chatMode || seen.has(hosted) ? 'owo-hosted:' + hosted : hosted;
     if (seen.has(id)) continue;
     seen.add(id);
     if (id === hosted) legacyChatAliases.set("owo-hosted:" + hosted, hosted);

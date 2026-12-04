@@ -2404,15 +2404,16 @@ async function sendPrompt(queued = null) {
   }
   const sourceSessionId = state.sessionId, sourceSelection = state.selectionVersion;
   const requestedModel = getComposerModel();
-  const hostedModel = chatMode && window.owo?.account?.hostedChatGrant
+  const hostedGrant = chatMode ? window.owo?.account?.hostedChatGrant : window.owo?.account?.hostedWorkGrant;
+  const hostedModel = hostedGrant
     ? composerModelCatalog().entries.find(entry => entry.id === requestedModel)?.hosted : null;
-  const useHostedChat = Boolean(hostedModel);
-  if (useHostedChat && submittedAttachments.length) {
+  const useHostedModel = Boolean(hostedModel);
+  if (chatMode && useHostedModel && submittedAttachments.length) {
     showToast("OwO 托管模型目前只支持文字聊天。请移除附件，或选择支持附件的自定义模型。", "error");
     return;
   }
   // Keep the draft on locally detectable oversize. The core checks exact JSON bytes.
-  if (useHostedChat && new TextEncoder().encode(JSON.stringify(prompt)).length > 3900) {
+  if (chatMode && useHostedModel && new TextEncoder().encode(JSON.stringify(prompt)).length > 3900) {
     showToast("这条消息超出 OwO 托管聊天的长度限制，请缩短后再发送。", "error");
     return;
   }
@@ -2436,6 +2437,9 @@ async function sendPrompt(queued = null) {
     if (!sameSelection() || !sameDraft()) { changedDraft(); return; }
     state.capabilities = capabilities;
     if (capabilities?.constraints?.scoped_turn_cancellation !== true) throw new Error("当前核心不支持按回合停止，请更新核心；本次未发送");
+    if (!chatMode && useHostedModel && capabilities?.constraints?.hosted_work !== true) {
+      throw new Error("hosted_desktop_restart_required");
+    }
     if (modelConnection) {
       if (modelConnection.api_key_env && capabilities?.constraints?.custom_model_env_credentials !== true) throw new Error("当前核心不支持安全凭据引用，请更新核心；本次未发送");
       if (!capabilities || !capabilities.constraints || capabilities.constraints.custom_model_connection !== true) {
@@ -2446,7 +2450,7 @@ async function sendPrompt(queued = null) {
       openModelGateSettings();
       return;
     }
-    if (!useHostedChat && capabilities?.constraints?.model_input_preflight === true) {
+    if (!useHostedModel && capabilities?.constraints?.model_input_preflight === true) {
       await preflightModelInput(sourceSessionId, submittedAttachments, modelConnection, requestedModel, undefined,
         sameInput);
     }
@@ -2501,16 +2505,17 @@ async function sendPrompt(queued = null) {
       return (c === "x" ? v : (v & 3) | 8).toString(16);
     });
   let hostedHeaders;
-  if (useHostedChat) {
+  if (useHostedModel) {
     const expectedId = state.sessionId, expectedSelection = state.selectionVersion;
-    const grant = await window.owo.account.hostedChatGrant(hostedModel, turnIdentity).catch(() => null);
+    const grant = await hostedGrant(hostedModel, turnIdentity).catch(() => null);
     if (state.sessionId !== expectedId || state.selectionVersion !== expectedSelection || !sameDraft() ||
-        !sameConnection() || currentSessionMode() !== "chat" || currentTurn()) { changedDraft(); return; }
+        !sameConnection() || (currentSessionMode() === "chat") !== chatMode || currentTurn()) { changedDraft(); return; }
     if (!grant) {
       showToast("无法连接 OwO 托管聊天。请确认已登录，或重启桌面端后再试。", "error");
       return;
     }
-    hostedHeaders = { "x-owo-hosted-model": hostedModel, "x-owo-hosted-grant": grant };
+    hostedHeaders = chatMode ? { "x-owo-hosted-model": hostedModel, "x-owo-hosted-grant": grant }
+      : { "x-owo-hosted-work-model": hostedModel, "x-owo-hosted-work-grant": grant };
   }
   if (queued) state.queuedFollowups.delete(sourceSessionId);
   else if (promptInput.value === promptValue) promptInput.value = "";
@@ -2594,7 +2599,7 @@ async function sendPrompt(queued = null) {
   let confirmedCompletion = false;
   try {
     const controller = activeEntry.controller;
-    if (!queued && !useHostedChat && typeof autoTitleSession === "function") void autoTitleSession(turnSessionId, prompt);
+    if (!queued && !useHostedModel && typeof autoTitleSession === "function") void autoTitleSession(turnSessionId, prompt);
     const response = await window.OwoApi.stream("/session/" + encodeURIComponent(turnSessionId) + "/turn", {
       ...(hostedHeaders ? { headers: hostedHeaders } : {}),
       method: "POST", json: { prompt, attachments, content_parts, turn_id: activeEntry.turnId, ...(modelConnection ? { model_connection: modelConnection } : {}) }, signal: controller.signal,
@@ -2717,7 +2722,7 @@ async function sendPrompt(queued = null) {
       ),
     });
     turn.completionStatus = result.completionStatus;
-    if (useHostedChat) void accountUsageView?.refresh?.();
+    if (useHostedModel) void accountUsageView?.refresh?.();
     if (streaming && assistantText && result.stats) {
       withTurnOutput(turnSessionId, turn, () => {
         attachTurnDuration(streaming, result.stats);

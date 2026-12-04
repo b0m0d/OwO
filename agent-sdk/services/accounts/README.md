@@ -123,3 +123,32 @@ is off by default. Only signed-in trial accounts can send the three supported
 models; account credit windows and per-account and shared rate limits remain in
 force. Turning off the flag disables this route if no other rollout is set.
 Existing personal model connections do not debit OwO points.
+
+### Hosted Work-mode QA (opt-in)
+
+Work is separate from the normal text endpoint. Use a dedicated QA origin/port
+and a fresh private SQLite database, with only the QA account and active trial
+seeded. Set the normal pilot metering token and QA account ID. Enable
+`OWO_HOSTED_WORK=1` and `OWO_HOSTED_ARK_MODE=coding-plan` on **that service**
+only, with the authorized Coding Plan provider secret injected through the
+server's secret manager. Do not enable shared testing or a paid fallback. Do
+not reuse a production database, production sessions, or real workspaces.
+
+Sign into the QA service in a test build of the desktop app. In Work mode,
+select one of the three OwO-credit models and request a read-only lookup of a
+single fixture text file with one short final reply. Check both the tool call
+and tool-result continuation settle as distinct `work-<turn-id>-<index>`
+requests. Compare the turn receipts to the independent weekly/monthly ledger.
+Repeat for the other aliases, at most two calls per model; stop on an unknown
+outcome, missing usage, or rejection and inspect only sanitized status. Check
+the same task can be rejected by the local workspace policy without executing
+the tool. A passing mock or text-only request does not qualify as upstream
+tool support.
+
+The Work gateway accepts desktop bearer sessions only. It validates a bounded,
+nonstreaming OpenAI tool transcript, restricts upstream routing to the existing
+three OwO aliases, and reserves/settles each call independently. Local tool
+execution and permission policies are unchanged; the gateway never executes
+tools. The desktop authorizes a short-lived, ordered per-turn grant, not the
+account bearer. Model/tool failures do not silently route to another model.
+Sign out after QA and turn off the isolated service.
