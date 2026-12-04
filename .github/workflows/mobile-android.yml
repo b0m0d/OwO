@@ -112,7 +112,7 @@ jobs:
           retention-days: 7
 
   release-preflight:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_preflight && github.ref_name == 'feat/owo-native-mobile-release-preflight-20261204' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_preflight && github.ref_name == 'qa/owo-android-signed-package' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
