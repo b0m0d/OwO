@@ -544,3 +544,58 @@ test("the actual main picker displays rates for the canonical custom trio withou
   assert.equal(pickerPricing(ids[0], { baseUrl: "https://owo.dafeiyu.homes.invalid/v1" }, at).referenceOnly, true);
   assert.equal(pickerPricing(ids[3], { baseUrl: "https://owo.dafeiyu.homes/v1" }, at), null);
 });
+
+test("chat replaces only the legacy OwO relay entries and preserves existing preferences", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const functions = ["getDefaultModel", "getHomeModel", "getComposerModel", "composerModelCatalog"]
+    .map(name => new RegExp("function " + name + "\\([^\\n]*?\\n[\\s\\S]*?\\n\\}").exec(app)[0]).join("\n");
+  const flash = "deepseek-v4.1-flash", economy = "deepseek-v4.1-flash-economy", kimi = "kimi-k3.1-pro";
+  const records = [
+    {id: flash, baseUrl: "https://owo.dafeiyu.homes/v1", apiKeyEnv: "OWO_CUSTOM_MODEL_SECRET_" + "a".repeat(32)},
+    {id: economy, baseUrl: "https://owo.dafeiyu.homes/v1/chat/completions", useFullUrl: true},
+    {id: kimi, baseUrl: "http://127.0.0.1:4000/v1"},
+  ];
+  let mode = "chat";
+  const state = {settings: {provider: {base_url: "https://owo.dafeiyu.homes/v1"}}, homeModelPreference: flash};
+  const context = {
+    state, ModelRouting: routing, providerGateMissing: () => false, loadCustomModels: () => records,
+    currentSessionMode: () => mode, window: {owo: {account: {hostedChatGrant() {}}}},
+  };
+  const inspect = runInNewContext(functions + "\n(() => [composerModelCatalog().entries, getComposerModel()]);", context);
+  let [entries, selected] = inspect();
+  assert.deepEqual(Array.from(entries, it => [it.id, it.hosted || "BYOK"]), [
+    [kimi, "BYOK"], ["owo-hosted:" + economy, economy], ["owo-hosted:" + flash, flash], ["owo-hosted:" + kimi, kimi],
+  ]);
+  assert.equal(selected, "owo-hosted:" + flash);
+  assert.equal(routing.buildCustomModelConnection(selected, records), null);
+  state.sessionId = "existing-session";
+  state.selectedModel = economy;
+  assert.equal(inspect()[1], "owo-hosted:" + economy);
+  state.selectedModel = kimi;
+  assert.equal(inspect()[1], kimi);
+  mode = "agent";
+  [entries] = inspect();
+  assert.ok(entries.some(it => it.id === flash && it.custom && !it.hosted));
+  mode = "chat";
+  records.shift();
+  state.selectedModel = "owo-hosted:" + flash;
+  assert.equal(inspect()[1], flash);
+});
+
+test("hosted picker shows OwO metering without direct-provider copy even when no old endpoint is configured", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const picker = /function openModelMenu\(\) \{[\s\S]*?\n\}/.exec(app)[0];
+  const id = "deepseek-v4.1-flash";
+  const context = {
+    state: {sessionId: null}, window: {},
+    composerModelCatalog: () => ({customModels: [], presets: [],
+      entries: [{id: "owo-hosted:" + id, label: id, hosted: id}]}),
+    getComposerModel: () => "owo-hosted:" + id, getEffort: () => "", EFFORT_MODES: [],
+    ModelRouting: {findProviderPreset: () => null},
+    selectModel() {}, selectEffort() {}, closeComposerMenu() {}, $: () => ({}),
+  };
+  const html = mountModelPickerInTest(context, picker);
+  assert.match(html, /OwO 积分/);
+  assert.match(html, /按本次对话实际用量扣除套餐积分/);
+  assert.doesNotMatch(html, /个人连接|不是 OwO 扣费/);
+});

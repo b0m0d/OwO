@@ -112,10 +112,11 @@
   // Price tags are informational and never change the routed model ID. Unlike
   // generic display names, a vendor-prefixed or user-named alias is not an
   // exact member of the OwO plan catalog.
-  function pickerPricing(id, { custom = false, baseUrl = "" } = {}, at = Date.now()) {
+  function pickerPricing(id, { custom = false, hosted = false, baseUrl = "" } = {}, at = Date.now()) {
     const canonicalId = String(id || "").trim().toLowerCase();
     if (!CREDIT_RATES.has(canonicalId)) return null;
     const rate = pricing(canonicalId, at);
+    if (hosted) return { ...rate, referenceOnly: false, title: "OwO 积分倍率：" + rate.multiplierText + "。按本次对话实际用量扣除套餐积分。" };
     const managed = !custom && /^https:\/\/owo\.dafeiyu\.homes\/v1\/?$/i.test(String(baseUrl).trim());
     if (managed) return { ...rate, referenceOnly: false };
     return {
