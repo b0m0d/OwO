@@ -688,6 +688,7 @@ function friendlyError(error, options = {}) {
     ["hosted_request_too_large", "这条消息超出 OwO 托管聊天的长度限制，请缩短后再发。"],
     ["hosted_desktop_restart_required", "请重启 OwO 桌面端以连接内置模型。"],
     ["hosted_outcome_unknown", "未收到扣费回执。请先查看「用量与计费」，不要直接重发。"],
+    ["hosted_output_limit_empty", "模型达到本次输出上限，未生成可显示的正文。请缩小生成范围；积分请以「用量与计费」为准。"],
     ["hosted_empty_reply", "内置模型未返回可显示的回答。积分请以「用量与计费」为准。"],
   ];
   const hosted = hostedErrors.find(([code]) => msg.includes(code));
@@ -1724,7 +1725,7 @@ function attachTurnDuration(node, stats) {
     && Number.isSafeInteger(call.hosted_credit_receipt?.centi_credits)
     && call.hosted_credit_receipt.centi_credits >= 0)?.hosted_credit_receipt;
   const creditText = receipt ? "OwO 积分扣除 " + (receipt.centi_credits / 100).toFixed(2) : "";
-  summary.textContent = [usage.text, creditText, duration && "耗时 " + duration].filter(Boolean).join(" · ");
+  summary.textContent = [receipt?.output_truncated ? "输出达到上限，已保留部分回答" : "", usage.text, creditText, duration && "耗时 " + duration].filter(Boolean).join(" · ");
   const body = document.createElement("div");
   body.className = "turn-duration-facts";
   const tokenCount = count => count == null ? "未知" : count.toLocaleString("zh-CN");
