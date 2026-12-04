@@ -264,7 +264,7 @@ class DesktopAccount {
     }
     try {
       const response = await this.fetch(this.origin + "/account/api/hosted/chat/completions", {
-        method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(40_000),
+        method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(57_000),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": eventId },
         body,
       });

@@ -5,9 +5,14 @@ const MODELS = new Map([
   ["deepseek-v4.1-flash", "deepseek-v4-1-flash-261017"],
   ["kimi-k3.1-pro", "kimi-k3-1-pro-261024"],
 ]);
-const MAX_OUTPUT = 512;
+// Product caps for the metered text route, not claims about upstream model capacity.
+const OUTPUT_LIMITS = new Map([
+  ["deepseek-v4.1-flash-economy", 4096],
+  ["deepseek-v4.1-flash", 8192],
+  ["kimi-k3.1-pro", 8192],
+]);
 const MAX_PROMPT = 8192; // Conservative reservation for the route's 4 KiB JSON and up to eight text messages.
-const MAX_RESPONSE_BYTES = 128 * 1024;
+const MAX_RESPONSE_BYTES = 256 * 1024;
 const KEY = /^[A-Za-z0-9_-]{1,256}$/;
 
 const ARK_CODING_URL = "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions";
@@ -25,7 +30,7 @@ export function createArkTransport(key, mode = "model-api") {
       max_tokens: body.max_completion_tokens, stream: false,
     } : body),
     redirect: "error",
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(50_000),
   });
 }
 
@@ -60,22 +65,30 @@ export async function hostedCompletion({ store, account, eventId, input, upstrea
       messages.at(-1)?.role !== "user" ||
       messages.some(m => !m || !roles.has(m.role) || typeof m.content !== "string" ||
         !m.content.trim() || Object.keys(m).length !== 2) ||
-      !Number.isInteger(max_completion_tokens) || max_completion_tokens < 1 || max_completion_tokens > MAX_OUTPUT) {
+      !Number.isInteger(max_completion_tokens) || max_completion_tokens < 1 || max_completion_tokens > OUTPUT_LIMITS.get(model)) {
     return fail(400, "unsupported_pilot_request");
   }
 
   const identity = { account_id: account.account_id, event_id: "hosted:" + eventId };
-  const authorization = store.authorizeCreditUsage({
-    ...identity, model, max_prompt_tokens: MAX_PROMPT, max_completion_tokens,
-  });
-  if (authorization.error === "quota_exceeded") return { status: 402, body: authorization };
+  // If the full output budget does not fit, reserve a smaller tier before
+  // contacting the provider. Never retry a billable upstream request.
+  let outputBudget = max_completion_tokens;
+  let authorization;
+  for (;;) {
+    authorization = store.authorizeCreditUsage({
+      ...identity, model, max_prompt_tokens: MAX_PROMPT, max_completion_tokens: outputBudget,
+    });
+    if (authorization.error !== "quota_exceeded") break;
+    if (outputBudget <= 512) return { status: 402, body: authorization };
+    outputBudget = Math.max(512, Math.floor(outputBudget / 2));
+  }
   if (authorization.error || authorization.duplicate) return fail(409, authorization.error || "request_already_started");
   const ref = { ...identity, authorization_id: authorization.authorization_id };
 
   let result;
   try {
     const response = await upstream({
-      model: MODELS.get(model), messages, max_completion_tokens, stream: false,
+      model: MODELS.get(model), messages, max_completion_tokens: outputBudget, stream: false,
       thinking: { type: "disabled" }, store: false,
     });
     if (!response.ok) {

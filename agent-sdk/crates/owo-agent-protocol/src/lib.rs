@@ -1072,6 +1072,8 @@ pub struct ModelTokenUsageV1 {
 pub struct HostedCreditReceipt {
     pub centi_credits: u64,
     pub cached_prompt_tokens: u64,
+    #[serde(default)]
+    pub output_truncated: bool,
 }
 
 /// Redacted model request telemetry exposed with a completed turn.

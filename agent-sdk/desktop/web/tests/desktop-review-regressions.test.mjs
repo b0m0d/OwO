@@ -240,9 +240,10 @@ test("reply footer shows measured tokens without requiring elapsed time or attac
   assert.match(children[0].children[1].textContent, /积分无可归属/);
   children.length = 0;
   context.attachTurnDuration(bubble, { model_calls: [{
-    ...stats.model_calls[0], succeeded: true, hosted_credit_receipt: { centi_credits: 4, cached_prompt_tokens: 12 },
+    ...stats.model_calls[0], succeeded: true, hosted_credit_receipt: { centi_credits: 4, cached_prompt_tokens: 12, output_truncated: true },
   }] });
   assert.match(children[0].children[0].textContent, /317 Tokens.*OwO 积分扣除 0\.04/);
+  assert.match(children[0].children[0].textContent, /输出达到上限，已保留部分回答/);
   assert.match(children[0].children[1].textContent, /缓存 12/);
   assert.doesNotMatch(children[0].children[1].textContent, /积分无可归属/);
   assert.match(read("app-domain.js"), /if \(message.assistant_turn_usage\) attachTurnDuration\(bubble, message.assistant_turn_usage\)/);

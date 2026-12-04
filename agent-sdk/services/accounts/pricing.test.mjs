@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import desktopModule from "../../desktop/electron/src/main/account-session.js";
 import { createAccountServer } from "./server.mjs";
+import { hostedCompletion } from "./hosted-completion.mjs";
 import { AccountStore, randomToken } from "./store.mjs";
 import { DAY_MS, creditWindows, deepSeekPricing, isDeepSeekPeak, priceUsage, pricing, usageRate } from "./pricing.mjs";
 
@@ -503,6 +504,68 @@ test("hosted trial chats reconcile provider token usage for each model and rejec
   assert.equal(bill.weekly.used, 0.04);
   assert.equal(bill.monthly.reserved, 0);
   assert.equal((await get("usage/summary", outsider)).monthly.used, 0);
+});
+
+test("long hosted reply remains visible and is settled once when capped", async t => {
+  const partial = "<section>Retained code</section>\n".repeat(160);
+  let calls = 0;
+  const upstream = async input => {
+    calls++;
+    assert.equal(input.max_completion_tokens, 8192);
+    return Response.json({
+      id: "length-fixture", choices: [{message: {role: "assistant", content: partial}, finish_reason: "length"}],
+      usage: {prompt_tokens: 100, completion_tokens: 8192},
+    });
+  };
+  const {get, post, browser} = await accountFixture(t, Date.parse("2026-12-02T02:00:00Z"), false, true, upstream);
+  const owner = browser(existing);
+  assert.equal((await post("trial/start", owner)).status, 200);
+  const path = "hosted/chat/completions";
+  const headers = {...owner, "Idempotency-Key": "length-fixture-request"};
+  const body = {model: flash, messages: [{role: "user", content: "Write a longer answer"}], max_completion_tokens: 8192};
+  assert.equal((await post(path, headers, {...body, model: economy})).status, 400);
+  assert.equal((await post(path, headers, {...body, max_completion_tokens: 8193})).status, 400);
+  const response = await post(path, headers, body);
+  assert.equal(response.status, 200);
+  const value = await response.json();
+  assert.equal(value.choices[0].message.content, partial);
+  assert.equal(value.choices[0].finish_reason, "length");
+  assert.equal(value.usage.completion_tokens, 8192);
+  const settled = (await get("usage/summary", owner)).monthly;
+  assert.equal(settled.used, value.owo_credits);
+  assert.ok(settled.used > 0);
+  assert.equal(settled.reserved, 0);
+  assert.equal((await post(path, headers, body)).status, 409);
+  assert.equal((await get("usage/summary", owner)).monthly.used, settled.used);
+  assert.equal(calls, 1);
+});
+
+test("insufficient room for a long reply uses a smaller authorized budget without retrying upstream", async () => {
+  const attempts = [];
+  let settled = 0;
+  let upstream = 0;
+  const result = await hostedCompletion({
+    account: {account_id: "fixture", trial: {status: "active"}},
+    eventId: "short-reservation-fixture",
+    input: {model: flash, messages: [{role: "user", content: "Hi"}], max_completion_tokens: 8192},
+    store: {
+      authorizeCreditUsage({max_completion_tokens}) {
+        attempts.push(max_completion_tokens);
+        return max_completion_tokens > 2048 ? {error: "quota_exceeded"} : {authorization_id: "authorized", at_ms: 0};
+      },
+      recordCreditUsage(value) { settled = value.completion_tokens; return {credits: 0.01}; },
+    },
+    upstream: async input => {
+      upstream++;
+      assert.equal(input.max_completion_tokens, 2048);
+      return Response.json({choices: [{message: {role: "assistant", content: "OK"}, finish_reason: "stop"}],
+        usage: {prompt_tokens: 120, completion_tokens: 2}});
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(attempts, [8192, 4096, 2048]);
+  assert.equal(upstream, 1);
+  assert.equal(settled, 2);
 });
 
 test("hosted pilot releases a known rejected call and never fabricates a missing token count", async t => {
