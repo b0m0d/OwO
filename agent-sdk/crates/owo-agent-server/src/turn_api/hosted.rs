@@ -210,6 +210,10 @@ impl ModelProvider for HostedChat {
         false
     }
 
+    fn supports_auxiliary_requests(&self) -> bool {
+        false
+    }
+
     async fn complete(
         &self,
         messages: &[ChatMessage],

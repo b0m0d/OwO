@@ -309,9 +309,18 @@ impl Agent {
             // including a compaction request. A dropped future keeps this
             // checkpoint; it is not an authorization to replay unknown tools.
             checkpoint::checkpoint_messages(session, &messages, options)?;
-            let compaction = self
-                .maybe_compact_with_tools(&mut messages, &tools, &session.todos, &session.id, false)
-                .await;
+            let compaction = if self.provider.supports_auxiliary_requests() {
+                self.maybe_compact_with_tools(
+                    &mut messages,
+                    &tools,
+                    &session.todos,
+                    &session.id,
+                    false,
+                )
+                .await
+            } else {
+                Ok(None)
+            };
             let summary = match compaction {
                 Ok(summary) => summary,
                 Err(error) => {
@@ -331,7 +340,8 @@ impl Agent {
                     },
                 );
             }
-            let history_truncated = messages.len() > self.config.context_limit;
+            let history_truncated = self.provider.supports_auxiliary_requests()
+                && messages.len() > self.config.context_limit;
             if history_truncated {
                 compact_truncate(&mut messages, self.config.context_limit);
             }
@@ -339,7 +349,7 @@ impl Agent {
                 checkpoint::checkpoint_messages(session, &messages, options)?;
             }
 
-            if self.config.budget_wrapup {
+            if self.config.budget_wrapup && self.provider.supports_auxiliary_requests() {
                 if let Some(cap_tokens) = usage_token_budget_cap_from_env() {
                     // Prefer provider's cumulative usage_snapshot() (the exact counter
                     // gateway's usage_budget_check() enforces), falling back to this turn's
