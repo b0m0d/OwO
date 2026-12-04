@@ -14,16 +14,24 @@ case "$(adb shell getprop ro.build.type | tr -d '\r')" in
 esac
 
 adb root
-adb wait-for-device
-adb remount -R
-timeout 120 adb wait-for-device
-for attempt in $(seq 1 60); do
-  if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+timeout 60 adb wait-for-device
+# ADB can lose its transport as remount -R triggers the debug emulator reboot.
+# Check the actual reboot and require a successful remount before using test TLS.
+before_boot="$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+adb remount -R || echo 'ADB transport closed during remount/reboot; verifying outcome'
+rebooted=0
+for attempt in $(seq 1 75); do
+  current="$(adb shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
+  ready="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+  if [ -n "$current" ] && [ "$current" != "$before_boot" ] && [ "$ready" = 1 ]; then
+    rebooted=1
+    break
+  fi
   sleep 2
 done
-test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+test "$rebooted" = 1
 adb root
-adb wait-for-device
+timeout 60 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
 adb remount
 
