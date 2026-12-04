@@ -46,7 +46,8 @@ const serve = (req, res) => {
   }
   accounts.server.emit("request", req, res);
 };
-const listeners = ["127.0.0.1", "192.0.2.1"].map(address => {
+const addresses = process.env.OWO_ANDROID_PREFLIGHT_LOCAL === "1" ? ["127.0.0.1"] : ["127.0.0.1", "192.0.2.1"];
+const listeners = addresses.map(address => {
   const listener = createServer({ key, cert, requestTimeout: 15_000 }, serve);
   listener.listen(18790, address);
   return listener;

@@ -19,7 +19,9 @@ const { json, readBody } = await import("../../owobot/upstream/server/harness/ht
 const { DesktopAccount } = accountModule;
 const { MobileControl } = controlModule;
 
-const desktopAccount = new DesktopAccount({ origin: "https://192.0.2.1:18790", dir: () => root });
+const localPreflight = process.env.OWO_ANDROID_PREFLIGHT_LOCAL === "1";
+const relayHost = localPreflight ? "127.0.0.1" : "192.0.2.1";
+const desktopAccount = new DesktopAccount({ origin: "https://" + relayHost + ":18790", dir: () => root });
 const desktopSession = JSON.parse(await readFile(join(root, "desktop-session.json"), "utf8"));
 desktopAccount.activate(desktopSession.token, desktopSession);
 const refresh = setInterval(() => {
@@ -132,6 +134,14 @@ const control = createServer((req, res) => {
         body: JSON.stringify({ requestId: pending.card.requestId, behavior: "allow" }),
       });
       return json(res, reply.status, await reply.json());
+    }
+    if (localPreflight && req.url === "/desktop/pause") {
+      await mobile.pause();
+      return json(res, 200, {});
+    }
+    if (localPreflight && req.url === "/desktop/restore") {
+      await mobile.restore();
+      return json(res, 200, {});
     }
     if (req.url === "/revoke") {
       for (const device of mobile.status().devices) await mobile.revoke(device.id);

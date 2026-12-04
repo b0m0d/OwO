@@ -8,9 +8,11 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.request import ProxyHandler, Request, build_opener
 
 PACKAGE = os.environ.get("OWO_ANDROID_E2E_PACKAGE", "homes.dafeiyu.owo.mobile.qa")
 CONTROL = "http://127.0.0.1:18794"
+LOCAL_PREFLIGHT = os.environ.get("OWO_ANDROID_PREFLIGHT_LOCAL") == "1"
 
 
 def adb(*args):
@@ -53,6 +55,9 @@ def type_into(resource, value):
 
 
 def control(path, method="GET"):
+    if LOCAL_PREFLIGHT:
+        with build_opener(ProxyHandler({})).open(Request(CONTROL + path, method=method), timeout=12) as reply:
+            return json.load(reply)
     return json.loads(subprocess.check_output(
         ("sudo", "ip", "netns", "exec", "owo-phone-desktop", "curl",
          "--silent", "--show-error", "--fail", "--max-time", "12", "-X", method, CONTROL + path),
@@ -61,6 +66,9 @@ def control(path, method="GET"):
 
 
 def desktop_link(state):
+    if LOCAL_PREFLIGHT:
+        control("/desktop/" + ("restore" if state == "up" else "pause"), "POST")
+        return
     subprocess.run(("sudo", "ip", "-n", "owo-phone-desktop", "link", "set", "owood0", state), check=True)
 
 
@@ -98,6 +106,8 @@ def main(apk, fixture, output):
         connections = adb("reverse", "--list")
         assert (b"tcp:18790" in connections) == reverse, connections
         assert b"tcp:18793" not in connections
+        if LOCAL_PREFLIGHT:
+            assert is_release and b"tcp:443 tcp:18790" in connections
         (output / "android-reverse.txt").write_bytes(connections)
         assert b"Success" in adb("install", "-r", str(apk))
         installed_hash = None
@@ -152,6 +162,9 @@ def main(apk, fixture, output):
         if is_release:
             counts.update(package=PACKAGE, installed_apk_sha256=installed_hash, origin=origin)
         counts["desktop_transport"] = "isolated namespace 192.0.2.2/30, outbound TLS, no default route"
+        if LOCAL_PREFLIGHT:
+            counts["android_transport"] = "disposable emulator, test DNS and ADB reverse on HTTPS port 443"
+            counts["desktop_transport"] = "Windows loopback HTTPS in a temporary fixture"
         (output / "flow.json").write_text(json.dumps(counts, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(counts))
     finally:
