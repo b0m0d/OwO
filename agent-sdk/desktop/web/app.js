@@ -679,6 +679,16 @@ async function apiRaw(path, options = {}) {
 // resource=true 时（契约资源型 404 路径），404/405 提示"资源不存在"而非接口不可用。
 function friendlyError(error, options = {}) {
   const msg = String((error && error.message) || error || "");
+  const hostedErrors = [
+    ["active_trial_required", "OwO 内置模型需要开通 Pro 试用。请在「用量与计费」中开通后重试。"],
+    ["quota_exceeded", "OwO 积分额度不足，请在「用量与计费」查看周额度和月额度。"],
+    ["hosted_request_too_large", "这条消息超出 OwO 托管聊天的长度限制，请缩短后再发。"],
+    ["hosted_desktop_restart_required", "请重启 OwO 桌面端以连接内置模型。"],
+    ["hosted_outcome_unknown", "未收到扣费回执。请先查看「用量与计费」，不要直接重发。"],
+    ["hosted_empty_reply", "内置模型未返回可显示的回答。积分请以「用量与计费」为准。"],
+  ];
+  const hosted = hostedErrors.find(([code]) => msg.includes(code));
+  if (hosted) return hosted[1];
   const match = msg.match(/^(\d{3}):/);
   const status = match ? Number(match[1]) : 0;
   if (status === 404 || status === 405 || status >= 500) {
@@ -1707,15 +1717,20 @@ function attachTurnDuration(node, stats) {
   const footer = document.createElement("details");
   footer.className = "turn-duration";
   const summary = document.createElement("summary");
-  summary.textContent = [usage.text, duration && "耗时 " + duration].filter(Boolean).join(" · ");
+  const receipt = stats.model_calls?.find(call => call.succeeded
+    && Number.isSafeInteger(call.hosted_credit_receipt?.centi_credits)
+    && call.hosted_credit_receipt.centi_credits >= 0)?.hosted_credit_receipt;
+  const creditText = receipt ? "OwO 积分扣除 " + (receipt.centi_credits / 100).toFixed(2) : "";
+  summary.textContent = [usage.text, creditText, duration && "耗时 " + duration].filter(Boolean).join(" · ");
   const body = document.createElement("div");
   body.className = "turn-duration-facts";
   const tokenCount = count => count == null ? "未知" : count.toLocaleString("zh-CN");
   const facts = [
     lastExecutionModel,
     usage.known ? "输入 " + tokenCount(usage.input) + " · 输出 " + tokenCount(usage.output) : "",
-    "缓存 Token 未单独上报",
-    "OwO 积分无可归属的扣费回执",
+    receipt && Number.isSafeInteger(receipt.cached_prompt_tokens)
+      ? "缓存 " + tokenCount(receipt.cached_prompt_tokens) : "缓存 Token 未单独上报",
+    receipt ? "" : "OwO 积分无可归属的扣费回执",
   ];
   body.textContent = facts.filter(Boolean).join(" · ");
   footer.append(summary, body);
@@ -2986,7 +3001,7 @@ function showTurnFailure(message) {
     run.running = 0;
     updateToolRun(run);
   }
-  const reason = String(message || "").replace(/^gateway error:\s*/i, "");
+  const reason = friendlyError(String(message || "").replace(/^gateway error:\s*/i, ""));
   // 工具预算耗尽不是"报错"，是"任务太大这一轮装不下"：给原因 + 一键继续，
   // 而不是只丢一句「回合未完成」让用户以为整轮白跑。
   if (reason.includes("循环保护") || reason.includes("工具调用达到上限")) {
@@ -3798,16 +3813,17 @@ function openModelMenu() {
   const customModels = catalog.customModels;
   const models = choices.map(item => {
     const { id } = item;
-    const { name, tags } = display.describe(id, item.label);
+    const { name, tags } = display.describe(item.hosted || id, item.label);
     const connection = item.custom && customModels.find(model => model.id === id);
     const preset = connection ? ModelRouting.findProviderPreset("", catalog.presets, connection.baseUrl) : item.preset;
-    const free = window.OwoProviderPresets?.freeBadge?.(preset || catalog.activePreset, id);
-    const pricing = display.pickerPricing(id, {
+    const free = !item.hosted && window.OwoProviderPresets?.freeBadge?.(preset || catalog.activePreset, id);
+    const pricing = display.pickerPricing(item.hosted || id, {
       custom: item.custom,
       baseUrl: item.connection?.base_url || state.settings?.runtime?.provider?.base_url
         || state.settings?.provider?.base_url,
     });
     const modelTags = [...tags];
+    if (item.hosted) modelTags.push({ text: "OwO 积分", tone: "neutral" });
     if (!pricing?.referenceOnly && pricing?.offPeakDiscount && pricing.badgeText) {
       modelTags.push({ text: pricing.badgeText, tone: "discount" });
     }
@@ -5533,6 +5549,14 @@ function composerModelCatalog() {
     if (!connection) continue;
     customModels.push(record);
     entries.push({ id, label: record.label || id, custom: true, connection });
+  }
+  const hostedIds = window.owo?.account?.hostedChatGrant && currentSessionMode() === "chat"
+    ? ["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"] : [];
+  for (const hosted of hostedIds) {
+    const id = seen.has(hosted) ? 'owo-hosted:' + hosted : hosted;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    entries.push({ id, label: hosted, custom: false, hosted });
   }
   if (providerReady) {
     const remote = window.OwoRemoteModels;

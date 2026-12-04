@@ -72,6 +72,8 @@ const { DesktopUpdater, selectUpdateOrigin } = require("./app-updater.js");
 const ACCOUNT_PAGE = path.join(__dirname, "account", "index.html");
 const ACCOUNT_URL = pathToFileURL(ACCOUNT_PAGE).href;
 let desktopAccount = null;
+let hostedChatBridge;
+const { startHostedChatBridge } = require("./hosted-chat.js");
 let desktopUpdater = null;
 let updateCheckTimer = null;
 
@@ -100,7 +102,7 @@ function accountAuthorized() {
 const trustedWindows = new WeakSet();
 const ACCOUNT_CHANNELS = new Set([
   "account:status", "account:login", "account:resume", "account:sign-out", "account:usage-summary", "account:start-trial",
-  "account:take-trial-prompt",
+  "account:take-trial-prompt", "account:hosted-chat-grant",
 ]);
 // Local task dialogs receive only their own two channels, never the shell bridge.
 const taskDialogTrust = new WeakMap();
@@ -136,7 +138,7 @@ function isTrustedIpcSender(event, channel) {
     }
     return accountAuthorized() && Boolean(coreState.port) &&
       frame.url.startsWith(webUiUrl(coreState.port)) &&
-      ["account:status", "account:sign-out", "account:usage-summary", "account:start-trial", "account:take-trial-prompt"].includes(channel);
+      ["account:status", "account:sign-out", "account:usage-summary", "account:start-trial", "account:take-trial-prompt", "account:hosted-chat-grant"].includes(channel);
   }
   if (!accountAuthorized()) return false;
   const dialogUrl = taskDialogTrust.get(contents);
@@ -843,6 +845,14 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
   notifyState();
 
   // 打包形态：web 工作台随包携带在 resources/web，指给核心，避免回落到编译期源码路径。
+  let hostedChatEnv = {};
+  try {
+    hostedChatBridge ??= startHostedChatBridge(desktopAccount);
+    hostedChatEnv = (await hostedChatBridge).env;
+  } catch {
+    hostedChatBridge = undefined;
+  }
+  if (myGeneration !== generation || !accountAuthorized() || shuttingDown) return coreState;
   const extraEnv = { OWO_DESKTOP_INSTANCE_ID: instanceId };
   if (app.isPackaged) {
     extraEnv.OWO_WEB_UI_DIR = path.join(process.resourcesPath, "web");
@@ -854,7 +864,7 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
 
   const proc = spawn(exe, ["serve", "--port", "0", "--workspace", workspace], {
     cwd: path.dirname(exe),
-    env: coreEnv(config, extraEnv),
+    env: coreEnv(config, { ...extraEnv, ...hostedChatEnv }),
     windowsHide: true, // 不弹控制台窗口
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1661,6 +1671,7 @@ ipcMain.handle("account:login", () => desktopAccount.begin());
 ipcMain.handle("account:resume", restoreDesktopAccount);
 ipcMain.handle("account:sign-out", () => desktopAccount.signOut());
 ipcMain.handle("account:usage-summary", (_event, days) => desktopAccount.usageSummary(days));
+ipcMain.handle("account:hosted-chat-grant", async (_event, model, eventId) => (await hostedChatBridge)?.grant(model, eventId) ?? null);
 ipcMain.handle("account:start-trial", () => desktopAccount.startTrial());
 ipcMain.handle("account:take-trial-prompt", () => desktopAccount.takeTrialPrompt());
 
@@ -2415,6 +2426,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  void hostedChatBridge?.then(bridge => bridge.close(), () => {});
   shuttingDown = true;
   clearTimeout(updateCheckTimer);
   clearInterval(accountValidation);

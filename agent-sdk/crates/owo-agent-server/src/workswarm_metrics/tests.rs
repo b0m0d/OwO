@@ -513,6 +513,7 @@ fn request_scoped_usage_is_accepted_by_cost_budget_gate() {
     record
         .requests
         .push(owo_agent_protocol::ModelRequestMetricV1 {
+            hosted_credit_receipt: None,
             request_id: Some("req-safe-id".to_string()),
             model: Some("model-test".to_string()),
             usage: Some(owo_agent_protocol::ModelTokenUsageV1 {

@@ -2404,6 +2404,18 @@ async function sendPrompt(queued = null) {
   }
   const sourceSessionId = state.sessionId, sourceSelection = state.selectionVersion;
   const requestedModel = getComposerModel();
+  const hostedModel = chatMode && window.owo?.account?.hostedChatGrant
+    ? composerModelCatalog().entries.find(entry => entry.id === requestedModel)?.hosted : null;
+  const useHostedChat = Boolean(hostedModel);
+  if (useHostedChat && submittedAttachments.length) {
+    showToast("OwO 托管模型目前只支持文字聊天。请移除附件，或选择支持附件的自定义模型。", "error");
+    return;
+  }
+  // Keep the draft on locally detectable oversize. The core checks exact JSON bytes.
+  if (useHostedChat && new TextEncoder().encode(JSON.stringify(prompt)).length > 3900) {
+    showToast("这条消息超出 OwO 托管聊天的长度限制，请缩短后再发送。", "error");
+    return;
+  }
   const draftAttachments = JSON.stringify(submittedAttachments);
   const sameDraft = () => getComposerModel() === requestedModel && (queued
     ? state.queuedFollowups.get(sourceSessionId) === queued
@@ -2434,7 +2446,7 @@ async function sendPrompt(queued = null) {
       openModelGateSettings();
       return;
     }
-    if (capabilities?.constraints?.model_input_preflight === true) {
+    if (!useHostedChat && capabilities?.constraints?.model_input_preflight === true) {
       await preflightModelInput(sourceSessionId, submittedAttachments, modelConnection, requestedModel, undefined,
         sameInput);
     }
@@ -2482,6 +2494,23 @@ async function sendPrompt(queued = null) {
     showToast(message, "error");
     addMessage("system", `本次未发送：${message}`);
     return;
+  }
+  const turnIdentity = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+      const v = Math.floor(Math.random() * 16);
+      return (c === "x" ? v : (v & 3) | 8).toString(16);
+    });
+  let hostedHeaders;
+  if (useHostedChat) {
+    const expectedId = state.sessionId, expectedSelection = state.selectionVersion;
+    const grant = await window.owo.account.hostedChatGrant(hostedModel, turnIdentity).catch(() => null);
+    if (state.sessionId !== expectedId || state.selectionVersion !== expectedSelection || !sameDraft() ||
+        !sameConnection() || currentSessionMode() !== "chat" || currentTurn()) { changedDraft(); return; }
+    if (!grant) {
+      showToast("无法连接 OwO 托管聊天。请确认已登录，或重启桌面端后再试。", "error");
+      return;
+    }
+    hostedHeaders = { "x-owo-hosted-model": hostedModel, "x-owo-hosted-grant": grant };
   }
   if (queued) state.queuedFollowups.delete(sourceSessionId);
   else if (promptInput.value === promptValue) promptInput.value = "";
@@ -2550,7 +2579,7 @@ async function sendPrompt(queued = null) {
     controller: new AbortController(),
     startedAt: turn.startedAt,
     mode,
-    turnId: (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const v = Math.floor(Math.random() * 16); return (c === "x" ? v : (v & 3) | 8).toString(16); }),
+    turnId: turnIdentity,
     prompt, phase: "thinking",
     requestedModel,
     attachmentDraft: draftAttachments,
@@ -2565,8 +2594,9 @@ async function sendPrompt(queued = null) {
   let confirmedCompletion = false;
   try {
     const controller = activeEntry.controller;
-    if (!queued && typeof autoTitleSession === "function") void autoTitleSession(turnSessionId, prompt);
+    if (!queued && !useHostedChat && typeof autoTitleSession === "function") void autoTitleSession(turnSessionId, prompt);
     const response = await window.OwoApi.stream("/session/" + encodeURIComponent(turnSessionId) + "/turn", {
+      ...(hostedHeaders ? { headers: hostedHeaders } : {}),
       method: "POST", json: { prompt, attachments, content_parts, turn_id: activeEntry.turnId, ...(modelConnection ? { model_connection: modelConnection } : {}) }, signal: controller.signal,
     });
     const handlePayload = (event, payload) => withTurnOutput(turnSessionId, turn, () => {
@@ -2687,6 +2717,7 @@ async function sendPrompt(queued = null) {
       ),
     });
     turn.completionStatus = result.completionStatus;
+    if (useHostedChat) void accountUsageView?.refresh?.();
     if (streaming && assistantText && result.stats) {
       withTurnOutput(turnSessionId, turn, () => {
         attachTurnDuration(streaming, result.stats);

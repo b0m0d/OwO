@@ -199,6 +199,7 @@ impl Agent {
             .into_iter()
             // 纯对话模式：只留联网检索与提问；本地文件/命令/桌面工具既不下发也不可执行
             // （下面的 schema 校验会用本轮 tools 列表拒绝模型臆造的工具名）。
+            .filter(|_| self.provider.supports_tools())
             .filter(|spec| {
                 !chat_mode
                     || crate::agent::CHAT_MODE_TOOLS.contains(&spec.name.as_str())

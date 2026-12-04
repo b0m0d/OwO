@@ -386,6 +386,10 @@ pub struct ObservedModelOutput {
 
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     /// Read-only declaration check, never a network probe or a grant of tool permission.
     /// Unknown adapters must explicitly opt in to image admission.
     fn validate_image_input(&self, _model: Option<&str>, has_images: bool) -> Result<(), String> {
