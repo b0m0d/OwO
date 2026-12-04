@@ -50,8 +50,8 @@ public final class MainActivity extends Activity {
     private record PendingSend(String thread, JSONObject body) {}
 
     private static final Pattern ID = Pattern.compile("[0-9a-fA-F-]{36}");
-    private static final String SETUP = "在电脑设置中开启「手机控制」，两端连接同一个 Tailscale 私网。";
-    private static final String OFFLINE = "电脑暂不可达。请检查 OwO 和 Tailscale 私网连接。";
+    private static final String SETUP = "在电脑设置中开启「手机控制」，用同一个 OwO 账号登录两端。";
+    private static final String OFFLINE = "电脑暂不可达。请确认 OwO 正在运行并检查两端网络。";
 
     private final MobileApi api = new MobileApi();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -186,7 +186,7 @@ public final class MainActivity extends Activity {
 
     private void refreshDevices() {
         String token = account.token;
-        run(() -> api.account(token, "GET", "/devices", null), result -> {
+        run(() -> api.account(token, "GET", "/v2/devices", null), result -> {
             List<JSONObject> rows = objects(result.optJSONArray("devices"));
             body.removeAllViews();
             if (rows.isEmpty()) views.empty(body, "还没有可用电脑", SETUP);
@@ -648,7 +648,7 @@ public final class MainActivity extends Activity {
         return switch (failure.code) {
             case "invalid_login" -> "邮箱或密码有误。";
             case "not_found" -> "OwO 手机版服务暂未开放。";
-            case "desktop_unavailable" -> "电脑已离线或手机控制已关闭。";
+            case "desktop_unavailable" -> "电脑暂不可达。请确认桌面已开启手机控制。";
             default -> fallback;
         };
     }

@@ -230,28 +230,34 @@ class MobileGateway {
       item.workspaceId === this.workspace.id && item.expiresAt > Date.now());
   }
 
-  async connectNative(req, res, principal) {
-    const current = () => this.claim?.nativeSession === principal.session && this.claim.expiresAt > Date.now()
-      ? this.claim : null;
-    if (req.method === "GET") {
-      const claim = current();
-      return send(res, 200, { status: this.currentNative(principal.session) ? "ready"
-        : claim?.status === "pending" ? "pending" : claim?.status === "denied" ? "denied" : "required" });
-    }
-    if (req.method !== "POST") throw fail(404, "接口不存在");
-    const { platform } = await bodyOf(req);
-    if (!this.authorizes() || res.destroyed) throw fail(401, "设备授权已失效");
+  nativeStatus(session) {
+    const claim = this.claim?.nativeSession === session && this.claim.expiresAt > Date.now() ? this.claim : null;
+    return this.currentNative(session) ? "ready"
+      : claim?.status === "pending" ? "pending" : claim?.status === "denied" ? "denied" : "required";
+  }
+
+  requestNative(platform, principal) {
+    if (!this.authorizes()) throw fail(401, "设备授权已失效");
     if (platform !== "android" && platform !== "ios") throw fail(400, "设备类型无效");
-    if (this.currentNative(principal.session)) return send(res, 200, { status: "ready" });
-    if (current()?.status === "pending") return send(res, 200, { status: "pending" });
+    const status = this.nativeStatus(principal.session);
+    if (status === "ready" || status === "pending") return status;
     if (this.claim?.status === "pending" && this.claim.expiresAt > Date.now()) {
-      throw fail(409, "请先在电脑上处理已有的配对申请");
+      throw fail(409, "请先在电脑上处理已有的设备申请");
     }
     const expiresAt = Math.min(Date.now() + PAIR_MS, principal.expires_at);
     if (expiresAt <= Date.now()) throw fail(401, "设备授权已失效");
     this.claim = { id: randomUUID(), nativeSession: principal.session, sessionExpires: principal.expires_at,
       name: platform === "android" ? "OwO Android" : "OwO iPhone", status: "pending", expiresAt };
-    return send(res, 202, { status: "pending" });
+    return "pending";
+  }
+
+  async connectNative(req, res, principal) {
+    if (req.method === "GET") return send(res, 200, { status: this.nativeStatus(principal.session) });
+    if (req.method !== "POST") throw fail(404, "接口不存在");
+    const { platform } = await bodyOf(req);
+    if (res.destroyed) throw fail(401, "设备授权已失效");
+    const status = this.requestNative(platform, principal);
+    return send(res, status === "pending" ? 202 : 200, { status });
   }
 
   async handle(req, res) {

@@ -7,17 +7,12 @@
     if (!panel) return { refresh() {} };
     const status = $("mobileStatus");
     const config = $("mobileWorkspace");
-    const code = $("mobileCode");
     const confirm = $("mobileConfirm");
     const devices = $("mobileDevices");
     const keepAwake = $("mobileKeepAwake");
-    const link = $("mobileLink");
-    const qr = $("mobileQr");
-    const share = $("mobileShare");
     const enable = $("mobileEnable");
     const disable = $("mobileDisable");
     const pick = $("mobilePick");
-    const issue = $("mobileIssue");
     const allowed = $("mobileAllow");
     const denied = $("mobileDeny");
     const format = time => time ? new Date(time).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "尚未连接";
@@ -42,13 +37,6 @@
       enable.hidden = data.online;
       disable.hidden = !data.enabled;
       pick.disabled = data.online;
-      share.hidden = !data.online;
-      if (data.online) {
-        link.textContent = data.link;
-        if (qr.getAttribute("src") !== data.qr) qr.src = data.qr;
-      }
-      code.hidden = !data.pairing;
-      code.textContent = data.pairing ? data.pairing.code + " · " + Math.max(0, Math.ceil((data.pairing.expiresAt - Date.now()) / 1000)) + " 秒有效" : "";
       request = data.pending?.id ?? null;
       confirm.hidden = !request;
       if (request) $("mobilePendingDevice").textContent = data.pending.name + " 请求访问 " + folder;
@@ -89,7 +77,7 @@
       if (!bridge || busy) return;
       busy = true;
       generation++;
-      for (const button of [enable, disable, issue, allowed, denied]) button.disabled = true;
+      for (const button of [enable, disable, allowed, denied]) button.disabled = true;
       $("mobileError").textContent = "";
       try {
         const next = await run();
@@ -98,7 +86,7 @@
         $("mobileError").textContent = String(error.message || "操作失败").replace(/^.*Error: /, "");
       } finally {
         busy = false;
-        for (const button of [enable, disable, issue, allowed, denied]) button.disabled = false;
+        for (const button of [enable, disable, allowed, denied]) button.disabled = false;
       }
     }
 
@@ -112,13 +100,8 @@
     });
     disable.onclick = () => void act(() => bridge.disable());
     keepAwake.onchange = () => void act(() => bridge.setPower(keepAwake.checked));
-    issue.onclick = () => void act(() => bridge.issue());
     allowed.onclick = () => void act(() => bridge.review(request, true));
     denied.onclick = () => void act(() => bridge.review(request, false));
-    $("mobileCopy").onclick = async () => {
-      try { await navigator.clipboard.writeText(link.textContent); $("mobileError").textContent = "链接已复制"; }
-      catch { $("mobileError").textContent = "可选中链接手动复制"; }
-    };
     if (!bridge) for (const element of panel.querySelectorAll("button,input")) element.disabled = true;
     setInterval(() => {
       if (!panel.hidden && panel.getClientRects().length) void refresh();

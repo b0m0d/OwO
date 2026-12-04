@@ -22,7 +22,6 @@ contextBridge.exposeInMainWorld("owo", {
     enable: input => ipcRenderer.invoke("mobile:enable", input),
     disable: () => ipcRenderer.invoke("mobile:disable"),
     setPower: value => ipcRenderer.invoke("mobile:power", value),
-    issue: () => ipcRenderer.invoke("mobile:issue"),
     review: (id, accepted) => ipcRenderer.invoke("mobile:review", id, accepted),
     revoke: id => ipcRenderer.invoke("mobile:revoke", id),
   },

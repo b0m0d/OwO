@@ -1686,7 +1686,6 @@ ipcMain.handle("mobile:pick", async () => {
 ipcMain.handle("mobile:enable", (_event, input) => mobileControl.enable(input));
 ipcMain.handle("mobile:disable", () => mobileControl.disable());
 ipcMain.handle("mobile:power", (_event, value) => mobileControl.setPower(value));
-ipcMain.handle("mobile:issue", () => mobileControl.issue());
 ipcMain.handle("mobile:review", (_event, id, accepted) => mobileControl.review(id, accepted));
 ipcMain.handle("mobile:revoke", (_event, id) => mobileControl.revoke(id));
 
@@ -2290,7 +2289,7 @@ function onAccountChange(state) {
   const unlocked = accountAuthorized();
   if (unlocked === accountUnlocked) {
     if (unlocked && mobileControl.owner && mobileControl.owner !== state.email) {
-      mobileControl.pause(true);
+      void mobileControl.pause();
       void mobileControl.restore();
     }
     return;
@@ -2305,7 +2304,7 @@ function onAccountChange(state) {
     ++petWindowNavigation;
     clearTimeout(petWindowStart);
     clearInterval(petWatchdog);
-    mobileControl.pause(true);
+    void mobileControl.pause();
     killCore();
     coreState = { state: "account_required" };
     uiPort = null;

@@ -1,11 +1,14 @@
 package homes.dafeiyu.owo.mobile;
 
+import android.os.SystemClock;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -14,9 +17,7 @@ import java.util.regex.Pattern;
 
 final class MobileApi {
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{43}");
-    private static final Pattern TAILNET = Pattern.compile(
-            "https://[a-z0-9-]+(?:\\.[a-z0-9-]+)+\\.ts\\.net:8443");
-    private static final Pattern QA_ORIGIN = Pattern.compile("http://127\\.0\\.0\\.1:[0-9]{1,5}");
+    private static final Pattern JOB_ID = Pattern.compile("[0-9a-f-]{36}");
     private static final int MAX_RESPONSE = 2 * 1024 * 1024;
 
     static final class Failure extends IOException {
@@ -53,38 +54,34 @@ final class MobileApi {
     final class Desktop {
         private final String accountToken;
         final String id;
-        private String origin;
-        private String key;
 
         Desktop(String accountToken, String id) {
             this.accountToken = accountToken;
             this.id = id;
         }
 
-        private void renewAccess() throws IOException {
-            JSONObject access = account(accountToken, "POST", "/access", json("id", id));
-            String nextOrigin = access.optString("origin");
-            String nextKey = access.optString("access");
-            boolean allowed = TAILNET.matcher(nextOrigin).matches()
-                    || (BuildConfig.LOCAL_QA && QA_ORIGIN.matcher(nextOrigin).matches());
-            if (!allowed || !validToken(nextKey)) throw new IOException("Invalid access");
-            origin = nextOrigin;
-            key = nextKey;
-        }
-
         JSONObject request(String method, String path, JSONObject body) throws IOException {
-            if (key == null) renewAccess();
-            try {
-                return call(method, path, body);
-            } catch (Failure error) {
-                if (error.status != 409 || !"native_access_expired".equals(error.code)) throw error;
-                renewAccess();
-                return call(method, path, body);
-            }
-        }
-
-        private JSONObject call(String method, String path, JSONObject body) throws IOException {
-            return MobileApi.request(origin + "/mobile/api/v1/native" + path, key, method, body, false);
+            JSONObject operation = json("id", id, "method", method, "path", path, "body", body);
+            String job = account(accountToken, "POST", "/v2/jobs", operation).optString("job");
+            if (!JOB_ID.matcher(job).matches()) throw new IOException("Invalid relay job");
+            long deadline = SystemClock.elapsedRealtime() + 16_000;
+            do {
+                try {
+                    Thread.sleep(400);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("Relay request interrupted");
+                }
+                JSONObject response = account(accountToken, "GET", "/v2/jobs/" + job, null);
+                if (!response.optBoolean("pending")) {
+                    JSONObject result = response.optJSONObject("body");
+                    int status = response.optInt("status");
+                    if (result == null || status < 200 || status > 599) throw new IOException("Invalid relay response");
+                    if (status >= 300) throw new Failure(status, result.optString("error"), false);
+                    return result;
+                }
+            } while (SystemClock.elapsedRealtime() < deadline);
+            throw new Failure(408, "relay_timeout", false);
         }
     }
 

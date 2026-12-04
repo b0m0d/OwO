@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { AccountStore, digest, normalizeEmail, SESSION_MS, validNewPassword } from "./store.mjs";
 import { registrationFromEnv } from "./mailer.mjs";
 import { createMobileRegistry } from "./mobile-registry.mjs";
+import { createMobileRelay, RELAY_RESULT_BYTES } from "./mobile-relay.mjs";
 import { createArkTransport, hostedCompletion } from "./hosted-completion.mjs";
 
 const TOKEN = /^[a-zA-Z0-9_-]{43}$/;
@@ -40,7 +41,7 @@ function reply(res, status, body, headers = {}) {
   res.end(JSON.stringify(body));
 }
 
-async function json(req) {
+async function json(req, maxBody = MAX_BODY) {
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
     throw new HttpError(415, "json_required");
   }
@@ -48,7 +49,7 @@ async function json(req) {
   const chunks = [];
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > MAX_BODY) {
+    if (size > maxBody) {
       req.resume();
       throw new HttpError(413, "request_too_large");
     }
@@ -115,7 +116,7 @@ async function staticFile(req, res, pathname, siteRoot) {
 }
 
 export function createAccountServer({
-  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0, nativeMobile = false,
+  origin, database, serveSite = false, trustProxy = false, now = Date.now, registration = null, usageToken = "", usagePilotAccountId = "", hostedUpstream = null, hostedTrialUntil = 0, nativeMobile = false, nativeMobileRelay = false,
 }) {
   if (usageToken && !tokenValue(usageToken)) throw new Error("OWO_ACCOUNT_USAGE_TOKEN 必须是 32 字节随机值的 Base64URL 表示");
   if (usagePilotAccountId && (!usageToken || !tokenValue(usagePilotAccountId))) {
@@ -140,6 +141,7 @@ export function createAccountServer({
   const siteRoot = serveSite ? resolve(SITE) : null;
   const store = new AccountStore(database, now);
   const mobile = nativeMobile ? createMobileRegistry({ now, store, loopback: !secure && loopback }) : null;
+  const relay = nativeMobileRelay ? createMobileRelay({ now, store }) : null;
   const limit = createLimit(now);
   const limitHosted = createLimit(now, 60_000);
   const limitMail = createLimit(now, 60 * 60 * 1000);
@@ -147,7 +149,7 @@ export function createAccountServer({
   let closed = false;
   let hashing = 0;
   const prune = setInterval(() => {
-    try { store.prune(); }
+    try { store.prune(); relay?.prune(); }
     catch (error) { console.error("OwO accounts session cleanup failed:", error.code || error.name); }
   }, 60_000);
   prune.unref();
@@ -166,15 +168,15 @@ export function createAccountServer({
     return tokenValue(req.headers.authorization?.match(/^Bearer ([a-zA-Z0-9_-]+)$/i)?.[1]);
   }
 
-  function requireNative(req) {
-    if (!mobile) throw new HttpError(404, "not_found");
+  function requireNative(req, enabled = mobile) {
+    if (!enabled) throw new HttpError(404, "not_found");
     if (req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) {
       throw new HttpError(403, "native_client_required");
     }
   }
 
-  function requireMobileSession(req) {
-    requireNative(req);
+  function requireMobileSession(req, enabled = mobile || relay) {
+    requireNative(req, enabled);
     const session = store.session(desktopToken(req), "mobile");
     if (!session) throw new HttpError(401, "login_required");
     return session;
@@ -224,6 +226,9 @@ export function createAccountServer({
   async function handle(req, res) {
     const { pathname, searchParams } = new URL(req.url, origin);
     const route = req.method + " " + pathname;
+    if (pathname.startsWith("/account/api/mobile/v2/") || pathname.startsWith("/account/api/desktop/native/v2/")) {
+      return handleRelay(req, res, pathname);
+    }
     switch (route) {
       case "GET /account/api/health":
         return reply(res, 200, { ok: true });
@@ -316,7 +321,7 @@ export function createAccountServer({
       case "POST /account/api/login":
       case "POST /account/api/mobile/login": {
         const isMobile = pathname.endsWith("/mobile/login");
-        if (isMobile) requireNative(req);
+        if (isMobile) requireNative(req, mobile || relay);
         else requireOrigin(req);
         const input = await json(req);
         const email = normalizeEmail(input.email);
@@ -337,15 +342,16 @@ export function createAccountServer({
       case "GET /account/api/mobile/session":
         return reply(res, 200, requireMobileSession(req));
       case "DELETE /account/api/mobile/session":
-        requireNative(req);
+        requireNative(req, mobile || relay);
+        relay?.signOut(digest(desktopToken(req)));
         store.signOut(desktopToken(req), "mobile");
         return reply(res, 200, { ok: true });
       case "GET /account/api/mobile/devices": {
-        const { email } = requireMobileSession(req);
+        const { email } = requireMobileSession(req, mobile);
         return reply(res, 200, { devices: mobile.list(email) });
       }
       case "POST /account/api/mobile/access": {
-        const { email } = requireMobileSession(req);
+        const { email } = requireMobileSession(req, mobile);
         const sessionHash = digest(desktopToken(req));
         if (!limitHosted("native-access:" + sessionHash, 12)) throw new HttpError(429, "try_later");
         const input = await json(req);
@@ -405,12 +411,60 @@ export function createAccountServer({
       case "GET /account/api/desktop/session":
         return reply(res, 200, requireDesktopSession(req));
       case "DELETE /account/api/desktop/session":
+        relay?.signOut(digest(desktopToken(req)));
         store.signOut(desktopToken(req), "desktop");
         return reply(res, 200, { ok: true });
       default:
         if (await staticFile(req, res, pathname, siteRoot)) return;
         throw new HttpError(404, "not_found");
     }
+  }
+
+  async function handleRelay(req, res, pathname) {
+    requireNative(req, relay);
+    const desktop = pathname.startsWith("/account/api/desktop/");
+    const action = pathname.slice((desktop ? "/account/api/desktop/native/v2/" : "/account/api/mobile/v2/").length);
+    const authenticate = () => (desktop ? requireDesktopSession(req) : requireMobileSession(req, relay)).email;
+    const email = authenticate();
+    const session = digest(desktopToken(req));
+    if (!limitHosted("relay:" + session + ":" + req.method, req.method === "GET" ? 240 : 100)) {
+      throw new HttpError(429, "try_later");
+    }
+    if (!desktop && req.method === "GET") {
+      if (action === "devices") return reply(res, 200, { devices: relay.list(email) });
+      const id = /^jobs\/([0-9a-f-]{36})$/.exec(action)?.[1];
+      if (id) {
+        const result = relay.result(email, session, id);
+        if (!result) throw new HttpError(503, "job_unavailable");
+        return reply(res, result.pending ? 202 : 200, result);
+      }
+    }
+    if (!desktop && req.method === "POST" && action === "jobs") {
+      const input = await json(req, 100_000);
+      authenticate();
+      const queued = relay.enqueue(email, session, input);
+      if (!queued.id) throw new HttpError(queued.status, queued.error);
+      return reply(res, 202, { job: queued.id });
+    }
+    if (desktop && req.method === "POST" && ["poll", "complete", "invalidate"].includes(action)) {
+      const input = await json(req, action === "complete" ? RELAY_RESULT_BYTES + 1024 : MAX_BODY);
+      authenticate();
+      if (action === "poll") {
+        const next = relay.poll(email, session, input);
+        if (!next) throw new HttpError(409, "presence_conflict");
+        return reply(res, 200, next);
+      }
+      if (action === "complete" && !relay.complete(email, session, input)) throw new HttpError(409, "job_unavailable");
+      if (action === "invalidate") relay.close(email, session, input, false);
+      return reply(res, 200, { ok: true });
+    }
+    if (desktop && req.method === "DELETE" && action === "presence") {
+      const input = await json(req);
+      authenticate();
+      relay.close(email, session, input, true);
+      return reply(res, 200, { ok: true });
+    }
+    throw new HttpError(404, "not_found");
   }
 
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
@@ -439,6 +493,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     origin: OWO_ACCOUNT_ORIGIN, database: OWO_ACCOUNT_DB,
     serveSite: OWO_ACCOUNT_PREVIEW === "1", trustProxy: OWO_ACCOUNT_TRUST_PROXY === "1",
     nativeMobile: process.env.OWO_NATIVE_MOBILE_ENABLED === "1",
+    nativeMobileRelay: process.env.OWO_NATIVE_MOBILE_RELAY_ENABLED === "1",
     registration: await registrationFromEnv(process.env),
     usageToken: process.env.OWO_ACCOUNT_USAGE_TOKEN,
     usagePilotAccountId: process.env.OWO_ACCOUNT_USAGE_PILOT_ACCOUNT_ID,

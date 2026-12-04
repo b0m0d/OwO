@@ -1,16 +1,12 @@
-// The native app talks to the real account service, desktop gateway and OwOBot mobile route.
-// Only the agent provider and desktop confirmation gestures are driven by this local test harness.
+// Run the desktop mobile controller and OwOBot mobile route inside the desktop network namespace.
+// This fixture supplies a temporary account, a local core descriptor and deterministic provider replies.
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createAccountServer } from "../../services/accounts/server.mjs";
 import accountModule from "../../desktop/electron/src/main/account-session.js";
-import gatewayModule from "../../desktop/electron/src/main/mobile-gateway.js";
-import directoryModule from "../../desktop/electron/src/main/mobile-directory.js";
-import workspaceModule from "../../desktop/electron/src/main/mobile-workspace.js";
+import controlModule from "../../desktop/electron/src/main/mobile-control.js";
 
 const root = process.argv[2] && resolve(process.argv[2]);
 if (!root) throw new Error("Pass a private test output directory");
@@ -21,32 +17,15 @@ await mkdir(process.env.OMB_DATA_DIR, { recursive: true, mode: 0o700 });
 const { createOwobotMobile } = await import("../../owobot/upstream/server/routes/owo-mobile.ts");
 const { json, readBody } = await import("../../owobot/upstream/server/harness/http.ts");
 const { DesktopAccount } = accountModule;
-const { MobileGateway } = gatewayModule;
-const { MobileDirectoryConnection } = directoryModule;
-const { MobileWorkspace } = workspaceModule;
+const { MobileControl } = controlModule;
 
-const accountOrigin = "http://127.0.0.1:18790";
-const desktopOrigin = "http://127.0.0.1:18793";
-const accounts = createAccountServer({ origin: accountOrigin, database: join(root, "accounts.sqlite"), nativeMobile: true });
-const primary = "android-a@example.test";
-const other = "android-b@example.test";
-const passwordA = randomBytes(16).toString("hex");
-const passwordB = randomBytes(16).toString("hex");
-await accounts.store.setAccount(primary, passwordA);
-await accounts.store.setAccount(other, passwordB);
-await listen(accounts.server, 18790);
-
-const desktopAccount = new DesktopAccount({ origin: accountOrigin, dir: () => root });
-const desktopSession = accounts.store.newSession(primary, "desktop");
+const desktopAccount = new DesktopAccount({ origin: "https://192.0.2.1:18790", dir: () => root });
+const desktopSession = JSON.parse(await readFile(join(root, "desktop-session.json"), "utf8"));
 desktopAccount.activate(desktopSession.token, desktopSession);
 const refresh = setInterval(() => {
   void desktopAccount.checkSession(desktopSession.token, desktopAccount.revision).catch(() => {});
 }, 30_000);
 refresh.unref();
-const directory = new MobileDirectoryConnection({
-  request: (...args) => desktopAccount.sessionRequest(...args), id: randomUUID(), name: "OwO QA Windows",
-  origin: desktopOrigin,
-});
 
 const workspace = { id: randomUUID(), cwd: root, name: "OwO QA 工作区" };
 const tasks = new Map();
@@ -115,27 +94,34 @@ const owobot = createServer((req, res) => {
   Promise.resolve(handle).catch(error => json(res, error.status ?? 500, { error: "test route failed" }));
 });
 await listen(owobot, localPort);
-const binding = await (await fetch(localOrigin + groupPath + "?view=owo-mobile-bridge")).json();
-const core = { port: localPort };
-const bridge = new MobileWorkspace({ core: () => core });
-bridge.binding = { core, port: binding.port, token: binding.token, expires: Date.now() + 10 * 60_000 };
-
-const gateway = new MobileGateway({
-  assets: fileURLToPath(new URL("../../desktop/electron/src/mobile/", import.meta.url)),
-  workspace, computer: "OwO QA Windows", owner: primary, devices: [], saveDevices: () => {},
-  authorizes: () => true, nativeAccess: access => directory.authorize(access), backend: bridge,
+const core = { port: localPort, token: "fixture-core-identity" };
+const mobile = new MobileControl({
+  directory: () => root, currentOwner: () => desktopAccount.status().email,
+  accountRequest: (...args) => desktopAccount.sessionRequest(...args),
+  workspaceOptions: {
+    core: () => core,
+    async open(port, path, headers, selected) {
+      if (port !== localPort || path !== "/owobot/open" || selected.workspace !== root ||
+          headers.Authorization !== "Bearer fixture-core-identity") throw new Error("Unexpected workspace");
+      return { headers: { "set-cookie": ["owo_collaboration=fixture"] }, data: { groupId: workspace.id } };
+    },
+    async get(port, path, headers) {
+      if (port !== localPort) throw new Error("Unexpected workspace port");
+      const reply = await fetch(localOrigin + path.replace(/^\/owobot\//, "/"), { headers });
+      return { status: reply.status, body: await reply.text() };
+    },
+  },
 });
-await gateway.listen({ origin: desktopOrigin, port: 18793, tailscale: false });
-directory.start();
+await mobile.enable({ folder: root, model: "qa-deterministic" });
 
 const control = createServer((req, res) => {
   void (async () => {
-    if (req.method === "GET" && req.url === "/status") return json(res, 200, { ...checks, online: directory.online });
+    if (req.method === "GET" && req.url === "/status") return json(res, 200, { ...checks, online: mobile.status().nativeOnline });
     if (req.method !== "POST") return json(res, 404, {});
     if (req.url === "/pair/allow") {
-      const claim = gateway.status().pending;
+      const claim = mobile.status().pending;
       if (!claim) return json(res, 409, {});
-      gateway.review(claim.id, true);
+      mobile.review(claim.id, true);
       return json(res, 200, {});
     }
     if (req.url === "/task/allow") {
@@ -147,35 +133,22 @@ const control = createServer((req, res) => {
       });
       return json(res, reply.status, await reply.json());
     }
-    if (req.url === "/offline") {
-      gateway.close();
-      return json(res, 200, {});
-    }
-    if (req.url === "/online") {
-      await gateway.listen({ origin: desktopOrigin, port: 18793, tailscale: false });
-      return json(res, 200, {});
-    }
     if (req.url === "/revoke") {
-      for (const device of gateway.status().devices) gateway.revoke(device.id);
+      for (const device of mobile.status().devices) await mobile.revoke(device.id);
       return json(res, 200, {});
     }
     return json(res, 404, {});
   })().catch(() => json(res, 500, { error: "test control failed" }));
 });
 await listen(control, 18794);
-const loginFile = join(root, "local-test-accounts.json");
-await writeFile(loginFile, JSON.stringify({ primary, other, passwordA, passwordB }), { mode: 0o600, flag: "wx" });
-await chmod(loginFile, 0o600);
-console.log("Native mobile QA ready on loopback");
+await writeFile(join(root, "desktop-ready.json"), JSON.stringify({ computer: mobile.status().computer }), { mode: 0o600, flag: "wx" });
+console.log("Desktop controller listening only on namespace loopback for QA gestures");
 
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => {
-  void directory.stop().finally(() => {
-    gateway.close();
+  void Promise.resolve(mobile.pause()).finally(() => {
     clearInterval(refresh);
     owobot.closeAllConnections();
     owobot.close();
-    accounts.server.closeAllConnections();
-    accounts.server.close();
     control.close();
   });
 });
