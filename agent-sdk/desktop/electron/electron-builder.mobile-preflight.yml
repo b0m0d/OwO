@@ -1,0 +1,25 @@
+extends: ./electron-builder.common.yml
+appId: com.owo.agent.mobile.preflight
+productName: OwO Agent Mobile Preflight
+
+directories:
+  output: ../../dist/mobile-preflight
+
+extraResources:
+  - from: binaries/owo.exe
+    to: cli/owo.exe
+  - from: binaries/owo-intent-gateway.exe
+    to: owo-intent-gateway.exe
+  - from: binaries/ime-gateway-build.json
+    to: ime-gateway-build.json
+
+win:
+  artifactName: OwO-Agent-Mobile-Preflight-${version}-${arch}.${ext}
+
+nsis:
+  shortcutName: OwO Agent Mobile Preflight
+  createDesktopShortcut: false
+  createStartMenuShortcut: false
+  runAfterFinish: false
+
+publish: []

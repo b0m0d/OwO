@@ -420,6 +420,7 @@ impl Worker for MeasuredRoleWorker {
             .iter()
             .map(
                 |(request, succeeded)| owo_agent_protocol::ModelRequestMetricV1 {
+                    hosted_credit_receipt: None,
                     request_id: request.request_id.clone(),
                     model: request.model.clone(),
                     usage: request

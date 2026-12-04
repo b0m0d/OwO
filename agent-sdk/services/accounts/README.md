@@ -113,3 +113,13 @@ Only authenticated accounts with an active trial can call the text endpoint;
 the endpoint rejects new calls once the trial window expires. Stored credit
 receipts remain visible. The provider credential is server-side only and
 must not be put in the app, a public response, or source control.
+
+### Persistent shared billing test
+
+For an explicitly enabled shared test on a trusted server, set
+`OWO_HOSTED_SHARED_TEST=1` with a configured hosted upstream and metering token.
+Do not combine it with the single-account pilot or a gateway expiry. This mode
+is off by default. Only signed-in trial accounts can send the three supported
+models; account credit windows and per-account and shared rate limits remain in
+force. Turning off the flag disables this route if no other rollout is set.
+Existing personal model connections do not debit OwO points.

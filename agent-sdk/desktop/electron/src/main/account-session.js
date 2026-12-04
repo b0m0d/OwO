@@ -232,13 +232,18 @@ class DesktopAccount {
     }
   }
 
-  async sessionRequest(route, method = "GET") {
+  async sessionRequest(route, method = "GET", body) {
     if (!this.authorized()) return { status: "signed_out" };
     const { token } = this.session;
     const sameSession = () => this.session?.token === token && this.authorized();
     try {
-      const response = await this.request(route, { method, headers: { Authorization: "Bearer " + token } });
+      const headers = { Authorization: "Bearer " + token };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const response = await this.request(route, {
+        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
       if (!sameSession() || response.status === 401) return { status: "signed_out" };
+      if (route === "desktop/native/validate" && response.status === 403) return { status: "denied" };
       if (!response.ok) return { status: "unavailable" };
       const data = await response.json();
       if (!sameSession()) return { status: "signed_out" };
@@ -246,6 +251,29 @@ class DesktopAccount {
       return { status: "ready", data };
     } catch {
       return { status: sameSession() ? "unavailable" : "signed_out" };
+    }
+  }
+
+  async hostedCompletion(body, eventId) {
+    const error = (status, code) => ({ status, body: { error: code } });
+    if (!this.authorized()) return error(401, "login_required");
+    const { token } = this.session;
+    const revision = this.revision;
+    if (typeof eventId !== "string" || !/^[A-Za-z0-9_-]{16,96}$/.test(eventId)) {
+      return error(400, "idempotency_key_required");
+    }
+    try {
+      const response = await this.fetch(this.origin + "/account/api/hosted/chat/completions", {
+        method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(40_000),
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": eventId },
+        body,
+      });
+      const result = await response.json();
+      if (revision !== this.revision || token !== this.session?.token) return error(401, "login_required");
+      if (!result || typeof result !== "object") return error(502, "hosted_response_invalid");
+      return { status: response.status, body: result };
+    } catch {
+      return error(502, "hosted_outcome_unknown");
     }
   }
 

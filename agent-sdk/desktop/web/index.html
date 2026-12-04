@@ -529,6 +529,7 @@
             <div class="settings-nav-group" role="group" aria-labelledby="settingsNavSystem">
               <h2 id="settingsNavSystem">账户与系统</h2>
               <button type="button" class="settings-nav-item" data-settings-tab="account"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM10 6.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM4.2 12.5a4 4 0 0 1 7.6 0"/></svg>账户</button>
+              <button type="button" class="settings-nav-item" data-settings-tab="mobile"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="4" y="1.5" width="8" height="13" rx="1.5"/><path d="M7 12.5h2"/></svg>手机控制</button>
               <button type="button" class="settings-nav-item" data-settings-tab="usage"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 2v11.5h12M5 10V7m3.5 3V4m3.5 6V6"/></svg>用量与计费</button>
               <button type="button" class="settings-nav-item" data-settings-tab="import"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2v7m-3-3 3 3 3-3M2.5 10v3.5h11V10"/></svg>导入</button>
               <button type="button" class="settings-nav-item" data-settings-tab="diagnostics"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM6.3 6a1.8 1.8 0 1 1 3 .9c-.8.6-1.3 1-1.3 2.1m0 2v.2"/></svg>帮助与诊断</button>
@@ -540,6 +541,21 @@
         <!-- 右侧表单页 -->
         <div class="settings-content" id="settingsContent">
           <section id="settingsSearchResults" class="settings-search-results" aria-label="设置搜索结果" hidden><div class="settings-page-title"><strong>搜索设置</strong><span id="settingsSearchStatus" role="status" aria-live="polite"></span></div><div id="settingsSearchList"></div></section>
+
+          <div class="settings-tab" id="mobileSettings" data-settings-tab="mobile" hidden>
+            <div class="settings-page-title"><div><strong>手机控制</strong><span>在 Android 上访问电脑的 OwOBot 群聊</span></div><span class="connection-summary" id="mobileStatus">已关闭</span></div>
+            <div class="settings-card-list">
+              <div class="settings-row">
+                <div class="settings-row-label"><strong>授权工作区</strong><span>此处选择的文件夹将作为手机任务的运行范围</span></div>
+                <div class="settings-row-control settings-control-path"><code id="mobileWorkspace">未选择</code><button type="button" id="mobilePick">选择…</button></div>
+              </div>
+              <label class="settings-row"><span class="settings-row-label"><strong>插电时保持唤醒</strong><span>休眠时，手机会显示电脑暂不可达</span></span><input id="mobileKeepAwake" type="checkbox"></label>
+              <div class="settings-row"><div class="settings-row-label"><strong>OwO 手机 App</strong><span id="mobileNativeStatus">开启手机控制后，用同一个 OwO 账号在 App 中查找此电脑。</span></div><div class="settings-row-control"><button type="button" id="mobileEnable">启用手机控制</button><button type="button" id="mobileDisable" hidden>关闭</button></div></div>
+              <div class="settings-row" id="mobileConfirm" hidden><div class="settings-row-label"><strong>设备访问申请</strong><span id="mobilePendingDevice"></span></div><div class="settings-row-control"><button type="button" id="mobileDeny">拒绝</button><button type="button" id="mobileAllow">允许访问</button></div></div>
+              <div id="mobileDevices"></div>
+              <p class="sub" id="mobileError" aria-live="polite"></p>
+            </div>
+          </div>
 
           <!-- 常规 -->
           <div class="settings-tab" data-settings-tab="general">
@@ -1468,6 +1484,7 @@
   <script src="core/settings-search.js"></script>
   <script src="core/media-profiles-settings.js"></script>
   <script src="core/ime-settings.js"></script>
+  <script src="core/mobile-settings.js"></script>
   <script src="views/usage-panel.view.js"></script>
   <script src="views/update-panel.view.js"></script>
   <script src="app.js"></script>

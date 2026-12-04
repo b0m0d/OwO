@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("owo", {
     resume: () => ipcRenderer.invoke("account:resume"),
     signOut: () => ipcRenderer.invoke("account:sign-out"),
     usageSummary: days => ipcRenderer.invoke("account:usage-summary", days),
+    hostedChatGrant: (model, eventId) => ipcRenderer.invoke("account:hosted-chat-grant", model, eventId),
     startTrial: () => ipcRenderer.invoke("account:start-trial"),
     takeTrialPrompt: () => ipcRenderer.invoke("account:take-trial-prompt"),
     onStatus: handler => {
@@ -15,6 +16,15 @@ contextBridge.exposeInMainWorld("owo", {
       ipcRenderer.on("account:state", listener);
       return () => ipcRenderer.removeListener("account:state", listener);
     },
+  },
+  mobile: {
+    status: () => ipcRenderer.invoke("mobile:status"),
+    pick: () => ipcRenderer.invoke("mobile:pick"),
+    enable: input => ipcRenderer.invoke("mobile:enable", input),
+    disable: () => ipcRenderer.invoke("mobile:disable"),
+    setPower: value => ipcRenderer.invoke("mobile:power", value),
+    review: (id, accepted) => ipcRenderer.invoke("mobile:review", id, accepted),
+    revoke: id => ipcRenderer.invoke("mobile:revoke", id),
   },
   updater: {
     status: () => ipcRenderer.invoke("updater:status"),

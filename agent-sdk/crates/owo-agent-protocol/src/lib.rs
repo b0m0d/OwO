@@ -1067,9 +1067,18 @@ pub struct ModelTokenUsageV1 {
     pub total_tokens: u64,
 }
 
+/// Server-settled OwO credits for one hosted model call, not a local estimate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedCreditReceipt {
+    pub centi_credits: u64,
+    pub cached_prompt_tokens: u64,
+}
+
 /// Redacted model request telemetry exposed with a completed turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelRequestMetricV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_credit_receipt: Option<HostedCreditReceipt>,
     #[serde(default)]
     pub request_id: Option<String>,
     #[serde(default)]

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="email"/>
+    <item type="id" name="password"/>
+    <item type="id" name="composer"/>
+    <item type="id" name="send"/>
+</resources>

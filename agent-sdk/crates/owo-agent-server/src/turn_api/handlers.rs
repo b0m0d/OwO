@@ -135,17 +135,47 @@ pub(crate) async fn turn(
             &chrono::Utc::now().to_rfc3339(),
         );
     }
+    let hosted = match (
+        headers.get("x-owo-hosted-model"),
+        headers.get("x-owo-hosted-grant"),
+    ) {
+        (None, None) => None,
+        (Some(model), Some(grant))
+            if worker.is_none()
+                && request.model_connection.is_none()
+                && session.mode.is_chat()
+                && request.attachments.is_empty()
+                && request.content_parts.is_empty() =>
+        {
+            let invalid = || (StatusCode::BAD_REQUEST, "hosted_grant_invalid".to_owned());
+            let model = model.to_str().map_err(|_| invalid())?;
+            let grant = grant.to_str().map_err(|_| invalid())?;
+            let turn_id = request
+                .turn_id
+                .as_deref()
+                .and_then(owo_agent_protocol::canonical_turn_id)
+                .ok_or_else(invalid)?;
+            Some(Arc::new(
+                super::hosted::HostedChat::new(model, grant, &turn_id)
+                    .map_err(|error| (StatusCode::BAD_REQUEST, error))?,
+            ))
+        }
+        _ => return Err((StatusCode::BAD_REQUEST, "hosted_text_only".into())),
+    };
     let turn_model = request
         .model_connection
         .as_ref()
         .map(|connection| connection.model.clone())
         .or_else(|| worker.as_ref().and_then(|worker| worker.model.clone()));
-    let turn_provider = request
+    let mut turn_provider = request
         .model_connection
         .as_ref()
         .map(owo_agent_core::gateway::custom_model_provider)
         .transpose()
         .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    if let Some(hosted) = &hosted {
+        turn_provider = Some(hosted.clone());
+    }
     let owobot_chat = worker.as_ref().is_some_and(|worker| worker.is_chat());
     let group_chat_lead = worker.as_ref().is_some_and(|worker| worker.chat_dispatch());
     let mut effective_prompt = match &worker {
@@ -336,6 +366,9 @@ pub(crate) async fn turn(
     // Load the authoritative snapshot only after acquiring the per-session turn lock.
     let session = crate::session_api::load_session(&state, &id)?;
     let mut session = session;
+    if hosted.is_some() && !session.mode.is_chat() {
+        return Err((StatusCode::BAD_REQUEST, "hosted_text_only".into()));
+    }
     // Reject before event registration, checkpoints, or session mutations. Native sends check again.
     let has_images = !attachment_images.is_empty()
         || session
@@ -642,6 +675,11 @@ pub(crate) async fn turn(
                     .model_calls
                     .iter()
                     .map(|call| owo_agent_protocol::ModelRequestMetricV1 {
+                        hosted_credit_receipt: if call.succeeded {
+                            hosted.as_ref().and_then(|provider| provider.receipt())
+                        } else {
+                            None
+                        },
                         request_id: call.metadata.request_id.clone(),
                         model: call.metadata.model.clone(),
                         usage: call.metadata.usage.map(|usage| {
@@ -1024,6 +1062,7 @@ pub(super) fn build_error_turn_stats(
         model_calls: model_calls
             .iter()
             .map(|call| owo_agent_protocol::ModelRequestMetricV1 {
+                hosted_credit_receipt: None,
                 request_id: call.metadata.request_id.clone(),
                 model: call.metadata.model.clone(),
                 usage: call

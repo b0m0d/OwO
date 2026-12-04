@@ -57,7 +57,7 @@ const {
   nativeImage,
   globalShortcut,
   screen,
-  safeStorage, session, net,
+  safeStorage, session, net, powerMonitor, powerSaveBlocker,
 } = electronApi;
 const { spawn, execFile } = require("node:child_process");
 const fs = require("node:fs");
@@ -68,10 +68,13 @@ const crypto = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 const { DesktopAccount, OPEN_LINK, SCHEME, readLaunchLink, selectAccountOrigin } = require("./account-session.js");
 const { DesktopUpdater, selectUpdateOrigin } = require("./app-updater.js");
+const { MobileControl } = require("./mobile-control.js");
 
 const ACCOUNT_PAGE = path.join(__dirname, "account", "index.html");
 const ACCOUNT_URL = pathToFileURL(ACCOUNT_PAGE).href;
 let desktopAccount = null;
+let hostedChatBridge;
+const { startHostedChatBridge } = require("./hosted-chat.js");
 let desktopUpdater = null;
 let updateCheckTimer = null;
 
@@ -100,7 +103,7 @@ function accountAuthorized() {
 const trustedWindows = new WeakSet();
 const ACCOUNT_CHANNELS = new Set([
   "account:status", "account:login", "account:resume", "account:sign-out", "account:usage-summary", "account:start-trial",
-  "account:take-trial-prompt",
+  "account:take-trial-prompt", "account:hosted-chat-grant",
 ]);
 // Local task dialogs receive only their own two channels, never the shell bridge.
 const taskDialogTrust = new WeakMap();
@@ -136,9 +139,13 @@ function isTrustedIpcSender(event, channel) {
     }
     return accountAuthorized() && Boolean(coreState.port) &&
       frame.url.startsWith(webUiUrl(coreState.port)) &&
-      ["account:status", "account:sign-out", "account:usage-summary", "account:start-trial", "account:take-trial-prompt"].includes(channel);
+      ["account:status", "account:sign-out", "account:usage-summary", "account:start-trial", "account:take-trial-prompt", "account:hosted-chat-grant"].includes(channel);
   }
   if (!accountAuthorized()) return false;
+  if (channel.startsWith("mobile:")) {
+    return mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents &&
+      Boolean(coreState.port) && frame.url.split(/[?#]/, 1)[0] === webUiUrl(coreState.port);
+  }
   const dialogUrl = taskDialogTrust.get(contents);
   if (dialogUrl && dialogUrl === frame.url &&
       ["pet:task:input", "pet:task:answer"].includes(channel)) return true;
@@ -843,6 +850,14 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
   notifyState();
 
   // 打包形态：web 工作台随包携带在 resources/web，指给核心，避免回落到编译期源码路径。
+  let hostedChatEnv = {};
+  try {
+    hostedChatBridge ??= startHostedChatBridge(desktopAccount);
+    hostedChatEnv = (await hostedChatBridge).env;
+  } catch {
+    hostedChatBridge = undefined;
+  }
+  if (myGeneration !== generation || !accountAuthorized() || shuttingDown) return coreState;
   const extraEnv = { OWO_DESKTOP_INSTANCE_ID: instanceId };
   if (app.isPackaged) {
     extraEnv.OWO_WEB_UI_DIR = path.join(process.resourcesPath, "web");
@@ -854,7 +869,7 @@ async function startCore({ reason = "auto", userInitiated = false } = {}) {
 
   const proc = spawn(exe, ["serve", "--port", "0", "--workspace", workspace], {
     cwd: path.dirname(exe),
-    env: coreEnv(config, extraEnv),
+    env: coreEnv(config, { ...extraEnv, ...hostedChatEnv }),
     windowsHide: true, // 不弹控制台窗口
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1656,11 +1671,40 @@ require('./pet-feed.js').installPetFeed({pet:()=>petWindow,main:()=>mainWindow,w
 
 // ---------- IPC ----------
 
+const mobileControl = new MobileControl({
+  directory: () => app.getPath("userData"),
+  currentOwner: () => desktopAccount?.status().email || null,
+  accountRequest: (...args) => desktopAccount?.sessionRequest(...args) ?? Promise.resolve({ status: "signed_out" }),
+  powerMonitor, powerSaveBlocker,
+  workspaceOptions: {
+    core: () => core,
+    get: httpGet,
+    open: async (port, route, headers, body) => {
+      const response = await fetch(webUiUrl(port).slice(0, -1) + route, {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(28_000),
+        headers: shellHeaders({ ...headers, "Content-Type": "application/json" }), body: JSON.stringify(body),
+      });
+      return { data: response.ok ? await response.json() : null, headers: { "set-cookie": response.headers.getSetCookie() } };
+    },
+  },
+});
+ipcMain.handle("mobile:status", () => mobileControl.status());
+ipcMain.handle("mobile:pick", async () => {
+  const chosen = await dialog.showOpenDialog(mainWindow, { title: "选择允许手机访问的 OwOBot 工作区", properties: ["openDirectory"] });
+  return chosen.canceled ? null : chosen.filePaths[0];
+});
+ipcMain.handle("mobile:enable", (_event, input) => mobileControl.enable(input));
+ipcMain.handle("mobile:disable", () => mobileControl.disable());
+ipcMain.handle("mobile:power", (_event, value) => mobileControl.setPower(value));
+ipcMain.handle("mobile:review", (_event, id, accepted) => mobileControl.review(id, accepted));
+ipcMain.handle("mobile:revoke", (_event, id) => mobileControl.revoke(id));
+
 ipcMain.handle("account:status", () => desktopAccount.status());
 ipcMain.handle("account:login", () => desktopAccount.begin());
 ipcMain.handle("account:resume", restoreDesktopAccount);
 ipcMain.handle("account:sign-out", () => desktopAccount.signOut());
 ipcMain.handle("account:usage-summary", (_event, days) => desktopAccount.usageSummary(days));
+ipcMain.handle("account:hosted-chat-grant", async (_event, model, eventId) => (await hostedChatBridge)?.grant(model, eventId) ?? null);
 ipcMain.handle("account:start-trial", () => desktopAccount.startTrial());
 ipcMain.handle("account:take-trial-prompt", () => desktopAccount.takeTrialPrompt());
 
@@ -2254,7 +2298,13 @@ function onAccountChange(state) {
     mainWindow.webContents.send("account:state", state);
   }
   const unlocked = accountAuthorized();
-  if (unlocked === accountUnlocked) return;
+  if (unlocked === accountUnlocked) {
+    if (unlocked && mobileControl.owner && mobileControl.owner !== state.email) {
+      void mobileControl.pause();
+      void mobileControl.restore();
+    }
+    return;
+  }
   accountUnlocked = unlocked;
   const revision = ++accountRevision;
   if (unlocked) {
@@ -2265,6 +2315,7 @@ function onAccountChange(state) {
     ++petWindowNavigation;
     clearTimeout(petWindowStart);
     clearInterval(petWatchdog);
+    void mobileControl.pause();
     killCore();
     coreState = { state: "account_required" };
     uiPort = null;
@@ -2342,7 +2393,10 @@ async function startAuthenticatedDesktop(revision) {
     await desktopProfileSetup;
     if (revision !== accountRevision || !accountAuthorized() || shuttingDown) return;
     await startCore({ reason: "launch" });
-    if (revision === accountRevision && accountAuthorized()) startPetWatchdog();
+    if (revision === accountRevision && accountAuthorized()) {
+      startPetWatchdog();
+      void mobileControl.restore();
+    }
   } catch (error) {
     if (revision !== accountRevision || !accountAuthorized() || shuttingDown) return;
     coreState = { state: "failed", errorCode: "core/account_start_failed", message: "登录后启动核心失败" };
@@ -2388,6 +2442,9 @@ app.whenReady().then(async () => {
     console.warn("[account] unable to register the desktop callback protocol");
   }
   coreState = { state: "account_required" };
+  powerMonitor.on("on-ac", () => mobileControl.syncPower());
+  powerMonitor.on("on-battery", () => mobileControl.syncPower());
+  powerMonitor.on("resume", () => mobileControl.syncPower());
   createTray();
   registerGlobalShortcut();
   createWindow();
@@ -2415,7 +2472,9 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  void hostedChatBridge?.then(bridge => bridge.close(), () => {});
   shuttingDown = true;
+  mobileControl.pause();
   clearTimeout(updateCheckTimer);
   clearInterval(accountValidation);
   clearInterval(petWatchdog);
