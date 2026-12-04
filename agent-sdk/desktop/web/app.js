@@ -101,7 +101,8 @@ function getDefaultModel(catalog = composerModelCatalog()) {
 }
 
 function getHomeModel(catalog = composerModelCatalog()) {
-  return ModelRouting.firstAvailableModel(catalog.entries, state.homeModelPreference, getDefaultModel(catalog));
+  const preference = state.homeModelPreference;
+  return ModelRouting.firstAvailableModel(catalog.entries, catalog.legacyChatAliases?.get(preference) || preference, getDefaultModel(catalog));
 }
 
 function loadHomeModel() {
@@ -122,7 +123,9 @@ function rememberHomeModel(model) {
 }
 
 function getComposerModel(catalog) {
-  return state.sessionId ? state.selectedModel || getDefaultModel(catalog) : getHomeModel(catalog);
+  if (!state.sessionId) return getHomeModel(catalog);
+  const selected = state.selectedModel || getDefaultModel(catalog);
+  return (catalog || composerModelCatalog()).legacyChatAliases?.get(selected) || selected;
 }
 
 function refreshComposerModelChip() {
@@ -3824,11 +3827,13 @@ function openModelMenu() {
     const free = !item.hosted && window.OwoProviderPresets?.freeBadge?.(preset || catalog.activePreset, id);
     const pricing = display.pickerPricing(item.hosted || id, {
       custom: item.custom,
+      hosted: Boolean(item.hosted),
       baseUrl: item.connection?.base_url || state.settings?.runtime?.provider?.base_url
         || state.settings?.provider?.base_url,
     });
     const modelTags = [...tags];
     if (item.hosted) modelTags.push({ text: "OwO 积分", tone: "neutral" });
+    else if (item.custom && choices.some(choice => choice.hosted === id)) modelTags.push({ text: "自定义", tone: "neutral" });
     if (!pricing?.referenceOnly && pricing?.offPeakDiscount && pricing.badgeText) {
       modelTags.push({ text: pricing.badgeText, tone: "discount" });
     }
@@ -5545,22 +5550,32 @@ function composerModelCatalog() {
   const entries = [];
   const customModels = [];
   const seen = new Set();
+  const hostedIds = window.owo?.account?.hostedChatGrant && currentSessionMode() === "chat"
+    ? ["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"] : [];
+  const legacyChatAliases = new Map();
+  // The old bundled relay may already be saved as a custom connection.
+  // Match the OwO endpoint, not just a model name; leave BYOK and Work alone.
   for (const record of loadCustomModels()) {
     const id = record.id;
     if (!id || seen.has(id)) continue;
     // A deleted custom id must not be routed through the default provider.
     seen.add(id);
+    if (hostedIds.includes(id) && (record.apiFormat || "openai") === "openai" &&
+        /^https:\/\/owo\.dafeiyu\.homes\/v1(?:\/chat\/completions)?\/?$/i.test(String(record.baseUrl || "").trim())) {
+      // Retain the distinct ID so existing request routing cannot pick up the legacy key.
+      legacyChatAliases.set(id, "owo-hosted:" + id);
+      continue;
+    }
     const connection = ModelRouting.configuredCustomModelConnection(record, providerReady ? baseUrl : "");
     if (!connection) continue;
     customModels.push(record);
     entries.push({ id, label: record.label || id, custom: true, connection });
   }
-  const hostedIds = window.owo?.account?.hostedChatGrant && currentSessionMode() === "chat"
-    ? ["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"] : [];
   for (const hosted of hostedIds) {
     const id = seen.has(hosted) ? 'owo-hosted:' + hosted : hosted;
     if (seen.has(id)) continue;
     seen.add(id);
+    if (id === hosted) legacyChatAliases.set("owo-hosted:" + hosted, hosted);
     entries.push({ id, label: hosted, custom: false, hosted });
   }
   if (providerReady) {
@@ -5574,7 +5589,7 @@ function composerModelCatalog() {
       entries.push({ id, label: id, custom: false, preset: activePreset });
     }
   }
-  return { entries, customModels, activePreset, providerReady, presets };
+  return { entries, customModels, activePreset, providerReady, presets, legacyChatAliases };
 }
 
 function updateModelGate() {
