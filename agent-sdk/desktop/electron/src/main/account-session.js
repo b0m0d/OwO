@@ -254,6 +254,23 @@ class DesktopAccount {
     }
   }
 
+  async hostedWorkAvailability() {
+    if (!this.authorized()) return null;
+    const revision = this.revision;
+    const { token } = this.session;
+    const saved = this.hostedWorkPlan;
+    if (saved?.revision === revision && saved.token === token && saved.until > this.now()) {
+      return saved.enabled;
+    }
+    const { status, data } = await this.sessionRequest("plan");
+    if (revision !== this.revision || token !== this.session?.token || !this.authorized() ||
+        status !== "ready") return null;
+    // An older reachable Accounts service has no hosted Work route.
+    const enabled = data.hosted_work_available === true;
+    this.hostedWorkPlan = { revision, token, enabled, until: this.now() + 30_000 };
+    return enabled;
+  }
+
   async hostedCompletion(body, eventId, work = false) {
     const error = (status, code) => ({ status, body: { error: code } });
     if (!this.authorized()) return error(401, "login_required");

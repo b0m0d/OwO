@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("owo", {
     signOut: () => ipcRenderer.invoke("account:sign-out"),
     usageSummary: days => ipcRenderer.invoke("account:usage-summary", days),
     hostedChatGrant: (model, eventId) => ipcRenderer.invoke("account:hosted-chat-grant", model, eventId),
+    hostedWorkAvailability: () => ipcRenderer.invoke("account:hosted-work-availability"),
     hostedWorkGrant: (model, eventId) => ipcRenderer.invoke("account:hosted-work-grant", model, eventId),
     startTrial: () => ipcRenderer.invoke("account:start-trial"),
     takeTrialPrompt: () => ipcRenderer.invoke("account:take-trial-prompt"),

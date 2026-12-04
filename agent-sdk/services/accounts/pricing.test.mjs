@@ -625,6 +625,8 @@ test("hosted Work routes tools through each alias and settles every genuine acco
   assert.equal((await post(path, {...desktop, ...key(0, 3)}, request(flash, [{role:"user", content:"x".repeat(128 * 1024)}]))).status, 413);
   let expectedCents = 0;
   const receipts = new Set();
+  assert.equal((await get("plan", desktop)).hosted_work_available, true);
+  assert.equal((await get("plan", foreign)).hosted_work_available, false);
   for (const [i, model] of [flash, economy, kimi].entries()) {
     const firstBody = request(model);
     const first = await post(path, {...desktop, ...key(i + 1, 1)}, firstBody);
@@ -663,6 +665,7 @@ test("hosted Work is opt-in and invalid or truncated tool instructions are never
   const input = { model: flash, messages: [{role:"user",content:"Help"}], tools: [], stream:false };
   const disabled = await accountFixture(t, at, false, true, () => assert.fail("Work must be explicitly enabled"));
   assert.equal((await disabled.post(path, {}, input)).status, 404);
+  assert.equal((await disabled.get("plan", disabled.browser(existing))).hosted_work_available, false);
   const usage = {prompt_tokens: 100, completion_tokens: 12};
   const result = {usage, choices: [{finish_reason: "length", message: {
     role:"assistant", tool_calls: [{id:"tool_1", type:"function", function:{name:"write", arguments:"{"}}],

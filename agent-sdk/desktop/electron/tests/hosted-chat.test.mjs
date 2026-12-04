@@ -97,3 +97,35 @@ test("native Work grants are mode-specific, short-lived, and accept ordered uniq
   assert.equal((await send(grant, 3)).status, 404);
   assert.deepEqual(seen, [id + "-1", id + "-2"]);
 });
+
+test("authenticated Work availability is cache-scoped and ignores stale account replies", async () => {
+  let now = 1_000, requests = 0, pending;
+  const account = new DesktopAccount({
+    origin: "http://127.0.0.1:8150",
+    now: () => now,
+    fetch: async (url, options) => {
+      assert.equal(url, "http://127.0.0.1:8150/account/api/plan");
+      assert.equal(options.headers.Authorization, "Bearer " + account.session.token);
+      requests++;
+      if (requests === 1) return Response.json({ hosted_work_available: false });
+      if (requests === 2) return new Promise(resolve => { pending = resolve; });
+      if (requests === 3) return Response.json({ hosted_work_available: true });
+      throw new Error("offline");
+    },
+  });
+  assert.equal(await account.hostedWorkAvailability(), null);
+  account.session = { token: accountBearer, validUntil: now + 100_000 };
+  assert.equal(await account.hostedWorkAvailability(), false);
+  assert.equal(await account.hostedWorkAvailability(), false);
+  assert.equal(requests, 1);
+  now += 31_000;
+  const stale = account.hostedWorkAvailability();
+  account.revision++;
+  account.session = { token: "b".repeat(43), validUntil: now + 100_000 };
+  pending(Response.json({ hosted_work_available: false }));
+  assert.equal(await stale, null);
+  assert.equal(await account.hostedWorkAvailability(), true);
+  now += 31_000;
+  assert.equal(await account.hostedWorkAvailability(), null);
+  assert.equal(requests, 4);
+});

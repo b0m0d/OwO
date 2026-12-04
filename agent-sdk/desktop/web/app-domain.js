@@ -2404,6 +2404,10 @@ async function sendPrompt(queued = null) {
   }
   const sourceSessionId = state.sessionId, sourceSelection = state.selectionVersion;
   const requestedModel = getComposerModel();
+  if (!chatMode && state.hostedWorkAvailable === false && requestedModel?.startsWith("owo-hosted:")) {
+    showToast(friendlyError(new Error("hosted_work_not_enabled")), "error");
+    return;
+  }
   const hostedGrant = chatMode ? window.owo?.account?.hostedChatGrant : window.owo?.account?.hostedWorkGrant;
   const hostedModel = hostedGrant
     ? composerModelCatalog().entries.find(entry => entry.id === requestedModel)?.hosted : null;

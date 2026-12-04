@@ -271,7 +271,11 @@ export function createAccountServer({
       }
       case "GET /account/api/plan": {
         const { email } = requireSession(req);
-        return reply(res, 200, withMetering(store.plan(email)));
+        const plan = withMetering(store.plan(email));
+        return reply(res, 200, { ...plan,
+          hosted_work_available: Boolean(hostedWorkEnabled && hostedUpstream && plan.metering_enabled &&
+            (!hostedTrialUntil || now() < hostedTrialUntil)),
+        });
       }
       case "POST /account/api/trial/start": {
         if (req.headers.authorization === undefined) requireOrigin(req);

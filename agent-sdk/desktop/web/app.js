@@ -37,6 +37,7 @@ const state = {
   selectionVersion: 0,
   selectedModel: "",
   homeModelPreference: "",
+  hostedWorkAvailable: null,
   // 会话工作模式（"agent" / "chat"）：由 GET /session/{id} 同步，未建会话时用于建会话。
   // 默认对话：新对话不需要先选工作区，符合 ChatGPT 式「打开就能聊」。
   sessionMode: "chat",
@@ -102,7 +103,11 @@ function getDefaultModel(catalog = composerModelCatalog()) {
 
 function getHomeModel(catalog = composerModelCatalog()) {
   const preference = state.homeModelPreference;
-  return ModelRouting.firstAvailableModel(catalog.entries, catalog.legacyChatAliases?.get(preference) || preference, getDefaultModel(catalog));
+  const selected = catalog.legacyChatAliases?.get(preference) || preference;
+  // Keep an explicitly selected hosted model on a disabled account so sending
+  // cannot silently switch to (and bill) a configured direct provider.
+  if (catalog.hostedWorkUnavailable && selected?.startsWith("owo-hosted:")) return selected;
+  return ModelRouting.firstAvailableModel(catalog.entries, selected, getDefaultModel(catalog));
 }
 
 function loadHomeModel() {
@@ -5579,7 +5584,8 @@ function composerModelCatalog() {
     customModels.push(record);
     entries.push({ id, label: record.label || id, custom: true, connection });
   }
-  for (const hosted of hostedIds) {
+  const hostedWorkUnavailable = !chatMode && state.hostedWorkAvailable === false;
+  for (const hosted of hostedWorkUnavailable ? [] : hostedIds) {
     // Work keeps built-in and direct provider IDs distinct, even when they share an alias.
     const id = !chatMode || seen.has(hosted) ? 'owo-hosted:' + hosted : hosted;
     if (seen.has(id)) continue;
@@ -5598,7 +5604,7 @@ function composerModelCatalog() {
       entries.push({ id, label: id, custom: false, preset: activePreset });
     }
   }
-  return { entries, customModels, activePreset, providerReady, presets, legacyChatAliases };
+  return { entries, customModels, activePreset, providerReady, presets, legacyChatAliases, hostedWorkUnavailable };
 }
 
 function updateModelGate() {
@@ -6724,6 +6730,19 @@ const ACCOUNT_MENU_ICONS = {
 };
 let signedInAccountEmail = "";
 const desktopAccountBridge = window.owo?.account;
+async function refreshHostedWorkAvailability() {
+  if (!desktopAccountBridge?.hostedWorkAvailability) return;
+  const available = await desktopAccountBridge.hostedWorkAvailability().catch(() => null);
+  // Keep the last definitive answer through a transient offline period.
+  if (typeof available !== "boolean" || state.hostedWorkAvailable === available) return;
+  state.hostedWorkAvailable = available;
+  if (composerMenuEl?.dataset?.owner === "model") closeComposerMenu();
+  updateModelGate();
+}
+if (desktopAccountBridge?.hostedWorkAvailability) {
+  void refreshHostedWorkAvailability();
+  window.addEventListener("focus", refreshHostedWorkAvailability);
+}
 if (desktopAccountBridge) {
   $("accountIdentity").textContent = "正在读取 OwO 账号…";
   userCard.querySelector(".codex-user-meta strong").textContent = "OwO 账号";
