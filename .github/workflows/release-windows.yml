@@ -1,147 +1,82 @@
-# Cloud release workflow for OwO Agent Windows installer (NSIS + owo CLI + auto-updater manifest).
-name: Release - Windows Installer (OwO Agent)
-
+name: QA - OwO 0.1.11 clean and upgrade installers
 on:
   workflow_dispatch:
     inputs:
       notes:
-        description: 'Release notes (pipe-separated, optional)'
-        required: false
-        default: ''
-  push:
-    branches:
-      - 'release/**'
-    tags:
-      - 'v*'
-
+        description: Installer source GitHub run ID
+        required: true
+        type: string
 permissions:
+  actions: read
   contents: read
-
-concurrency:
-  group: release-windows-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  build-windows:
-    name: Build Windows Installer (x64)
+  install:
     runs-on: windows-latest
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: powershell
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean-install, upgrade-from-0.1.10]
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Rust toolchain (1.97.1)
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: '1.97.1'
-
-      - name: Restore Cargo caches
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: 'true'
-          workspaces: |
-            ./agent-sdk -> ./agent-sdk/target
-            ./gateway -> ./gateway/target
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: agent-sdk/desktop/electron/package-lock.json
-
-      - name: Setup Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Prime ONNX Runtime cache
-        working-directory: agent-sdk
-        run: .\scripts\ci-gate.ps1 -Step ort-prime -EnsureOrt -LogDir "$env:RUNNER_TEMP\ci-logs"
-
-      - name: Read Electron package version
-        id: meta
-        working-directory: agent-sdk/desktop/electron
-        run: |
-          $pkg = Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json
-          "version=$($pkg.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Target release version: $($pkg.version)"
-
-      - name: Build release owo-agent.exe and owo.exe
-        working-directory: agent-sdk
+      - name: Verify and run real NSIS installers in disposable Windows
+        shell: pwsh
         env:
-          OWO_CI_MIN_FREE_GB: '2'
-          OWO_CI_MAX_USED_PERCENT: '92'
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.notes }}
+          SCENARIO: ${{ matrix.scenario }}
         run: |
-          $sdk = (Get-Location).Path
-          . .\scripts\resolve-ort.ps1
-          $null = Resolve-OwoOrtEnv -NoDownload
-          . .\scripts\ci-shared.ps1
-          Initialize-CiPath
-          Invoke-CiCargo -Arguments @('build', '--locked', '-p', 'owo-agent-cli', '--release', '--bins') `
-            -Cwd $sdk -TimeoutSec 3600 -HeartbeatSec 30 -Label 'gh-release-cli' -PolicyMode normal
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $agentVer = (& .\target\release\owo-agent.exe --version 2>&1 | Out-String).Trim()
-          $cliVer = (& .\target\release\owo.exe --version 2>&1 | Out-String).Trim()
-          Write-Host "owo-agent: $agentVer"
-          Write-Host "owo cli  : $cliVer"
-          if (-not $cliVer -or $cliVer -ne $agentVer) { throw "CLI/Core version mismatch" }
-          $help = (& .\target\release\owo.exe --help 2>&1 | Out-String)
-          if ($help -notmatch '\btui\b') { throw "owo.exe --help missing tui subcommand" }
+          $ErrorActionPreference='Stop'
+          $run=$env:SOURCE_RUN
+          if($run -notmatch '^\d+$'){throw 'numeric run required'}
+          $meta=gh run view $run -R b0m0d/OwO --json headSha,conclusion | ConvertFrom-Json
+          if($LASTEXITCODE -or $meta.conclusion -ne 'success' -or $meta.headSha -ne '686ffd05da792d45482d160a80c18e3728eee3e8'){throw 'not the reviewed candidate'}
+          $scratch=Join-Path $env:RUNNER_TEMP 'owo-real-nsis-010'
+          $null=New-Item -ItemType Directory $scratch
+          $app=Join-Path $scratch 'OwOApp'
+          gh run download $run -R b0m0d/OwO -n owo-agent-windows-v0.1.11 -D $scratch
+          if($LASTEXITCODE){throw 'candidate artifact unavailable'}
+          $exe=Join-Path $scratch 'OwO-Agent-Setup-0.1.11-x64.exe'
+          $m=Get-Content (Join-Path $scratch 'latest.json') -Raw | ConvertFrom-Json
+          if((Get-Item -LiteralPath $exe).Length -ne $m.size -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $m.sha256 -or $m.version -ne '0.1.11'){throw 'manifest mismatch'}
+          $bin=Join-Path $app 'OwO Agent.exe'
+          function Install-AndCheck($Source,[version]$Version) {
+            $p=Start-Process -FilePath $Source -ArgumentList @('/S','/currentuser',('/D='+$app)) -PassThru -WindowStyle Hidden
+            if(-not $p.WaitForExit(170000)){Stop-Process -Id $p.Id;throw "installer timed out for $Version"}
+            if($p.ExitCode -ne 0){throw "installer $Version exit $($p.ExitCode)"}
+            if(-not(Test-Path -LiteralPath $bin)){throw 'installer did not produce OwO Agent.exe'}
+            $got=(Get-Item -LiteralPath $bin).VersionInfo.FileVersion
+            if($got -notlike "$Version*"){throw "unexpected FileVersion $got (expected $Version)"}
+            if(-not(Test-Path -LiteralPath (Join-Path $app 'resources/app.asar'))){throw 'missing application sources'}
+            $p=Start-Process -FilePath $bin -ArgumentList '--disable-gpu' -PassThru -WindowStyle Hidden
+            if($p.WaitForExit(6000)){throw "installed app $Version exited before its smoke window (exit $($p.ExitCode))"}
+            Stop-Process -Id $p.Id
+            Get-Process -Name 'OwO Agent','owo-agent' -ErrorAction SilentlyContinue | Stop-Process -ErrorAction SilentlyContinue
+          }
+          $persist=Join-Path $env:APPDATA 'OwO Agent/owo-install-qa-marker.txt'
+          $marker=[guid]::NewGuid().ToString()
+          if($env:SCENARIO -eq 'upgrade-from-0.1.10'){
+            $oldDir=Join-Path $scratch 'previous'
+            $prior=Join-Path $oldDir 'OwO-Agent-Setup-0.1.10-x64.exe'
+            gh run download 47485937477 -R b0m0d/OwO -n owo-agent-windows-v0.1.10 -D $oldDir
+            if($LASTEXITCODE -or (Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ne 'd4fc0a0bbe15171fca9347a0d1ad54f4c4f734e2364dd59b68913910ea10c0e0'){throw 'not the original 0.1.10 installer'}
+            Install-AndCheck $prior '0.1.10'
+            $null=New-Item -ItemType Directory -Force (Split-Path $persist)
+            Set-Content -LiteralPath $persist -Value $marker -NoNewline
+          } elseif(Test-Path $app){throw 'clean runner was not clean'}
+          $tempDir=Join-Path $scratch 'isolated-temp'
+          $cache=Join-Path $tempDir 'owo-updates'
+          $null=New-Item -ItemType Directory -Force $cache
+          $env:TMP=$tempDir
+          $env:TEMP=$tempDir
+          $oldCache=@('OwO-Agent-Setup-0.1.10-x64.exe','OwO-Agent-Setup-0.1.11-x64.exe')
+          $keep=@('OwO-Agent-Setup-0.1.12-x64.exe','OwO-Agent-Setup-0.1.12-x64.exe.part','manual.exe','OwO-Agent-Setup-0.1.0-x86.exe')
+          foreach($f in $oldCache+$keep){Set-Content -LiteralPath (Join-Path $cache $f) -Value 'fixture'}
+          Install-AndCheck $exe '0.1.11'
+          foreach($f in $oldCache){if(Test-Path -LiteralPath (Join-Path $cache $f)){throw "Managed installer was not removed on startup: $f"}}
+          foreach($f in $keep){if(-not(Test-Path -LiteralPath (Join-Path $cache $f))){throw "Startup incorrectly removed $f"}}
+          Write-Host 'Verified managed installer cleanup and preserved future/unrelated files'
+          if(-not(Test-Path -LiteralPath (Join-Path $app 'resources/config/hosted-work-policy.json'))){throw 'hosted policy missing'}
+          if($env:SCENARIO -eq 'upgrade-from-0.1.10' -and (Get-Content -LiteralPath $persist -Raw) -ne $marker){throw 'upgrade lost app data marker'}
+          "PASS $($env:SCENARIO): exact installer $($m.sha256); installed app launches and upgrade data marker persists when applicable."
 
-      - name: Stage sidecar, CLI launcher, IME gateway, and OwOBot runtime
-        working-directory: agent-sdk
-        env:
-          OWO_CI_MIN_FREE_GB: '2'
-          OWO_CI_MAX_USED_PERCENT: '92'
-        run: |
-          .\scripts\stage-desktop-sidecar.ps1 -Configuration release -NoBuild
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\scripts\stage-ime-gateway.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\scripts\stage-owobot.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install Electron dependencies and run unit tests
-        working-directory: agent-sdk/desktop/electron
-        run: |
-          npm ci
-          node --test tests/app-updater.test.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test ../web/tests/update-panel.test.mjs ../web/tests/ui-baseline-restore.test.mjs ../web/tests/model-routing.test.mjs ../web/tests/content-visualization.test.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Package Windows NSIS installer
-        working-directory: agent-sdk/desktop/electron
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: |
-          & .\node_modules\.bin\electron-builder.cmd --win --x64 --publish never --config electron-builder.yml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Verify bundled binaries and generate latest.json manifest
-        working-directory: agent-sdk
-        env:
-          RELEASE_NOTES: ${{ inputs.notes }}
-        run: |
-          $version = "${{ steps.meta.outputs.version }}"
-          $unpacked = Join-Path (Get-Location).Path "dist\electron\win-unpacked"
-          $vi = (Get-Item -LiteralPath (Join-Path $unpacked "OwO Agent.exe")).VersionInfo
-          Write-Host "Packaged EXE: ProductName=$($vi.ProductName) FileVersion=$($vi.FileVersion)"
-          if ($vi.FileVersion -ne $version) { throw "FileVersion $($vi.FileVersion) != $version" }
-          $outDir = Join-Path $env:RUNNER_TEMP "release-out"
-          python .\scripts\verify-windows-release.py --version $version --dist-dir "dist\electron" --out-dir $outDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Upload Windows release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: owo-agent-windows-v${{ steps.meta.outputs.version }}
-          path: ${{ runner.temp }}/release-out/*
-          retention-days: 30
-          if-no-files-found: error
