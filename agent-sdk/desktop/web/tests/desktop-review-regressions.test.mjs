@@ -240,10 +240,35 @@ test("reply footer shows measured tokens without requiring elapsed time or attac
   assert.match(children[0].children[1].textContent, /积分无可归属/);
   children.length = 0;
   context.attachTurnDuration(bubble, { model_calls: [{
-    ...stats.model_calls[0], succeeded: true, hosted_credit_receipt: { centi_credits: 4, cached_prompt_tokens: 12 },
+    ...stats.model_calls[0], request_id: "work-1", succeeded: true, hosted_credit_receipt: { centi_credits: 4, cached_prompt_tokens: 12 },
   }] });
   assert.match(children[0].children[0].textContent, /317 Tokens.*OwO 积分扣除 0\.04/);
   assert.match(children[0].children[1].textContent, /缓存 12/);
   assert.doesNotMatch(children[0].children[1].textContent, /积分无可归属/);
   assert.match(read("app-domain.js"), /if \(message.assistant_turn_usage\) attachTurnDuration\(bubble, message.assistant_turn_usage\)/);
+});
+
+test("turn credits sum every unique hosted call and never guess conflicting receipts", () => {
+  const context = {};
+  runInNewContext(read("core/completion-record.js"), context);
+  const receipt = context.OwoCompletionRecord.receiptFromTurnStats;
+  const call = (id, cents, cached, succeeded = true) => ({
+    model: "kimi-k3.1-pro", request_id: id, succeeded,
+    usage: { total_tokens: 10, prompt_tokens: 6, completion_tokens: 4 },
+    hosted_credit_receipt: { centi_credits: cents, cached_prompt_tokens: cached },
+  });
+  const total = receipt({ model_calls: [call("work-1", 4, 12), call("work-2", 6, 30), call("work-2", 6, 30)] });
+  assert.equal(total.centiCredits, 10);
+  assert.equal(total.cachedPromptTokens, 42);
+  assert.equal(total.calls, 2);
+  assert.equal(total.conflict, false);
+  // A failed call that already settled is real spend and must be counted.
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), call("work-2", 6, 30, false)] }).centiCredits, 10);
+  // Conflicting receipts for one request, or a receipt without a request id, are never summed.
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), call("work-1", 9, 12)] }).conflict, true);
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), { ...call("", 6, 30) }] }).conflict, true);
+  // A custom model has no hosted receipt: tokens only, no credit ledger entry.
+  const custom = receipt({ model_calls: [{ model: "personal", request_id: "local-1", usage: { total_tokens: 10 } }] });
+  assert.equal(custom.calls, 0);
+  assert.equal(custom.centiCredits, 0);
 });

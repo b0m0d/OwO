@@ -135,15 +135,26 @@ server's secret manager. Do not enable shared testing or a paid fallback. Do
 not reuse a production database, production sessions, or real workspaces.
 
 Sign into the QA service in a test build of the desktop app. In Work mode,
-select one of the three OwO-credit models and request a read-only lookup of a
-single fixture text file with one short final reply. Check both the tool call
-and tool-result continuation settle as distinct `work-<turn-id>-<index>`
-requests. Compare the turn receipts to the independent weekly/monthly ledger.
-Repeat for the other aliases, at most two calls per model; stop on an unknown
-outcome, missing usage, or rejection and inspect only sanitized status. Check
-the same task can be rejected by the local workspace policy without executing
-the tool. A passing mock or text-only request does not qualify as upstream
-tool support.
+select one of the three OwO-credit models and run the full acceptance task on
+an isolated fixture project: **read a file, modify a file, then run the
+project's test command**, with the real tool results feeding the next model
+request. A text-only answer or a model name in the reply does not qualify.
+Repeat independently for all three aliases.
+
+Per model, record: the ordered tool calls actually executed locally, the file
+diff, the test command and its real exit code, and each settled
+`work-<turn-id>-<index>` receipt. Compare the turn's summed receipts to the
+independent weekly/monthly ledger; the turn footer must show the same total.
+Verify a duplicate turn ID settles once, a custom/personal model records tokens
+with no credit change, and OwO quota exhaustion, upstream balance exhaustion,
+authentication failure, rate limiting and output truncation each surface as
+distinct sanitized errors. Stop on an unknown outcome or missing usage and
+inspect only sanitized status. Check the same task can be rejected by the local
+workspace policy without executing the tool. A passing mock, fixture transcript
+or read-only smoke does not qualify as upstream tool support.
+
+Mock/fixture tests and real-model acceptance are separate evidence classes and
+must be reported separately. Do not deploy from QA.
 
 The Work gateway accepts desktop bearer sessions only. It validates a bounded,
 nonstreaming OpenAI tool transcript, restricts upstream routing to the existing
@@ -151,4 +162,12 @@ three OwO aliases, and reserves/settles each call independently. Local tool
 execution and permission policies are unchanged; the gateway never executes
 tools. The desktop authorizes a short-lived, ordered per-turn grant, not the
 account bearer. Model/tool failures do not silently route to another model.
+
+Per-model single-reply output, context window and whole-task token budget are
+declared in `agent-sdk/config/hosted-work-policy.json`, the single source read
+by the desktop shell, the account service and the Rust Work provider. The
+account service rejects any `max_completion_tokens` above the model's hard cap
+and reserves against that same value. A turn is limited to
+`max_calls_per_turn` ordered grants; reaching it or the task token budget stops
+at a recoverable checkpoint rather than reporting completion.
 Sign out after QA and turn off the isolated service.

@@ -1,20 +1,40 @@
+use async_trait::async_trait;
+use owo_agent_core::gateway::{
+    budget_violation, parse_usage_value, ChatMessage, ModelCallMetadata, ModelOutput,
+    ModelProvider, ObservedModelOutput, StreamChunk, TokenUsage, ToolCall,
+};
+use owo_agent_core::tools::ToolSpec;
+use owo_agent_protocol::{HostedCreditReceipt, ModelRequestMetricV1, ModelTokenUsageV1};
+use serde::Deserialize;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-
-use async_trait::async_trait;
-use owo_agent_core::gateway::{
-    parse_usage_value, ChatMessage, ModelCallMetadata, ModelOutput, ModelProvider,
-    ObservedModelOutput, StreamChunk, TokenUsage, ToolCall,
-};
-use owo_agent_core::tools::ToolSpec;
-use owo_agent_protocol::{HostedCreditReceipt, ModelRequestMetricV1, ModelTokenUsageV1};
-use serde_json::{json, Value};
-
 const MAX_BODY: usize = 128 * 1024;
 const MAX_RESPONSE: usize = 128 * 1024;
-const MAX_CALLS: usize = 12;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(super) struct WorkPolicy {
+    pub output_tokens: usize,
+    pub context_tokens: usize,
+    pub task_token_budget: u64,
+}
+
+#[derive(Deserialize)]
+struct PolicyFile {
+    max_calls_per_turn: usize,
+    request_timeout_seconds: u64,
+    models: BTreeMap<String, WorkPolicy>,
+}
+
+fn policies() -> &'static PolicyFile {
+    static POLICIES: std::sync::OnceLock<PolicyFile> = std::sync::OnceLock::new();
+    POLICIES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../../config/hosted-work-policy.json"))
+            .expect("valid embedded hosted Work policy")
+    })
+}
 
 struct Settlement {
     usage: TokenUsage,
@@ -27,6 +47,7 @@ pub(super) struct HostedWork {
     model: String,
     grant: String,
     turn_id: String,
+    policy: WorkPolicy,
     sequence: AtomicUsize,
     settled: Mutex<BTreeMap<String, Settlement>>,
 }
@@ -34,6 +55,7 @@ pub(super) struct HostedWork {
 impl HostedWork {
     pub(super) fn new(model: &str, grant: &str, turn_id: &str) -> Result<Self, String> {
         if !super::hosted::allowed_model(model)
+            || !policies().models.contains_key(model)
             || grant.len() != 64
             || !grant.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
@@ -47,7 +69,9 @@ impl HostedWork {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(50))
+            // Outlast the desktop bridge's own deadline so a late sanitized reply
+            // is observed instead of racing an unknown-outcome timeout.
+            .timeout(Duration::from_secs(policies().request_timeout_seconds + 15))
             .build()
             .map_err(|_| "hosted_bridge_unavailable")?;
         Ok(Self {
@@ -56,9 +80,14 @@ impl HostedWork {
             model: model.into(),
             grant: grant.into(),
             turn_id: turn_id.into(),
+            policy: policies().models[model],
             sequence: AtomicUsize::new(0),
             settled: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    pub(super) fn policy(&self) -> WorkPolicy {
+        self.policy
     }
 
     pub(super) fn annotate_metrics(&self, metrics: &mut Vec<ModelRequestMetricV1>) {
@@ -102,10 +131,19 @@ impl HostedWork {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
     ) -> Result<ObservedModelOutput, String> {
-        let body = request_body(&self.model, messages, tools)?;
+        let body = request_body(&self.model, self.policy.output_tokens, messages, tools)?;
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        if sequence > MAX_CALLS {
+        if sequence > policies().max_calls_per_turn {
             return Err("hosted_work_call_limit".into());
+        }
+        if let Some(error) = budget_violation(
+            &self.usage_snapshot(),
+            Some(self.policy.task_token_budget),
+            None,
+            0.0,
+            0.0,
+        ) {
+            return Err(error);
         }
         let event_id = format!("{}-{sequence}", self.turn_id);
         let request_id = format!("work-{event_id}");
@@ -147,6 +185,9 @@ impl HostedWork {
                 | "quota_exceeded"
                 | "try_later"
                 | "upstream_rejected"
+                | "upstream_balance_insufficient"
+                | "upstream_authentication_failed"
+                | "upstream_rate_limited"
                 | "upstream_unavailable"
                 | "provider_usage_invalid"
                 | "settlement_failed"
@@ -259,6 +300,7 @@ fn parse_output(value: &Value, tools: &[ToolSpec]) -> Result<ModelOutput, String
 
 fn request_body(
     model: &str,
+    output_tokens: usize,
     messages: &[ChatMessage],
     tools: &[ToolSpec],
 ) -> Result<String, String> {
@@ -276,6 +318,7 @@ fn request_body(
     let encode = |messages: &[Value]| {
         json!({
             "model": model, "messages": messages, "tools": tools, "stream": false,
+            "max_completion_tokens": output_tokens,
         })
         .to_string()
     };
@@ -307,15 +350,23 @@ fn request_body(
             return Ok(body);
         }
     }
-    // Preserve the initial system prompt and the complete current tool loop.
-    // Only whole previous user turns may be dropped to fit the wire budget.
-    let system = wire.first().filter(|m| m["role"] == "system").cloned();
+    // Preserve the initial system prompt and original user goal. Older messages
+    // must have a structured handoff; silently dropping user turns is not allowed.
+    let mut start = if wire.first().is_some_and(|m| m["role"] == "system") {
+        1
+    } else {
+        0
+    };
+    if wire.get(start).is_some_and(|m| m["role"] == "user") {
+        start += 1;
+    }
+    let head = &wire[..start];
     for start in users.into_iter().skip(1) {
-        if wire.len() - start + usize::from(system.is_some()) > 256 {
+        if head.len() + wire.len() - start > 256 {
             continue;
         }
         let mut selected = Vec::new();
-        selected.extend(system.clone());
+        selected.extend_from_slice(head);
         selected.extend_from_slice(&wire[start..]);
         let body = encode(&selected);
         if body.len() <= MAX_BODY {
@@ -328,7 +379,7 @@ fn request_body(
 #[async_trait]
 impl ModelProvider for HostedWork {
     fn supports_auxiliary_requests(&self) -> bool {
-        false
+        true
     }
 
     async fn complete(
@@ -390,30 +441,42 @@ mod tests {
             ChatMessage::tool("local_1".into(), "sample text".into()),
         ];
         let wire: Value =
-            serde_json::from_str(&request_body("kimi-k3.1-pro", &messages, &[]).unwrap()).unwrap();
+            serde_json::from_str(&request_body("kimi-k3.1-pro", 16_384, &messages, &[]).unwrap())
+                .unwrap();
         assert_eq!(
             wire["messages"][2]["tool_calls"][0]["function"]["arguments"],
             r#"{"path":"README.md"}"#
         );
         assert_eq!(wire["messages"][3]["tool_call_id"], "local_1");
+        assert_eq!(wire["max_completion_tokens"], 16_384);
         assert!(wire["messages"][1].get("input").is_none());
     }
 
     #[test]
-    fn work_limits_context_without_cutting_the_current_exchange() {
+    fn work_keeps_the_original_goal_when_a_long_history_must_be_trimmed() {
         let messages = [
             ChatMessage::system("system".into()),
-            ChatMessage::user("x".repeat(MAX_BODY)),
+            ChatMessage::user("goal".into()),
             ChatMessage::assistant_text("old".into()),
+            ChatMessage::user("x".repeat(MAX_BODY)),
+            ChatMessage::assistant_text("new".into()),
             ChatMessage::user("read".into()),
         ];
         let wire: Value =
-            serde_json::from_str(&request_body("kimi-k3.1-pro", &messages, &[]).unwrap()).unwrap();
-        assert_eq!(wire["messages"].as_array().unwrap().len(), 2);
+            serde_json::from_str(&request_body("kimi-k3.1-pro", 16_384, &messages, &[]).unwrap())
+                .unwrap();
+        assert_eq!(wire["messages"].as_array().unwrap().len(), 3);
         assert_eq!(wire["messages"][0]["content"], "system");
-        assert_eq!(wire["messages"][1]["content"], "read");
+        assert_eq!(wire["messages"][1]["content"], "goal");
+        assert_eq!(wire["messages"][2]["content"], "read");
+        // The goal itself is never dropped to make room: an oversized goal is a
+        // visible stop, not a silent rewrite of what the user asked for.
+        let oversized = [
+            ChatMessage::system("system".into()),
+            ChatMessage::user("x".repeat(MAX_BODY)),
+        ];
         assert_eq!(
-            request_body("kimi-k3.1-pro", &messages[..2], &[]).unwrap_err(),
+            request_body("kimi-k3.1-pro", 16_384, &oversized, &[]).unwrap_err(),
             "hosted_work_context_too_large"
         );
     }

@@ -1706,7 +1706,12 @@ ipcMain.handle("account:sign-out", () => desktopAccount.signOut());
 ipcMain.handle("account:usage-summary", (_event, days) => desktopAccount.usageSummary(days));
 ipcMain.handle("account:hosted-chat-grant", async (_event, model, eventId) => (await hostedChatBridge)?.grant(model, eventId) ?? null);
 ipcMain.handle("account:hosted-work-availability", () => desktopAccount.hostedWorkAvailability());
-ipcMain.handle("account:hosted-work-grant", async (_event, model, eventId) => (await hostedChatBridge)?.grant(model, eventId, true) ?? null);
+ipcMain.handle("account:hosted-work-grant", async (_event, model, eventId) => {
+  if (await desktopAccount.hostedWorkAvailability() !== true) return null;
+  const result = await modelVault().migrateLegacyBuiltIns(syncModelCredentials);
+  if (result.migratedIds.includes(model)) writeConfig({ ...readConfig(), homeModel: "owo-hosted:" + model });
+  return (await hostedChatBridge)?.grant(model, eventId, true) ?? null;
+});
 ipcMain.handle("account:start-trial", () => desktopAccount.startTrial());
 ipcMain.handle("account:take-trial-prompt", () => desktopAccount.takeTrialPrompt());
 

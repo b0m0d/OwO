@@ -530,12 +530,27 @@ pub(crate) async fn turn(
             )
         }
 
-        (_, Some(provider)) => Arc::new(
-            state
+        (_, Some(provider)) => {
+            let agent = state
                 .agent
                 .with_turn_provider(provider)
-                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?,
-        ),
+                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if let Some(hosted_work) = &hosted_work {
+                let policy = hosted_work.policy();
+                Arc::new(agent.configure_turn(|config| {
+                    config.max_output_tokens = Some(policy.output_tokens);
+                    config.token_budget = policy.context_tokens;
+                    config.usage_token_budget = Some(policy.task_token_budget);
+                    config.compaction_v2 = true;
+                    config.compaction_enabled = true;
+                    config.strict_context_handoff = true;
+                    config.context_trim = true;
+                    config.age_command_outputs = true;
+                }))
+            } else {
+                Arc::new(agent)
+            }
+        }
         (_, None) => Arc::clone(&state.agent),
     };
     let store = Arc::clone(&state.store);

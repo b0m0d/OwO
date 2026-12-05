@@ -696,6 +696,10 @@ function friendlyError(error, options = {}) {
     ["unsupported_hosted_work_request", "托管模型不支持这次工作请求的上下文或工具。没有调用其他模型。"],
     ["active_trial_required", "OwO 内置模型需要开通 Pro 试用。请在「用量与计费」中开通后重试。"],
     ["quota_exceeded", "OwO 积分额度不足，请在「用量与计费」查看周额度和月额度。"],
+    ["upstream_balance_insufficient", "托管模型上游余额不足，未执行本次工具指令，也未切换到其他模型。请联系 OwO 服务方处理。"],
+    ["upstream_authentication_failed", "托管模型上游认证失败，未切换到其他模型。请联系 OwO 服务方处理。"],
+    ["upstream_rate_limited", "托管模型上游请求过于频繁，请稍后继续当前会话。"],
+    ["upstream_rejected", "托管模型上游拒绝了本次请求，未切换到其他模型。"],
     ["hosted_request_too_large", "这条消息超出 OwO 托管聊天的长度限制，请缩短后再发。"],
     ["hosted_desktop_restart_required", "请重启 OwO 桌面端以连接内置模型。"],
     ["hosted_outcome_unknown", "未收到扣费回执。请先查看「用量与计费」，不要直接重发。"],
@@ -1731,10 +1735,12 @@ function attachTurnDuration(node, stats) {
   const footer = document.createElement("details");
   footer.className = "turn-duration";
   const summary = document.createElement("summary");
-  const receipt = stats.model_calls?.find(call => call.succeeded
-    && Number.isSafeInteger(call.hosted_credit_receipt?.centi_credits)
-    && call.hosted_credit_receipt.centi_credits >= 0)?.hosted_credit_receipt;
-  const creditText = receipt ? "OwO 积分扣除 " + (receipt.centi_credits / 100).toFixed(2) : "";
+  const receipt = record.receiptFromTurnStats(stats);
+  const creditText = receipt.calls
+    ? "OwO 积分扣除 " + (receipt.centiCredits / 100).toFixed(2)
+      + (receipt.calls > 1 ? `（${receipt.calls} 次调用合计）` : "")
+      + (receipt.conflict ? " · 部分回执冲突未计入" : "")
+    : receipt.conflict ? "OwO 积分回执冲突，无法确认合计" : "";
   summary.textContent = [usage.text, creditText, duration && "耗时 " + duration].filter(Boolean).join(" · ");
   const body = document.createElement("div");
   body.className = "turn-duration-facts";
@@ -1742,9 +1748,8 @@ function attachTurnDuration(node, stats) {
   const facts = [
     lastExecutionModel,
     usage.known ? "输入 " + tokenCount(usage.input) + " · 输出 " + tokenCount(usage.output) : "",
-    receipt && Number.isSafeInteger(receipt.cached_prompt_tokens)
-      ? "缓存 " + tokenCount(receipt.cached_prompt_tokens) : "缓存 Token 未单独上报",
-    receipt ? "" : "OwO 积分无可归属的扣费回执",
+    receipt.calls ? "缓存 " + tokenCount(receipt.cachedPromptTokens) : "缓存 Token 未单独上报",
+    !receipt.calls && !receipt.conflict ? "OwO 积分无可归属的扣费回执" : "",
   ];
   body.textContent = facts.filter(Boolean).join(" · ");
   footer.append(summary, body);

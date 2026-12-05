@@ -2,10 +2,17 @@
 
 const { createServer } = require("node:http");
 const { randomBytes } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const policyPath = [path.join(__dirname, "../../../../config/hosted-work-policy.json"),
+  process.resourcesPath && path.join(process.resourcesPath, "config/hosted-work-policy.json")]
+  .filter(Boolean).find(file => fs.existsSync(file));
+if (!policyPath) throw new Error("hosted_work_policy_missing");
+const policy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
+const MAX_WORK_CALLS = policy.max_calls_per_turn;
 
 const LIMIT = 4096;
 const WORK_LIMIT = 128 * 1024;
-const MAX_WORK_CALLS = 12;
 const MODELS = new Set(["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"]);
 const EVENT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -65,8 +72,8 @@ async function startHostedChatBridge(account) {
       reply(res, 502, { error: "hosted_outcome_unknown" });
     }
   });
-  server.requestTimeout = 10_000;
-  server.headersTimeout = 5_000;
+  server.requestTimeout = policy.request_timeout_seconds * 1000;
+  server.headersTimeout = 15_000;
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
@@ -86,7 +93,7 @@ async function startHostedChatBridge(account) {
       // Keep an individual grant bound to just one model and account revision.
       // Work requests are limited to ordered call IDs; neither IPC nor the core holds an account token.
       grants.set(nonce, { model, eventId, work, nextCall: 1, token: account.session?.token,
-        revision: account.revision, expires: now + (work ? 10 * 60_000 : 30_000) });
+        revision: account.revision, expires: now + (work ? 60 * 60_000 : 30_000) });
       return nonce;
     },
     close: () => server.close(),
