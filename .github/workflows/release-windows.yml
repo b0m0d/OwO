@@ -49,6 +49,12 @@ jobs:
             if(-not(Test-Path -LiteralPath (Join-Path $app 'resources/app.asar'))){throw 'missing application sources'}
             $p=Start-Process -FilePath $bin -ArgumentList '--disable-gpu' -PassThru -WindowStyle Hidden
             if($p.WaitForExit(6000)){throw "installed app $Version exited before its smoke window (exit $($p.ExitCode))"}
+            if($Version -eq [version]'0.1.11'){
+              $waitUntil=(Get-Date).AddSeconds(25)
+              while((Get-Date) -lt $waitUntil -and (Test-Path -LiteralPath (Join-Path $env:TEMP 'owo-updates/OwO-Agent-Setup-0.1.11-x64.exe'))){
+                if($p.WaitForExit(500)){throw "installed app failed to reach its visible window: $($p.ExitCode)"}
+              }
+            }
             Stop-Process -Id $p.Id
             Get-Process -Name 'OwO Agent','owo-agent' -ErrorAction SilentlyContinue | Stop-Process -ErrorAction SilentlyContinue
           }
@@ -78,5 +84,6 @@ jobs:
           if(-not(Test-Path -LiteralPath (Join-Path $app 'resources/config/hosted-work-policy.json'))){throw 'hosted policy missing'}
           if($env:SCENARIO -eq 'upgrade-from-0.1.10' -and (Get-Content -LiteralPath $persist -Raw) -ne $marker){throw 'upgrade lost app data marker'}
           "PASS $($env:SCENARIO): exact installer $($m.sha256); installed app launches and upgrade data marker persists when applicable."
+
 
 
