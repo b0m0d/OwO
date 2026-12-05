@@ -1633,17 +1633,21 @@ async function prepareHistoryReplay(sessionId, message, isCurrent, historyKeep) 
   };
   const replay = await window.OwoHistoryInput.prepare(message, {sessionId, capabilities, get: path => api(path),
     download: (path, options) => window.OwoApi.download(path, options), isCurrent: sameInput});
-  if (capabilities?.constraints?.model_input_preflight === true) {
+  if (!requestedModel?.startsWith("owo-hosted:") && capabilities?.constraints?.model_input_preflight === true) {
     await preflightModelInput(sessionId, replay.attachments, modelConnection, requestedModel, historyKeep, sameInput);
   }
   if (!sameInput()) throw new Error("会话或模型已变化，未回退或重发");
   return replay;
 }
 
+function isImageAttachment(item) {
+  return item.content_part ? item.content_part.type === "image"
+    : /^image\//i.test(item.mime || "") || /\.(png|jpe?g|webp|gif)$/i.test(item.name || "");
+}
+
 async function preflightModelInput(sessionId, attachments, modelConnection, requestedModel, historyKeep, isCurrent) {
-  const input = window.OwoAttachmentUpload.turnInput(attachments);
-  const hasImages = input.content_parts.some(part => part.type === "image")
-    || attachments.some(item => !item.content_part && (/^image\//i.test(item.mime || "") || /\.(png|jpe?g|webp|gif)$/i.test(item.name || "")));
+  window.OwoAttachmentUpload.turnInput(attachments);
+  const hasImages = attachments.some(isImageAttachment);
   if (!isCurrent()) throw new Error("会话或输入已变化，未回退或发送");
   const result = await api("/input/preflight", {method:"POST", body:JSON.stringify({
     has_images:hasImages,
@@ -2412,8 +2416,8 @@ async function sendPrompt(queued = null) {
   const hostedModel = hostedGrant
     ? composerModelCatalog().entries.find(entry => entry.id === requestedModel)?.hosted : null;
   const useHostedModel = Boolean(hostedModel);
-  if (chatMode && useHostedModel && submittedAttachments.length) {
-    showToast("OwO 托管模型目前只支持文字聊天。请移除附件，或选择支持附件的自定义模型。", "error");
+  if (chatMode && useHostedModel && submittedAttachments.some(item => !isImageAttachment(item))) {
+    showToast("OwO 托管聊天支持图片附件。请移除其他类型的附件后再发送。", "error");
     return;
   }
   // Keep the draft on locally detectable oversize. The core checks exact JSON bytes.
@@ -2441,7 +2445,10 @@ async function sendPrompt(queued = null) {
     if (!sameSelection() || !sameDraft()) { changedDraft(); return; }
     state.capabilities = capabilities;
     if (capabilities?.constraints?.scoped_turn_cancellation !== true) throw new Error("当前核心不支持按回合停止，请更新核心；本次未发送");
-    if (!chatMode && useHostedModel && capabilities?.constraints?.hosted_work !== true) {
+    if (useHostedModel && (
+      (!chatMode && capabilities?.constraints?.hosted_work !== true) ||
+      (submittedAttachments.some(isImageAttachment) && capabilities?.constraints?.hosted_image_input !== true)
+    )) {
       throw new Error("hosted_desktop_restart_required");
     }
     if (modelConnection) {
@@ -2467,9 +2474,6 @@ async function sendPrompt(queued = null) {
     const message = friendlyError(error);
     showToast(message, "error");
     addMessage("system", `本次未发送：${message}`);
-    if (`${message} ${String(error?.message || error)}`.includes("input/image_capability_unknown")) {
-      addMessage("system", "图片能力尚未声明：请在「设置 → 模型」选择当前端点/模型的图片输入能力并保存；声明不等于实测。");
-    }
     return;
   }
   // 无会话时**自动新建**再发，而不是甩一句"请先新建或选择一个会话"。

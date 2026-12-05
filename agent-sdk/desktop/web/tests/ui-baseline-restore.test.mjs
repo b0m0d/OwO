@@ -26,6 +26,7 @@ const CODE_SIDEBAR_PREFIX_HASH = "ff928b316582c870e82a8c3d1c067a20c9056d6aaf854a
 // 这些哈希都对应同一套冻结结构/样式：后者只多了 2026-11-02 的 logo 与
 // UI 精修增量（单独 CSS 文件、不改主结构）。哈希是回退保险，不是禁止增量。
 const ALLOWED_PREFIX_HASHES = new Set([
+  "1785eaefc61cdb7eb63a16805adea2f71c13f8ca89a56e5f5317d8b91b11f0b6", // Image capability settings copy only.
   "d1a8fd5de18ccbcbe011bd44f023495c1748504351c8f55b99e3a54484e940a2", // 手机控制设置，不改变欢迎页或输入框。
   "7c603707322a118aebd6aaa26747420f5a0f18f0f868dae3bd805eadf21a4780", // 用量设置改为 7/30 天并说明本机数据来源。
   "5819e36c42ca0f20335cf2207f4b5b300f10ca6ec79d535d85e4ed04fc67da99", // 用量区的试用按钮使用固定 ID。

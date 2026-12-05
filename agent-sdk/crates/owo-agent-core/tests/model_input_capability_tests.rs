@@ -175,13 +175,12 @@ fn entrypoints(format: &str) -> Vec<usize> {
         .collect()
 }
 #[tokio::test]
-async fn unknown_unsupported_and_stale_bindings_send_zero_network_requests() {
+async fn unsupported_and_stale_bindings_send_zero_network_requests() {
     for format in ["openai", "anthropic"] {
         let peer = Peer::new().await;
         let mut stale = peer.binding(format, true);
         stale["model"] = json!("previous-model");
         let mut states = vec![
-            (None, "image_capability_unknown"),
             (Some(peer.binding(format, false)), "image_not_supported"),
             (Some(stale), "capability_binding_mismatch"),
         ];
@@ -215,12 +214,10 @@ async fn unknown_unsupported_and_stale_bindings_send_zero_network_requests() {
     }
 }
 #[tokio::test]
-async fn explicit_support_transmits_historical_images_through_every_native_entrypoint() {
+async fn default_support_transmits_historical_images_through_every_native_entrypoint() {
     for format in ["openai", "anthropic"] {
         let peer = Peer::new().await;
-        let provider =
-            custom_model_provider(&peer.connection(format, Some(peer.binding(format, true))))
-                .unwrap();
+        let provider = custom_model_provider(&peer.connection(format, None)).unwrap();
         for kind in entrypoints(format) {
             invoke(provider.as_ref(), kind, Some(" default "), &images())
                 .await
@@ -393,11 +390,19 @@ impl Drop for RestoreEnv {
     }
 }
 #[tokio::test]
-async fn host_declarations_apply_to_exact_connections_and_clear_without_granting_other_workers() {
+async fn host_denials_apply_to_exact_connections_and_can_be_cleared() {
     if std::env::var_os("OWO_INPUT_CAPABILITY_TEST_CHILD").is_none() {
-        let output=std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact","host_declarations_apply_to_exact_connections_and_clear_without_granting_other_workers","--test-threads=1","--nocapture"])
-            .env("OWO_INPUT_CAPABILITY_TEST_CHILD","1").env(INPUT_CAPABILITIES_ENV,"[]").output().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "host_denials_apply_to_exact_connections_and_can_be_cleared",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("OWO_INPUT_CAPABILITY_TEST_CHILD", "1")
+            .env(INPUT_CAPABILITIES_ENV, "[]")
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -408,31 +413,31 @@ async fn host_declarations_apply_to_exact_connections_and_clear_without_granting
     let _restore = RestoreEnv(std::env::var_os(INPUT_CAPABILITIES_ENV));
     let peer = Peer::new().await;
     let bindings: Vec<ModelInputCapabilityBinding> =
-        serde_json::from_value(json!([peer.binding("openai", true)])).unwrap();
+        serde_json::from_value(json!([peer.binding("openai", false)])).unwrap();
     let settings = owo_agent_core::Settings {
         model_input_capabilities: Some(bindings),
         ..Default::default()
     };
     settings.apply_model_input_capabilities_env();
     let provider = custom_model_provider(&peer.connection("openai", None)).unwrap();
-    invoke(provider.as_ref(), 0, None, &images()).await.unwrap();
-    assert!(
-        invoke(provider.as_ref(), 0, Some("other-worker"), &images())
-            .await
-            .unwrap_err()
-            .contains("image_capability_unknown")
-    );
+    assert!(invoke(provider.as_ref(), 0, None, &images())
+        .await
+        .unwrap_err()
+        .contains("image_not_supported"));
+    assert_eq!(peer.hits.load(Ordering::SeqCst), 0);
+    invoke(provider.as_ref(), 0, Some("other-worker"), &images())
+        .await
+        .unwrap();
+    assert_eq!(peer.hits.load(Ordering::SeqCst), 1);
     let settings = owo_agent_core::Settings {
         model_input_capabilities: Some(vec![]),
         ..Default::default()
     };
     settings.apply_model_input_capabilities_env();
-    assert!(invoke(provider.as_ref(), 0, None, &images())
-        .await
-        .unwrap_err()
-        .contains("image_capability_unknown"));
-    // A settings file that omits declarations inherits a host-injected binding
-    // instead of clearing it; an explicit empty list above is the denial path.
+    invoke(provider.as_ref(), 0, None, &images()).await.unwrap();
+    assert_eq!(peer.hits.load(Ordering::SeqCst), 2);
+    // Omitting declarations inherits an existing host binding.
+    // An explicit empty list clears the custom denial.
     let host_binding: ModelInputCapabilityBinding =
         serde_json::from_value(peer.binding("openai", true)).unwrap();
     std::env::set_var(INPUT_CAPABILITIES_ENV, json!([host_binding]).to_string());
@@ -453,7 +458,7 @@ async fn host_declarations_apply_to_exact_connections_and_clear_without_granting
     }
     std::env::set_var(INPUT_CAPABILITIES_ENV, "中".repeat(9000));
     assert!(input_capability_bindings_from_env().is_err());
-    assert_eq!(peer.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(peer.hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -479,8 +484,9 @@ async fn concurrent_default_model_updates_never_retarget_admitted_images() {
         return;
     }
     let peer = Peer::new().await;
-    let binding: ModelInputCapabilityBinding =
-        serde_json::from_value(peer.binding("openai", true)).unwrap();
+    let mut binding: ModelInputCapabilityBinding =
+        serde_json::from_value(peer.binding("openai", false)).unwrap();
+    binding.model = "denied-text-model".into();
     owo_agent_core::Settings {
         model_input_capabilities: Some(vec![binding]),
         ..Default::default()
@@ -499,7 +505,7 @@ async fn concurrent_default_model_updates_never_retarget_admitted_images() {
     let ended = stop.clone();
     let writer = std::thread::spawn(move || {
         while !ended.load(Ordering::Acquire) {
-            for model in ["selected-model", "undeclared-text-model"] {
+            for model in ["selected-model", "denied-text-model"] {
                 std::env::set_var("OPENAI_MODEL", model);
                 std::thread::sleep(std::time::Duration::from_micros(200));
             }
@@ -508,7 +514,7 @@ async fn concurrent_default_model_updates_never_retarget_admitted_images() {
     let mut unexpected = None;
     for kind in (0..80).map(|i| i % 6) {
         if let Err(error) = invoke(&provider, kind, None, &images()).await {
-            if !error.starts_with("input/image_capability_unknown") {
+            if !error.starts_with("input/image_not_supported") {
                 unexpected = Some(error);
                 break;
             }
@@ -585,13 +591,10 @@ async fn native_preflight_matches_send_admission_without_network_or_breaker_chan
                 .is_ok());
             let result = provider.validate_image_input(None, true);
             match support {
-                Some(true) => assert!(result.is_ok()),
+                None | Some(true) => assert!(result.is_ok()),
                 Some(false) => {
                     assert!(result.unwrap_err().starts_with("input/image_not_supported"))
                 }
-                None => assert!(result
-                    .unwrap_err()
-                    .starts_with("input/image_capability_unknown")),
             }
             if support.is_some() {
                 assert!(provider

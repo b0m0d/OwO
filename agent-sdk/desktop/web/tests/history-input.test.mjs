@@ -40,8 +40,8 @@ test("an older failure card retains its own input when a later turn replaces the
 });
 
 test("image admission refuses edit before rewind and preserves existing conversation and draft",async()=>{
- const f=await make(),h=await harness(f,{constraints:{model_input_preflight:true},preflightError:"input/image_capability_unknown"});
- await assert.rejects(h.context.replay("a",2,"edited",f.message),/image_capability_unknown/);
+ const f=await make(),h=await harness(f,{constraints:{model_input_preflight:true},preflightError:"input/image_not_supported"});
+ await assert.rejects(h.context.replay("a",2,"edited",f.message),/image_not_supported/);
  assert.equal(h.prompt.value,"existing draft");assert(!h.events.some(e=>String(e[0]).endsWith("/rewind")||e[0]==="send"));
  const request=JSON.parse(h.events.find(e=>e[0]==="/input/preflight")[1].body);
  assert.deepEqual(request,{has_images:true,session_id:"a",history_keep:2});

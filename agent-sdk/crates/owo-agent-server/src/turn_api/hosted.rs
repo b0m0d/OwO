@@ -155,13 +155,28 @@ impl HostedChat {
     }
 }
 
+pub(super) fn body_fits(messages: &[Value], bytes: usize, text_limit: usize) -> bool {
+    if bytes > super::hosted_work::max_multimodal_request_bytes() {
+        return false;
+    }
+    let image_bytes = messages
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter_map(|part| part.pointer("/image_url/url").and_then(Value::as_str))
+        .map(str::len)
+        .sum::<usize>();
+    bytes.saturating_sub(image_bytes) <= text_limit
+}
+
 fn request_body(model: &str, messages: &[ChatMessage]) -> Result<String, String> {
     let wire = |message: &ChatMessage| {
-        message
+        let has_text = message
             .content
             .as_deref()
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| json!({ "role": message.role, "content": text }))
+            .is_some_and(|text| !text.trim().is_empty());
+        (has_text || !message.images.is_empty())
+            .then(|| json!({ "role": message.role, "content": message.openai_content() }))
     };
     let Some((last, history)) = messages.split_last() else {
         return Err("hosted_text_only".into());
@@ -186,13 +201,13 @@ fn request_body(model: &str, messages: &[ChatMessage]) -> Result<String, String>
         .to_string()
     };
     let mut selected = vec![user];
-    if encode(&selected).len() > LIMIT {
+    if !body_fits(&selected, encode(&selected).len(), LIMIT) {
         return Err("hosted_request_too_large".into());
     }
     if let Some(system) = system {
         let mut candidate = selected.clone();
         candidate.insert(0, system);
-        if encode(&candidate).len() <= LIMIT {
+        if body_fits(&candidate, encode(&candidate).len(), LIMIT) {
             selected = candidate;
         }
     }
@@ -210,7 +225,7 @@ fn request_body(model: &str, messages: &[ChatMessage]) -> Result<String, String>
         };
         let mut candidate = selected.clone();
         candidate.splice(insert_at..insert_at, [user, assistant]);
-        if encode(&candidate).len() > LIMIT {
+        if !body_fits(&candidate, encode(&candidate).len(), LIMIT) {
             break;
         }
         selected = candidate;
@@ -220,6 +235,10 @@ fn request_body(model: &str, messages: &[ChatMessage]) -> Result<String, String>
 
 #[async_trait]
 impl ModelProvider for HostedChat {
+    fn validate_image_input(&self, _model: Option<&str>, _has_images: bool) -> Result<(), String> {
+        Ok(())
+    }
+
     fn supports_tools(&self) -> bool {
         false
     }
@@ -284,6 +303,34 @@ mod tests {
         assert_eq!(messages.last().unwrap()["content"], "当前消息");
         assert_eq!((messages.len() - 2) % 2, 0);
         assert!(messages.len() <= MAX_MESSAGES);
+    }
+
+    #[test]
+    fn hosted_chat_sends_image_only_turns_and_keeps_images_in_recent_history() {
+        let image = owo_agent_core::MessageImage {
+            url: format!("data:image/png;base64,{}", "AAAA".repeat(LIMIT)),
+        };
+        let prompt = ChatMessage::user_with_images(String::new(), vec![image.clone()]);
+        let photo = request_body("kimi-k3.1-pro", std::slice::from_ref(&prompt)).unwrap();
+        assert!(photo.len() > LIMIT);
+        let wire: Value = serde_json::from_str(&photo).unwrap();
+        assert_eq!(
+            wire["messages"][0]["content"][0]["image_url"]["url"],
+            image.url.as_str()
+        );
+
+        let history = [
+            prompt,
+            ChatMessage::assistant_text("Seen".into()),
+            ChatMessage::user("Describe it".into()),
+        ];
+        let wire: Value =
+            serde_json::from_str(&request_body("kimi-k3.1-pro", &history).unwrap()).unwrap();
+        assert_eq!(
+            wire["messages"][0]["content"][0]["image_url"]["url"],
+            image.url.as_str()
+        );
+        assert_eq!(wire["messages"][2]["content"], "Describe it");
     }
 
     #[test]

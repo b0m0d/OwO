@@ -89,10 +89,12 @@ another upstream.
 
 Authenticate with a desktop bearer or a same-origin browser session from the
 pilot account, with an active Pro trial. Send a unique `Idempotency-Key`
-(16–96 letters, digits, underscores or hyphens), the OwO model ID, and
-`messages` (text only, up to eight messages in a 4 KiB JSON request),
-optionally `max_completion_tokens` (1–512). This is a nonstreaming trial
-endpoint; existing desktop preset routing is not switched automatically.
+(16–96 letters, digits, underscores or hyphens) and the OwO model ID. Send up
+to eight messages, with a 4 KiB limit on JSON excluding inline image data URLs.
+User messages can contain text and inline PNG, JPEG, WebP or GIF images in
+OpenAI `image_url` content parts. Image requests are bounded by
+`max_multimodal_request_bytes` in `agent-sdk/config/hosted-work-policy.json`.
+The endpoint returns a nonstreaming response.
 
 The endpoint reserves weekly and monthly quota before contacting Ark,
 reconciles the reported usage before returning the reply, and returns
@@ -158,7 +160,8 @@ must be reported separately. Do not deploy from QA.
 
 The Work gateway accepts desktop bearer sessions only. It validates a bounded,
 nonstreaming OpenAI tool transcript, restricts upstream routing to the existing
-three OwO aliases, and reserves/settles each call independently. Local tool
+three OwO aliases, and reserves/settles each call independently. User messages
+can include the same inline images as Chat within the shared size limit. Local tool
 execution and permission policies are unchanged; the gateway never executes
 tools. The desktop authorizes a short-lived, ordered per-turn grant, not the
 account bearer. Model/tool failures do not silently route to another model.

@@ -24,6 +24,7 @@ pub(super) struct WorkPolicy {
 #[derive(Deserialize)]
 struct PolicyFile {
     max_calls_per_turn: usize,
+    max_multimodal_request_bytes: usize,
     request_timeout_seconds: u64,
     models: BTreeMap<String, WorkPolicy>,
 }
@@ -34,6 +35,10 @@ fn policies() -> &'static PolicyFile {
         serde_json::from_str(include_str!("../../../../config/hosted-work-policy.json"))
             .expect("valid embedded hosted Work policy")
     })
+}
+
+pub(super) fn max_multimodal_request_bytes() -> usize {
+    policies().max_multimodal_request_bytes
 }
 
 struct Settlement {
@@ -305,9 +310,6 @@ fn request_body(
     messages: &[ChatMessage],
     tools: &[ToolSpec],
 ) -> Result<String, String> {
-    if messages.iter().any(|message| !message.images.is_empty()) {
-        return Err("input/image_capability_unknown".into());
-    }
     let tools: Vec<Value> = tools
         .iter()
         .map(|tool| {
@@ -329,7 +331,7 @@ fn request_body(
         if message.role == "user" {
             users.push(wire.len());
         }
-        let mut m = json!({ "role": message.role, "content": message.content });
+        let mut m = json!({ "role": message.role, "content": message.openai_content() });
         if let Some(id) = &message.tool_call_id {
             m["tool_call_id"] = json!(id);
         }
@@ -347,7 +349,7 @@ fn request_body(
     }
     if wire.len() <= 256 {
         let body = encode(&wire);
-        if body.len() <= MAX_BODY {
+        if super::hosted::body_fits(&wire, body.len(), MAX_BODY) {
             return Ok(body);
         }
     }
@@ -370,7 +372,7 @@ fn request_body(
         selected.extend_from_slice(head);
         selected.extend_from_slice(&wire[start..]);
         let body = encode(&selected);
-        if body.len() <= MAX_BODY {
+        if super::hosted::body_fits(&selected, body.len(), MAX_BODY) {
             return Ok(body);
         }
     }
@@ -379,6 +381,10 @@ fn request_body(
 
 #[async_trait]
 impl ModelProvider for HostedWork {
+    fn validate_image_input(&self, _model: Option<&str>, _has_images: bool) -> Result<(), String> {
+        Ok(())
+    }
+
     fn supports_auxiliary_requests(&self) -> bool {
         true
     }
@@ -451,6 +457,25 @@ mod tests {
         assert_eq!(wire["messages"][3]["tool_call_id"], "local_1");
         assert_eq!(wire["max_completion_tokens"], 16_384);
         assert!(wire["messages"][1].get("input").is_none());
+    }
+
+    #[test]
+    fn work_sends_images_alongside_tool_context() {
+        let image = owo_agent_core::MessageImage {
+            url: format!("data:image/png;base64,{}", "AAAA".repeat(MAX_BODY / 4)),
+        };
+        let messages = [
+            ChatMessage::system("work".into()),
+            ChatMessage::user_with_images("inspect".into(), vec![image.clone()]),
+        ];
+        let body = request_body("kimi-k3.1-pro", 16_384, &messages, &[]).unwrap();
+        assert!(body.len() > MAX_BODY);
+        let wire: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(wire["messages"][1]["content"][0]["text"], "inspect");
+        assert_eq!(
+            wire["messages"][1]["content"][1]["image_url"]["url"],
+            image.url.as_str()
+        );
     }
 
     #[test]

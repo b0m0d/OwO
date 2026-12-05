@@ -1,5 +1,6 @@
 {
   "max_calls_per_turn": 48,
+  "max_multimodal_request_bytes": 29360128,
   "request_timeout_seconds": 120,
   "models": {
     "deepseek-v4.1-flash-economy": {

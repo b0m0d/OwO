@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 const modelDisplaySource = readFileSync(new URL("../core/model-display.js", import.meta.url), "utf8");
 
 function mountModelPickerInTest(context, entry) {
+  context.ModelRouting = { ...routing, ...context.ModelRouting };
   for (const source of ["../core/model-display.js", "../core/markdown.js", "../views/model-picker.view.js"]) {
     runInNewContext(readFileSync(new URL(source, import.meta.url), "utf8"), context);
   }
@@ -396,7 +397,8 @@ test("image declaration is bound to endpoint, model, protocol and URL mode", () 
   }
   assert.equal(routing.imageInputDeclaration(binding,[{...binding,image_input:false}]),"unsupported");
   assert.equal(routing.imageInputDeclaration(binding,[]),"unknown");
-  assert.match(routing.imageInputLabel("supported"),/声明支持.*未实测/);
+  assert.equal(routing.imageInputLabel("unknown"), "默认允许图片");
+  assert.equal(routing.imageInputLabel("unsupported"), "不支持图片");
 });
 test("custom connections carry exact declarations and reject stale declarations", () => {
   const model={id:"vision",baseUrl:"https://example.com/v1",apiFormat:"anthropic",inputCapabilities:{model:"vision",base_url:"https://example.com/v1",api_format:"anthropic",image_input:true}};
