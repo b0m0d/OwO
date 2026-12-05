@@ -456,7 +456,7 @@ async fn task_pause_marks_only_its_workflow_run() {
     write_flow(&state.workspace.clone(), "demo", &sample_flow());
     let start_run = |state| async move {
         let response = send(state, "POST", "/workflow/demo/run", Some("{}")).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::CREATED);
         body_json(response).await["run_id"]
             .as_str()
             .unwrap()
