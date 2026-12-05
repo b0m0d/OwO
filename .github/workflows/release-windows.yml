@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean-install, upgrade-from-0.1.9]
+        scenario: [clean-install, upgrade-from-0.1.0, upgrade-from-0.1.9]
     steps:
       - name: Verify and run real NSIS installers in disposable Windows
         shell: pwsh
@@ -54,16 +54,20 @@ jobs:
           }
           $persist=Join-Path $env:APPDATA 'OwO Agent/owo-install-qa-marker.txt'
           $marker=[guid]::NewGuid().ToString()
-          if($env:SCENARIO -eq 'upgrade-from-0.1.9'){
-            $prior=Join-Path $scratch 'OwO-Agent-Setup-0.1.9-x64.exe'
-            curl.exe --fail --silent --show-error --location --max-time 120 -o $prior https://owo.dafeiyu.homes/downloads/OwO-Agent-Setup-0.1.9-x64.exe
-            if($LASTEXITCODE -or (Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ne '34f5a985e7502dcf19636884581d45ee2d3ee30169b9a9e405b288ae0924b443'){throw 'not the original 0.1.9 installer'}
-            Install-AndCheck $prior '0.1.9'
+          if($env:SCENARIO -like 'upgrade-from-*'){
+            $oldVersion=$env:SCENARIO.Substring('upgrade-from-'.Length)
+            $oldSha=@{'0.1.0'='22e03dc5a490565c3c33ea81424c5eebb1fe5a6c0d0db49d33c92d87be2b97cb'; '0.1.9'='34f5a985e7502dcf19636884581d45ee2d3ee30169b9a9e405b288ae0924b443'}[$oldVersion]
+            if(-not $oldSha){throw 'unknown prior version'}
+            $prior=Join-Path $scratch "OwO-Agent-Setup-$oldVersion-x64.exe"
+            curl.exe --fail --silent --show-error --location --max-time 120 -o $prior "https://owo.dafeiyu.homes/downloads/OwO-Agent-Setup-$oldVersion-x64.exe"
+            if($LASTEXITCODE -or (Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ne $oldSha){throw "unexpected previous installer $oldVersion"}
+            Install-AndCheck $prior $oldVersion
             $null=New-Item -ItemType Directory -Force (Split-Path $persist)
             Set-Content -LiteralPath $persist -Value $marker -NoNewline
           } elseif(Test-Path $app){throw 'clean runner was not clean'}
           Install-AndCheck $exe '0.1.10'
           if(-not(Test-Path -LiteralPath (Join-Path $app 'resources/config/hosted-work-policy.json'))){throw 'hosted policy missing'}
-          if($env:SCENARIO -eq 'upgrade-from-0.1.9' -and (Get-Content -LiteralPath $persist -Raw) -ne $marker){throw 'upgrade lost app data marker'}
+          if($env:SCENARIO -like 'upgrade-from-*' -and (Get-Content -LiteralPath $persist -Raw) -ne $marker){throw 'upgrade lost app data marker'}
           "PASS $($env:SCENARIO): exact installer $($m.sha256); installed app launches and upgrade data marker persists when applicable."
+
 
