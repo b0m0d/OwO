@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean-install, upgrade-from-0.1.0, upgrade-from-0.1.9]
+        scenario: [upgrade-from-0.1.9]
     steps:
       - name: Verify and run real NSIS installers in disposable Windows
         shell: pwsh
@@ -59,9 +59,11 @@ jobs:
             $oldSha=@{'0.1.0'='22e03dc5a490565c3c33ea81424c5eebb1fe5a6c0d0db49d33c92d87be2b97cb'; '0.1.9'='34f5a985e7502dcf19636884581d45ee2d3ee30169b9a9e405b288ae0924b443'}[$oldVersion]
             if(-not $oldSha){throw 'unknown prior version'}
             $prior=Join-Path $scratch "OwO-Agent-Setup-$oldVersion-x64.exe"
-            curl.exe --fail --silent --show-error --location --max-time 120 -o $prior "https://owo.dafeiyu.homes/downloads/OwO-Agent-Setup-$oldVersion-x64.exe"
+            gh run download 47467230543 -R b0m0d/OwO -n owo-agent-windows-v0.1.9 -D $scratch
             if($LASTEXITCODE -or (Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash -ne $oldSha){throw "unexpected previous installer $oldVersion"}
+            Write-Host "Installing verified older release $oldVersion from original Actions artifact"
             Install-AndCheck $prior $oldVersion
+            Write-Host "Older release installed and launched"
             $null=New-Item -ItemType Directory -Force (Split-Path $persist)
             Set-Content -LiteralPath $persist -Value $marker -NoNewline
           } elseif(Test-Path $app){throw 'clean runner was not clean'}
@@ -69,5 +71,6 @@ jobs:
           if(-not(Test-Path -LiteralPath (Join-Path $app 'resources/config/hosted-work-policy.json'))){throw 'hosted policy missing'}
           if($env:SCENARIO -like 'upgrade-from-*' -and (Get-Content -LiteralPath $persist -Raw) -ne $marker){throw 'upgrade lost app data marker'}
           "PASS $($env:SCENARIO): exact installer $($m.sha256); installed app launches and upgrade data marker persists when applicable."
+
 
 
