@@ -1,4 +1,4 @@
-//! Exact-connection image admission. Declarations do not claim model verification.
+//! Optional exact-connection overrides for image admission.
 use super::ChatMessage;
 use owo_agent_protocol::{CustomModelConnection, ModelInputCapabilityBinding};
 use std::collections::HashSet;
@@ -162,9 +162,18 @@ pub(crate) fn ensure_image_presence(
     } else {
         Vec::new()
     };
-    match declared_image_input(model, base_url, api_format, options.is_some_and(|o| o.use_full_url), explicit, &bindings)? {
-        Some(true) => Ok(()),
-        Some(false) => Err("input/image_not_supported: 此连接和模型已声明不支持图片输入，请切换支持图片的模型".into()),
-        None => Err("input/image_capability_unknown: 此连接和模型的图片能力未知，请在模型配置中明确声明后再发送（声明不代表实测）".into()),
+    match declared_image_input(
+        model,
+        base_url,
+        api_format,
+        options.is_some_and(|o| o.use_full_url),
+        explicit,
+        &bindings,
+    )? {
+        None | Some(true) => Ok(()),
+        Some(false) => Err(
+            "input/image_not_supported: 此连接和模型已声明不支持图片输入，请切换支持图片的模型"
+                .into(),
+        ),
     }
 }

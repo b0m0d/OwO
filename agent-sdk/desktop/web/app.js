@@ -700,7 +700,8 @@ function friendlyError(error, options = {}) {
     ["upstream_authentication_failed", "托管模型上游认证失败，未切换到其他模型。请联系 OwO 服务方处理。"],
     ["upstream_rate_limited", "托管模型上游请求过于频繁，请稍后继续当前会话。"],
     ["upstream_rejected", "托管模型上游拒绝了本次请求，未切换到其他模型。"],
-    ["hosted_request_too_large", "这条消息超出 OwO 托管聊天的长度限制，请缩短后再发。"],
+    ["hosted_request_too_large", "这条消息超出 OwO 托管聊天的大小限制，请缩短文字或减少图片后再发。"],
+    ["hosted_image_attachments_only", "OwO 托管聊天支持图片附件。请移除其他类型的附件后再发送。"],
     ["hosted_desktop_restart_required", "请重启 OwO 桌面端以连接内置模型。"],
     ["hosted_outcome_unknown", "未收到扣费回执。请先查看「用量与计费」，不要直接重发。"],
     ["hosted_output_limit_empty", "模型达到本次输出上限，未生成可显示的正文。请缩小生成范围；积分请以「用量与计费」为准。"],
@@ -3847,6 +3848,9 @@ function openModelMenu() {
         || state.settings?.provider?.base_url,
     });
     const modelTags = [...tags];
+    if (connection && ModelRouting.customImageInputDeclaration(connection) === "unsupported") {
+      modelTags.push({ text: "不支持图片", tone: "neutral" });
+    }
     if (item.hosted) modelTags.push({ text: "OwO 积分", tone: "neutral" });
     else if (item.custom && choices.some(choice => choice.hosted === id)) modelTags.push({ text: "自定义", tone: "neutral" });
     if (!pricing?.referenceOnly && pricing?.offPeakDiscount && pricing.badgeText) {
@@ -3883,7 +3887,7 @@ function openModelMenu() {
       const declaration = custom
         ? ModelRouting.customImageInputDeclaration(custom)
         : ModelRouting.imageInputDeclaration({ model: id, base_url: baseUrl, api_format: "openai" }, currentCapabilityBindings());
-      return { reasoning: isReasoningModel(id), imageInput: declaration === "supported" };
+      return { reasoning: isReasoningModel(id), imageInput: declaration !== "unsupported" };
     },
     getAppliedModel: getComposerModel,
     getEffort,
@@ -4675,11 +4679,11 @@ function openCustomModelDialog(existing) {
         </label>
         <label class="field-label">图片输入能力（只针对当前连接和模型）
           <select id="cmImageInput">
-            <option value="unknown">能力未知</option>
-            <option value="supported">声明支持（未实测）</option>
-            <option value="unsupported">声明不支持</option>
+            <option value="unknown">默认允许图片</option>
+            <option value="supported">手动声明支持</option>
+            <option value="unsupported">不支持图片</option>
           </select>
-          <span class="sub">能力未知或不支持时拒绝图片；连通性测试不会验证图片理解。</span>
+          <span class="sub">图片默认可以发送。若该接口仅支持文字，可标记为不支持图片。</span>
         </label>
         <label class="field-label">API 密钥（桌面壳加密保存，不进入浏览器存储）
           <input type="password" id="cmKey" autocomplete="new-password" placeholder="${model.unlockFailed ? "旧密钥无法解锁，请重新填写" : model.hasKey ? "已加密保存，留空保留" : "填写此端点的密钥"}">
@@ -5378,7 +5382,7 @@ function refreshProviderImageInput() {
   const select = $("providerImageInput");
   const identity = currentProviderIdentity();
   select.value = ModelRouting.imageInputDeclaration(identity, currentCapabilityBindings());
-  select.title = `声明仅对 ${identity.model || "未选择模型"} @ ${identity.base_url || "默认端点"} 生效；未实测，不会自动开通图片输入。`;
+  select.title = `声明仅对 ${identity.model || "未选择模型"} @ ${identity.base_url || "默认端点"} 生效。默认可以发送图片。`;
 }
 $("providerImageInput").addEventListener("change", () => saveProvider());
 $("providerBaseUrl").addEventListener("input", () => refreshProviderImageInput());

@@ -8,8 +8,8 @@ import { AccountStore, digest, normalizeEmail, SESSION_MS, validNewPassword } fr
 import { registrationFromEnv } from "./mailer.mjs";
 import { createMobileRegistry } from "./mobile-registry.mjs";
 import { createMobileRelay, RELAY_RESULT_BYTES } from "./mobile-relay.mjs";
-import { createArkTransport, hostedCompletion } from "./hosted-completion.mjs";
-import { hostedWorkCompletion, MAX_WORK_BODY } from "./hosted-work.mjs";
+import { createArkTransport, hostedCompletion, MAX_HOSTED_BODY } from "./hosted-completion.mjs";
+import { hostedWorkCompletion } from "./hosted-work.mjs";
 
 const TOKEN = /^[a-zA-Z0-9_-]{43}$/;
 const MAX_BODY = 4096;
@@ -249,7 +249,9 @@ export function createAccountServer({
         if (!canMeter(account.account_id)) throw new HttpError(403, "metering_not_enabled_for_account");
         if (account.trial.status !== "active") throw new HttpError(403, "active_trial_required");
         if (!limitHosted(account.account_id, 6) || ((hostedTrialUntil || sharedHostedTest) && !limitHosted("all-hosted-trial", 12))) throw new HttpError(429, "try_later");
-        const input = await json(req);
+        const input = await json(req, MAX_HOSTED_BODY);
+        const current = requireSession(req);
+        if (current.email !== email) throw new HttpError(401, "login_required");
         const answer = await hostedCompletion({ store, account, eventId: req.headers["idempotency-key"], input, upstream: hostedUpstream });
         return reply(res, answer.status, answer.body);
       }
@@ -264,7 +266,7 @@ export function createAccountServer({
         if (!limitHosted("work:" + account.account_id, 16) || !limitHosted("all-hosted-work", 32)) {
           throw new HttpError(429, "try_later");
         }
-        const input = await json(req, MAX_WORK_BODY);
+        const input = await json(req, MAX_HOSTED_BODY);
         if (requireDesktopSession(req).email !== email) throw new HttpError(401, "login_required");
         const answer = await hostedWorkCompletion({ store, account, eventId: req.headers["idempotency-key"], input, upstream: hostedUpstream });
         return reply(res, answer.status, answer.body);

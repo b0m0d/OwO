@@ -159,6 +159,24 @@ impl ChatMessage {
         }
     }
     /// 带图片的用户消息（多模态：截图/贴图进主对话上下文）。
+    pub fn openai_content(&self) -> serde_json::Value {
+        use serde_json::{json, Value};
+
+        if self.images.is_empty() {
+            return json!(self.content);
+        }
+        let mut parts = Vec::with_capacity(self.images.len() + 1);
+        if let Some(text) = self.content.as_deref().filter(|text| !text.is_empty()) {
+            parts.push(json!({ "type": "text", "text": text }));
+        }
+        parts.extend(
+            self.images
+                .iter()
+                .map(|image| json!({ "type": "image_url", "image_url": { "url": image.url } })),
+        );
+        Value::Array(parts)
+    }
+
     pub fn user_with_images(content: String, images: Vec<MessageImage>) -> Self {
         Self {
             role: "user".into(),

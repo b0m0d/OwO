@@ -12,25 +12,28 @@ async function submit(support, attachments=[],structured=true, options={}) {
  const prompt={value:options.prompt ?? "hi",focus(){}};const requests=[];const notices=[];const preflights=[];
  const model={id:"custom-x",baseUrl:"http://127.0.0.1:7777/native",apiFormat:"anthropic",useFullUrl:true,temperature:0,timeoutSecs:4};
  const context={
-  URL,AbortController,Map,Set,Date,crypto:{randomUUID:()=>"11111111-1111-4111-8111-111111111111"},ModelRouting:routing,
+  URL,AbortController,Map,Set,Date,TextEncoder,crypto:{randomUUID:()=>"11111111-1111-4111-8111-111111111111"},ModelRouting:routing,
   state:{sessionId:options.newSession ? null : "s",selectionVersion:1,followupSelectionReady:1,
    attachments,activeTurns:new Map(),queuedFollowups:new Map(options.queued ? [["s", options.queued]] : [])},
   promptSessionStart:{run:create=>create()},newSession:async()=>options.newSession(context,prompt),
   $:id=>id==="prompt"?prompt:{value:"D:/workspace"},
-  getComposerModel:()=>"custom-x",loadCustomModels:()=>[model],customModelKeys:()=>({"custom-x":"fixture-key"}),
-  api:async(path,request)=>{if(path==="/input/preflight"){preflights.push(JSON.parse(request.body));await options.duringInputPreflight?.(context,prompt);if(options.inputError)throw new Error(options.inputError);return options.inputResult ?? {ok:true};}await options.duringPreflight?.(context,prompt);return {constraints:{custom_model_connection:support,scoped_turn_cancellation:true,structured_input_parts:structured,model_input_preflight:options.inputPreflight===true}};},
+  currentSessionMode:()=>options.hostedMode ?? "agent",
+  composerModelCatalog:()=>({entries:[{id:"owo-hosted:kimi-k3.1-pro",hosted:"kimi-k3.1-pro"}]}),
+  getComposerModel:()=>options.hostedMode ? "owo-hosted:kimi-k3.1-pro" : "custom-x",
+  loadCustomModels:()=>[model],customModelKeys:()=>({"custom-x":"fixture-key"}),
+  api:async(path,request)=>{if(path==="/input/preflight"){preflights.push(JSON.parse(request.body));await options.duringInputPreflight?.(context,prompt);if(options.inputError)throw new Error(options.inputError);return options.inputResult ?? {ok:true};}await options.duringPreflight?.(context,prompt);return {constraints:{custom_model_connection:support,scoped_turn_cancellation:true,structured_input_parts:structured,model_input_preflight:options.inputPreflight===true,hosted_work:options.hostedCore,hosted_image_input:options.hostedCore}};},
   modelGateMissing:()=>options.unconfigured===true, openModelGateSettings:()=>notices.push("settings opened"),
   currentTurn:()=>context.state.activeTurns.get(context.state.sessionId), friendlyError:e=>e.message,
   showToast:(text)=>notices.push(text), addMessage:()=>({}),writeTargetSid:null,
-  window:{OwoAttachmentUpload:uploads,OwoApi:{stream:async(path,request)=>{
-   requests.push({path,json:request.json});
+  window:{owo:options.hostedMode ? {account:{hostedChatGrant:async()=>"chat-grant",hostedWorkGrant:async()=>"work-grant"}} : undefined,OwoAttachmentUpload:uploads,OwoApi:{stream:async(path,request)=>{
+   requests.push({path,json:request.json,headers:request.headers});
    if(options.duringExecution){await options.duringExecution(context,prompt,requests.length);return {};}
    throw Object.assign(new Error("controlled stop after request capture"),{name:"AbortError"});
   }},OwoTurnSse:{consumeResponse:async()=>({completionStatus:requests.length===1 && options.completionStatus || "response_complete"})}},
  };
  for(const name of ["updateComposerHint","updateScrollBottomBtn","updateComposerRunning","startRunStatus",
  "renderAttachmentChips","refreshSessions","refreshDiff","refreshSessionContext","showTurnFailure","addEventChip","clearSessionApprovals","finishThinking","settlePendingQuestion","stopRunStatus","resetRunBlocks"]) context[name]=()=>{};
- runInNewContext(source.slice(source.indexOf("async function preflightModelInput("),source.indexOf("async function rewindAndResend("))+source.slice(start,end)+"\nthis.submit=sendPrompt;this.sendQueued=sendQueuedFollowup;this.enqueue=queueFollowup;",context);
+ runInNewContext(source.slice(source.indexOf("function isImageAttachment("),source.indexOf("async function rewindAndResend("))+source.slice(start,end)+"\nthis.submit=sendPrompt;this.sendQueued=sendQueuedFollowup;this.enqueue=queueFollowup;",context);
  if (options.queued) await context.sendQueued(options.queueSession ?? "s", options.manual === true);
  else await context.submit();
  await new Promise(setImmediate);
@@ -181,11 +184,11 @@ test("actual session creation does not steal selection or clear pending settings
 test("image admission rejection keeps the composer draft and never submits a turn or creates a session",async()=>{
  let created=0;
  const {requests,notices,prompt,preflights,state}=await submit(true,[],true,{
-  inputPreflight:true,inputError:"input/image_capability_unknown",
+  inputPreflight:true,inputError:"input/image_not_supported",
   newSession:async()=>{created++;throw new Error("must not create");}
  });
  assert.equal(created,0);assert.equal(state.sessionId,null);assert.equal(requests.length,0);
- assert.equal(prompt.value,"hi");assert.match(notices[0],/image_capability_unknown/);
+ assert.equal(prompt.value,"hi");assert.match(notices[0],/image_not_supported/);
  assert.equal(preflights.length,1);assert.equal(preflights[0].has_images,false);
  assert.equal(preflights[0].model,"custom-x");assert.equal(preflights[0].model_connection.api_format,"anthropic");
 });
@@ -195,6 +198,23 @@ test("actual send preflight includes images and uses authoritative session conte
  assert.equal(requests.length,1);assert.equal(preflights[0].has_images,true);assert.equal(preflights[0].session_id,"s");
  assert(!Object.hasOwn(preflights[0],"model"));assert(!Object.hasOwn(preflights[0],"history_keep"));
 });
+test("hosted Chat and Work send image-only attachments using their account grants",async()=>{
+ const part={type:"image",asset:{artifact_id:"input-12345678-1234-4321-9876-123456789abc",sha256:"a".repeat(64)}};
+ const attachments=[{id:part.asset.artifact_id,name:"screen.png",content_part:part}];
+ for(const mode of ["chat","agent"]){
+  const {requests,preflights}=await submit(true,attachments,true,{hostedMode:mode,hostedCore:true,prompt:"",inputPreflight:true});
+  assert.equal(preflights.length,0);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].json.prompt,"");
+  assert.deepEqual(requests[0].json.content_parts,[part]);
+  assert.equal(requests[0].headers[mode==="chat" ? "x-owo-hosted-grant" : "x-owo-hosted-work-grant"],mode==="chat" ? "chat-grant" : "work-grant");
+ }
+ const old=await submit(true,attachments,true,{hostedMode:"chat",hostedCore:false,prompt:""});
+ assert.equal(old.requests.length,0);
+ assert.match(old.notices[0],/hosted_desktop_restart_required/);
+ assert.equal(old.state.attachments.length,1);
+});
+
 test("draft edits or session switches during native admission preserve new input and never send",async()=>{
  for(const change of [(context,prompt)=>{prompt.value="new draft";},context=>{context.state.sessionId="other";context.state.selectionVersion++;}]){
   const {requests,prompt,notices}=await submit(true,[],true,{inputPreflight:true,duringInputPreflight:change});

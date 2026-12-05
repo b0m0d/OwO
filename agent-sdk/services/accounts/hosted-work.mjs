@@ -1,8 +1,8 @@
 // Account-authenticated tool inference only. No tool executes on this service.
-import { hostedModelId, readUsageResponse } from "./hosted-completion.mjs";
+import { hostedInputBudget, hostedModelId, MAX_HOSTED_BODY, readUsageResponse, validHostedUserContent } from "./hosted-completion.mjs";
 import policy from "../../config/hosted-work-policy.json" with { type: "json" };
 
-export const MAX_WORK_BODY = 128 * 1024;
+const MAX_WORK_TEXT_BODY = 128 * 1024;
 const EVENT = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-([1-9][0-9]{0,2})$/i;
 const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 const CALL_ID = /^[a-zA-Z0-9_.:-]{1,200}$/;
@@ -38,7 +38,7 @@ export function validWorkTranscript(messages) {
         if (!only(m, ["role", "content"]) || typeof m.content !== "string") return false;
         break;
       case "user":
-        if (!only(m, ["role", "content"]) || typeof m.content !== "string") return false;
+        if (!only(m, ["role", "content"]) || !validHostedUserContent(m.content)) return false;
         user = true;
         break;
       case "assistant":
@@ -80,13 +80,13 @@ export async function hostedWorkCompletion({ store, account, eventId, input, ups
       !validWorkTranscript(messages)) return fail(400, "unsupported_hosted_work_request");
   const allowedNames = new Set(tools.map(tool => tool.function.name));
   if (allowedNames.size !== tools.length) return fail(400, "unsupported_hosted_work_request");
-  const inputBytes = Buffer.byteLength(JSON.stringify(input));
-  if (inputBytes > MAX_WORK_BODY) return fail(413, "hosted_work_context_too_large");
+  const { wireBytes, textBytes, imageTokens } = hostedInputBudget(input);
+  if (wireBytes > MAX_HOSTED_BODY || textBytes > MAX_WORK_TEXT_BODY) return fail(413, "hosted_work_context_too_large");
   // Budget the UTF-8 wire size plus provider framing. Unknown outcomes retain the
   // reservation until expiry; duplicate IDs never contact the provider twice.
   const identity = { account_id: account.account_id, event_id: "hosted-work:" + eventId };
   const authorization = store.authorizeCreditUsage({
-    ...identity, model, max_prompt_tokens: inputBytes + 8192, max_completion_tokens: outputLimit,
+    ...identity, model, max_prompt_tokens: textBytes + 8192 + imageTokens, max_completion_tokens: outputLimit,
   });
   if (authorization.error === "quota_exceeded") return { status: 402, body: authorization };
   if (authorization.error || authorization.duplicate) return fail(409, "request_already_started");

@@ -11,8 +11,7 @@ if (!policyPath) throw new Error("hosted_work_policy_missing");
 const policy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
 const MAX_WORK_CALLS = policy.max_calls_per_turn;
 
-const LIMIT = 4096;
-const WORK_LIMIT = 128 * 1024;
+const REQUEST_LIMIT = policy.max_multimodal_request_bytes;
 const MODELS = new Set(["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"]);
 const EVENT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -26,7 +25,6 @@ async function startHostedChatBridge(account) {
     const nonce = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     const grant = grants.get(nonce);
     const work = req.url === "/work-completion";
-    const limit = work ? WORK_LIMIT : LIMIT;
     const eventId = work && grant ? grant.eventId + "-" + grant.nextCall : grant?.eventId;
     if (req.method !== "POST" || (!work && req.url !== "/completion") ||
         !grant || grant.work !== work || grant.expires < Date.now() ||
@@ -35,7 +33,7 @@ async function startHostedChatBridge(account) {
       reply(res, 404, { error: "not_found" });
       return;
     }
-    if (Number(req.headers["content-length"]) > limit) {
+    if (Number(req.headers["content-length"]) > REQUEST_LIMIT) {
       reply(res, 413, { error: "hosted_request_too_large" });
       return;
     }
@@ -45,7 +43,7 @@ async function startHostedChatBridge(account) {
       let size = 0;
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > limit) {
+        if (size > REQUEST_LIMIT) {
           reply(res, 413, { error: "hosted_request_too_large" });
           return;
         }

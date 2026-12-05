@@ -506,6 +506,41 @@ test("hosted trial chats reconcile provider token usage for each model and rejec
   assert.equal((await get("usage/summary", outsider)).monthly.used, 0);
 });
 
+test("hosted Chat and Work forward inline images larger than their text limits and settle actual usage", async t => {
+  const seen = [];
+  const upstream = async (input, options) => {
+    seen.push({ messages: input.messages, work: options?.work === true });
+    return Response.json({
+      id: "vision-fixture", choices: [{ message: { role: "assistant", content: "Fixture reply" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 250, completion_tokens: 16 },
+    });
+  };
+  const { store, get, post, browser } = await accountFixture(t, Date.parse("2026-12-02T02:00:00Z"), false, true, upstream, 0, false, true);
+  const owner = browser(existing);
+  assert.equal((await post("trial/start", owner)).status, 200);
+  const desktop = bearer(store.newSession(existing, "desktop").token);
+  const content = [{ type: "image_url", image_url: { url: "data:image/png;base64," + "AAAA".repeat(40_000) } }];
+  const messages = [{ role: "user", content }];
+  for (const work of [false, true]) {
+    const route = "hosted/" + (work ? "work" : "chat") + "/completions";
+    const id = "00000000-0000-4000-8000-000000000009";
+    const request = { model: flash, messages, stream: false, ...(work ? { tools: [] } : {}) };
+    const response = await post(route, { ...desktop, "Idempotency-Key": work ? id + "-1" : id }, request);
+    const answer = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(answer));
+    assert.equal(answer.usage.total_tokens, 266);
+    assert.equal(answer.choices[0].message.content, "Fixture reply");
+
+    const external = [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.test/image.png" } }] }];
+    const rejected = await post(route, { ...desktop, "Idempotency-Key": work ? id + "-2" : id + "-external" }, { ...request, messages: external });
+    assert.equal(rejected.status, 400);
+  }
+  assert.deepEqual(seen, [{ messages, work: false }, { messages, work: true }]);
+  const usage = await get("usage/summary", owner);
+  assert.ok(usage.monthly.used > 0);
+  assert.equal(usage.monthly.reserved, 0);
+});
+
 test("Coding Plan transport forwards the server's disabled thinking for ordinary chat", async t => {
   let wire;
   t.mock.method(globalThis, "fetch", async (url, options) => {

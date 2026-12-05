@@ -228,7 +228,7 @@ async fn input_preflight_is_read_only_and_turn_rejects_history_images_before_che
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let mut connection = json!({"model":"selected","base_url":base,"api_format":"openai"});
     for (declaration, code) in [
-        (None, "input/image_capability_unknown"),
+        (None, ""),
         (Some(false), "input/image_not_supported"),
         (Some(true), ""),
     ] {
@@ -242,7 +242,7 @@ async fn input_preflight_is_read_only_and_turn_rejects_history_images_before_che
             .oneshot(http_request(&state, "/input/preflight", value))
             .await
             .unwrap();
-        if declaration == Some(true) {
+        if declaration != Some(false) {
             assert_eq!(response.status(), 200);
             assert_eq!(body_text(response).await, r#"{"ok":true}"#);
         } else {
@@ -378,10 +378,9 @@ async fn input_preflight_default_provider_uses_anthropic_or_openai_actual_config
         std::env::set_var("ANTHROPIC_BASE_URL", &base);
         std::env::set_var("ANTHROPIC_MODEL", "anthropic-actual");
         std::env::set_var("ANTHROPIC_API_KEY", "fixture-only");
-        let model = format!("{format}-actual");
         std::env::set_var(
             "OWO_MODEL_INPUT_CAPABILITIES",
-            json!([{"model":model,"base_url":base,"api_format":format,"image_input":true}])
+            json!([{"model":"another-worker","base_url":base,"api_format":format,"image_input":false}])
                 .to_string(),
         );
         let response = app
@@ -411,7 +410,7 @@ async fn input_preflight_default_provider_uses_anthropic_or_openai_actual_config
         assert_eq!(response.status(), 400);
         assert!(body_text(response)
             .await
-            .starts_with("input/image_capability_unknown"));
+            .starts_with("input/image_not_supported"));
     }
     assert!(matches!(listener.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
 }

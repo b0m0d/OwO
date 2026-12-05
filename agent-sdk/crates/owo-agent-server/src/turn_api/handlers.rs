@@ -141,11 +141,7 @@ pub(crate) async fn turn(
     ) {
         (None, None) => None,
         (Some(model), Some(grant))
-            if worker.is_none()
-                && request.model_connection.is_none()
-                && session.mode.is_chat()
-                && request.attachments.is_empty()
-                && request.content_parts.is_empty() =>
+            if worker.is_none() && request.model_connection.is_none() && session.mode.is_chat() =>
         {
             let invalid = || (StatusCode::BAD_REQUEST, "hosted_grant_invalid".to_owned());
             let model = model.to_str().map_err(|_| invalid())?;
@@ -243,6 +239,16 @@ pub(crate) async fn turn(
         &content_parts,
     )
     .await?;
+    if hosted.is_some()
+        && content_parts
+            .iter()
+            .any(|part| !matches!(part, owo_agent_protocol::ContentPart::Image { .. }))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "hosted_image_attachments_only".into(),
+        ));
+    }
     effective_prompt.push_str(&resolved_inputs.prompt_suffix);
     // A1-2 多模态（取优合并自远端 engine）：图片附件 → base64 data URL 进 images
     // （真正进视觉上下文）；文本类附件维持路径注入。
@@ -360,6 +366,12 @@ pub(crate) async fn turn(
                 });
                 lines.push(format!("- {}（图片，{} 字节，已附到消息）", safe, size));
                 continue;
+            }
+            if hosted.is_some() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "hosted_image_attachments_only".into(),
+                ));
             }
             lines.push(format!(
                 "- {}（{} 字节，路径 {}）",

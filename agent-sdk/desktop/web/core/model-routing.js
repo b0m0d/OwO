@@ -28,7 +28,7 @@
     return imageInputDeclaration({model:model.id, base_url:model.baseUrl, api_format:model.apiFormat, use_full_url:model.useFullUrl}, [model.inputCapabilities]);
   }
   function imageInputLabel(value) {
-    return value === "supported" ? "图片：声明支持（未实测）" : value === "unsupported" ? "图片：声明不支持" : "图片：能力未知";
+    return value === "unsupported" ? "不支持图片" : "默认允许图片";
   }
   function buildCustomModelConnection(id, models, keys) {
     const model = (Array.isArray(models) ? models : []).find((item) => item && item.id === id);
