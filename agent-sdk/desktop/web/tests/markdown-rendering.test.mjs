@@ -12,6 +12,20 @@ vm.runInContext(markdownSource, sandbox);
 const renderMarkdown = sandbox.window.OwoMarkdown && sandbox.window.OwoMarkdown.renderMarkdown;
 assert.equal(typeof renderMarkdown, "function", "core/markdown.js 必须导出 renderMarkdown");
 
+test("standalone raw HTML replies are displayed and copied as source instead of Markdown paragraphs", () => {
+  const code = '<!DOCTYPE html>\n<html lang="zh-CN"><head><style>p { margin: 0; }</style></head>\n<body><svg><title>海绵宝宝</title></svg><script>const x = "**not markdown**";</script></body></html>\n';
+  const rendered = renderMarkdown(code);
+  assert.match(rendered, /^<pre class="md-code">/);
+  assert.match(rendered, /<span>html<\/span>/);
+  assert.match(rendered, /&lt;!DOCTYPE html&gt;/);
+  assert.match(rendered, /&lt;style&gt;p \{ margin: 0; \}&lt;\/style&gt;/);
+  assert.match(rendered, /\*\*not markdown\*\*/);
+  assert.doesNotMatch(rendered, /<(svg|script|style|iframe)\b/i);
+  assert.equal(decodeURIComponent(rendered.match(/data-code="([^"]+)"/)[1]), code);
+  assert.match(renderMarkdown("<html>\n<head>"), /^<pre class="md-code">/);
+  assert.doesNotMatch(renderMarkdown("说明：<html> 是标签"), /^<pre/);
+});
+
 test("ordinary prose containing pipes is not misclassified as a table", () => {
   const html = renderMarkdown("条件 a | b | c 仍是普通正文");
   assert.doesNotMatch(html, /<table/);

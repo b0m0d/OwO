@@ -13,6 +13,7 @@
 mod approval;
 mod handlers;
 mod hosted;
+mod hosted_work;
 mod input_preflight;
 mod queue;
 mod wire;

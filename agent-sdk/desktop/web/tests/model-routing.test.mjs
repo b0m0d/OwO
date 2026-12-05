@@ -599,3 +599,38 @@ test("hosted picker shows OwO metering without direct-provider copy even when no
   assert.match(html, /按本次对话实际用量扣除套餐积分/);
   assert.doesNotMatch(html, /个人连接|不是 OwO 扣费/);
 });
+
+test("Work picker exposes hosted models with separate IDs and preserves identical BYOK aliases", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const functions = ["getDefaultModel", "getHomeModel", "getComposerModel", "composerModelCatalog"]
+    .map(name => new RegExp("function " + name + "\\([^\\n]*?\\n[\\s\\S]*?\\n\\}").exec(app)[0]).join("\n");
+  const flash = "deepseek-v4.1-flash";
+  const economy = "deepseek-v4.1-flash-economy";
+  const kimi = "kimi-k3.1-pro";
+  const models = [{id: flash, baseUrl: "https://byok.example/v1", apiKeyEnv: "OWO_CUSTOM_MODEL_SECRET_" + "b".repeat(32)},
+    {id: economy, baseUrl: "https://owo.dafeiyu.homes/v1"}];
+  const context = {state: {settings: {}}, ModelRouting: routing, loadCustomModels: () => models,
+    currentSessionMode: () => "agent", providerGateMissing: () => true,
+    window: {owo: {account: {hostedWorkGrant() {}}}}};
+  const inspect = runInNewContext(functions + "\n(() => [composerModelCatalog(), getComposerModel()]);", context);
+  const [result] = inspect();
+  assert.deepEqual(Array.from(result.entries, item => [item.id, item.hosted || "BYOK"]), [
+    [flash, "BYOK"], ["owo-hosted:" + economy, economy], ["owo-hosted:" + flash, flash], ["owo-hosted:" + kimi, kimi],
+  ]);
+  assert.equal(result.legacyChatAliases.get(economy), "owo-hosted:" + economy);
+  assert.equal(routing.buildCustomModelConnection("owo-hosted:" + flash, models), null);
+  assert.equal(routing.buildCustomModelConnection(flash, models).base_url, "https://byok.example/v1");
+  // Explicit denial removes hosted choices without switching an existing
+  // hosted preference to a personal and potentially billable connection.
+  context.state.homeModelPreference = "owo-hosted:" + flash;
+  context.state.hostedWorkAvailable = false;
+  const [disabled, selected] = inspect();
+  assert.deepEqual(Array.from(disabled.entries, item => item.id), [flash]);
+  assert.equal(selected, "owo-hosted:" + flash);
+  context.state.homeModelPreference = economy; // migrated obsolete OwO relay
+  assert.equal(inspect()[1], "owo-hosted:" + economy);
+  context.state.homeModelPreference = flash; // actual personal connection
+  assert.equal(inspect()[1], flash);
+  context.state.hostedWorkAvailable = null; // offline is not explicit denial
+  assert.equal(inspect()[0].entries.filter(item => item.hosted).length, 3);
+});

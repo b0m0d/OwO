@@ -58,6 +58,8 @@ pub struct RunEntry {
     pub name: String,
     pub engine: Arc<tokio::sync::Mutex<WorkflowEngine>>,
     pub abort_requested: Arc<AtomicBool>,
+    /// A pause requested by Task Runtime is not an external run failure.
+    pub(crate) task_pause_requested: AtomicBool,
     /// 协作式取消标志（与引擎共享）：置位后执行中的引擎在步骤边界停下。
     pub cancel_flag: Arc<AtomicBool>,
     pub outcome: Mutex<Option<serde_json::Value>>,
@@ -377,6 +379,7 @@ pub(crate) async fn start_run_with_recovery(
         name: name.to_string(),
         engine: Arc::new(tokio::sync::Mutex::new(engine)),
         abort_requested: Arc::new(AtomicBool::new(false)),
+        task_pause_requested: AtomicBool::new(false),
         cancel_flag,
         outcome: Mutex::new(None),
         audit_tail: Mutex::new(Vec::new()),
@@ -680,6 +683,20 @@ pub(crate) fn request_abort(run_id: &str) -> bool {
     let Some(entry) = get_run(run_id) else {
         return false;
     };
+    abort_entry(run_id, &entry);
+    true
+}
+
+pub(crate) fn request_task_pause(run_id: &str) -> bool {
+    let Some(entry) = get_run(run_id) else {
+        return false;
+    };
+    entry.task_pause_requested.store(true, Ordering::SeqCst);
+    abort_entry(run_id, &entry);
+    true
+}
+
+fn abort_entry(run_id: &str, entry: &RunEntry) {
     entry.abort_requested.store(true, Ordering::SeqCst);
     entry.cancel_flag.store(true, Ordering::SeqCst);
     // Release a blocked human wait after setting cancellation. This is a
@@ -688,7 +705,6 @@ pub(crate) fn request_abort(run_id: &str) -> bool {
     if let Ok(mut guard) = entry.engine.try_lock() {
         guard.abort();
     }
-    true
 }
 
 async fn abort_run(Path(run_id): Path<String>) -> ApiResult<serde_json::Value> {

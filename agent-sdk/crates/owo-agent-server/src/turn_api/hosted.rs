@@ -46,7 +46,7 @@ impl HostedChat {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(45))
+            .timeout(Duration::from_secs(65))
             .build()
             .map_err(|_| "hosted_bridge_unavailable")?;
         Ok(Self {
@@ -111,11 +111,19 @@ impl HostedChat {
             .and_then(Value::as_f64)
             .filter(|credits| credits.is_finite() && *credits >= 0.0 && *credits <= 10000.0)
             .ok_or("hosted_response_invalid")?;
+        let output_truncated = result
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            == Some("length");
         let text = result
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
             .filter(|text| !text.trim().is_empty())
-            .ok_or("hosted_empty_reply")?;
+            .ok_or(if output_truncated {
+                "hosted_output_limit_empty"
+            } else {
+                "hosted_empty_reply"
+            })?;
         let usage = parse_usage_value(&result["usage"]);
         if usage.prompt_tokens == 0
             || usage.total_tokens != usage.prompt_tokens.saturating_add(usage.completion_tokens)
@@ -130,6 +138,7 @@ impl HostedChat {
         let receipt = HostedCreditReceipt {
             centi_credits: (credits * 100.0).round() as u64,
             cached_prompt_tokens,
+            output_truncated,
         };
         *self.usage.lock().map_err(|_| "hosted_response_invalid")? = usage;
         *self.receipt.lock().map_err(|_| "hosted_response_invalid")? = Some(receipt);
@@ -165,9 +174,14 @@ fn request_body(model: &str, messages: &[ChatMessage]) -> Result<String, String>
         .first()
         .filter(|m| m.role == "system")
         .and_then(wire);
+    let output_budget = if model == "deepseek-v4.1-flash-economy" {
+        4096
+    } else {
+        8192
+    };
     let encode = |messages: &[Value]| {
         json!({
-            "model": model, "messages": messages, "max_completion_tokens": 512, "stream": false
+            "model": model, "messages": messages, "max_completion_tokens": output_budget, "stream": false
         })
         .to_string()
     };
@@ -270,6 +284,20 @@ mod tests {
         assert_eq!(messages.last().unwrap()["content"], "当前消息");
         assert_eq!((messages.len() - 2) % 2, 0);
         assert!(messages.len() <= MAX_MESSAGES);
+    }
+
+    #[test]
+    fn hosted_output_budget_depends_on_model() {
+        let history = vec![ChatMessage::user("Hello".into())];
+        for (model, limit) in [
+            ("deepseek-v4.1-flash-economy", 4096),
+            ("deepseek-v4.1-flash", 8192),
+            ("kimi-k3.1-pro", 8192),
+        ] {
+            let value: Value =
+                serde_json::from_str(&request_body(model, &history).unwrap()).unwrap();
+            assert_eq!(value["max_completion_tokens"], limit);
+        }
     }
 
     #[test]

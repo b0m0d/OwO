@@ -268,7 +268,7 @@ impl TaskExecutionBackend for WorkflowTaskBackend {
     async fn pause(&self, run_id: &BackendRunId) -> TaskResult<()> {
         // 工作流没有"冻结"：暂停 = 协作式中止。运行循环在步骤边界停下，
         // 已完成的步骤保留在 outcome 里，不撤掉副作用。
-        if !workflow_api::request_abort(&run_id.0) {
+        if !workflow_api::request_task_pause(&run_id.0) {
             return Err(TaskError::new(
                 codes::TASK_NOT_FOUND,
                 format!("工作流运行不存在：{}", run_id.0),
@@ -539,6 +539,18 @@ fn finish_run(
                 Some(run_id),
             );
             let _ = runtime.fail_backend_run(task_id, CODE_WORKFLOW_RUN_FAILED, &detail);
+        }
+        "aborted" if entry.task_pause_requested.load(Ordering::SeqCst) => {
+            // A monitor can observe this outcome after the user has resumed the
+            // task. Record the old attempt only; do not mutate the task state
+            // or forget the new run's registration.
+            let _ = runtime.store().append_event(
+                task_id,
+                "task.backend.paused",
+                attempt,
+                json!({"run_id": run_id}),
+                Some(run_id),
+            );
         }
         "aborted" => {
             // 暂停触发的运行中止由运行时转成 task.backend.paused；取消/外部中止转成失败。

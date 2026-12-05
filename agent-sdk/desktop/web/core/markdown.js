@@ -664,8 +664,21 @@ function renderPie(lines) {
   );
 }
 
+function renderSourceCode(code, lang) {
+  const lines = code.split("\n");
+  const gutter = lines.length > 1
+    ? `<span class="md-lines" aria-hidden="true">${lines.map((_, index) => index + 1).join("\n")}</span>`
+    : "";
+  return `<pre class="md-code"><div class="md-code-head"><span>${escapeHtml(lang || "code")}</span><button class="md-copy" data-code="${encodeURIComponent(code)}">复制</button></div><code>${gutter}<span class="md-src">${escapeHtml(code)}</span></code></pre>`;
+}
+
 function renderMarkdown(text) {
   if (!text) return "";
+  // A model can return an HTML document without Markdown fences. Never interpret
+  // its source as rich content or drop formatting in the normal chat bubble.
+  if (/^\s*(?:<!doctype\s+html(?:\s|>)|<html(?:\s|>))/i.test(text)) {
+    return renderSourceCode(text, "html");
+  }
   TEX_STORE = [];
   const lines = text.split("\n");
   const html = [];
@@ -696,15 +709,7 @@ function renderMarkdown(text) {
         codeFenceLength = 0;
         return;
       }
-      const code = codeLines.join("\n");
-      // 行号栏只在多行时出现；代码原文整体转义（不 token 化），复制按钮的 data-code 始终携带完整原文。
-      const gutter =
-        codeLines.length > 1
-          ? `<span class="md-lines" aria-hidden="true">${codeLines.map((_, index) => index + 1).join("\n")}</span>`
-          : "";
-      html.push(
-        `<pre class="md-code"><div class="md-code-head"><span>${escapeHtml(codeLang || "code")}</span><button class="md-copy" data-code="${encodeURIComponent(code)}">复制</button></div><code>${gutter}<span class="md-src">${escapeHtml(code)}</span></code></pre>`
-      );
+      html.push(renderSourceCode(codeLines.join("\n"), codeLang));
       codeLines = [];
     }
     inCode = false;

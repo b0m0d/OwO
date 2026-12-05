@@ -10,6 +10,11 @@
     return cache;
   }
   function bridge() { return root.owo?.customModels; }
+  function legacyBuiltIn(model) {
+    return Boolean(model && ["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"].includes(model.id) &&
+      (model.apiFormat || "openai") === "openai" &&
+      /^https:\/\/owo\.dafeiyu\.homes\/v1(?:\/chat\/completions)?\/?$/i.test(String(model.baseUrl || "").trim()));
+  }
   async function init() {
     const old = legacyModels();
     if (!bridge()) { cache = old.map(model => ({ ...model, migrationPending: true, hasKey: false })); initialized = true; problem = "credentials/desktop_required"; return cache; }
@@ -17,9 +22,10 @@
       apply(await bridge().list());
       if (old.length) {
         let keys; try { keys = JSON.parse(root.localStorage.getItem("owo.model-keys") || "{}"); } catch { throw Error("credentials/legacy_corrupt"); }
-        const result = await bridge().migrate({ models: old, keys });
-        apply(result);
-        const ids = new Set(result.migratedIds || []);
+        const result = await bridge().migrate({ models: old.filter(model => !legacyBuiltIn(model)), keys });
+        const migratedIds = [...(result.migratedIds || []), ...old.filter(legacyBuiltIn).map(model => model.id)];
+        apply({ ...result, models: [...(result.models || []), ...old.filter(legacyBuiltIn).map(model => ({ ...model, disabled: true, hasKey: false, apiKeyEnv: null }))] });
+        const ids = new Set(migratedIds);
         const current = legacyModels(), currentKeys = JSON.parse(root.localStorage.getItem("owo.model-keys") || "{}");
         const cleanup = new Set(current.filter(model => ids.has(model.id) &&
           JSON.stringify(model) === JSON.stringify(old.find(item => item.id === model.id)) &&

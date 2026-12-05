@@ -345,12 +345,26 @@ impl Agent {
             if history_truncated {
                 compact_truncate(&mut messages, self.config.context_limit);
             }
+            if self.config.strict_context_handoff {
+                let estimated = estimate_tokens_with_tools(&messages, &tools);
+                let trigger = self
+                    .config
+                    .auto_compact_pct
+                    .map(|pct| ((self.config.token_budget as f64) * pct) as usize)
+                    .unwrap_or(self.config.token_budget);
+                if estimated >= trigger {
+                    commit_turn_messages(session, &messages);
+                    return Err(AgentError::Gateway(
+                        "hosted_work_context_handoff_incomplete".into(),
+                    ));
+                }
+            }
             if history_compacted || history_truncated {
                 checkpoint::checkpoint_messages(session, &messages, options)?;
             }
 
             if self.config.budget_wrapup && self.provider.supports_auxiliary_requests() {
-                if let Some(cap_tokens) = usage_token_budget_cap_from_env() {
+                if let Some(cap_tokens) = self.config.turn_usage_token_budget() {
                     // Prefer provider's cumulative usage_snapshot() (the exact counter
                     // gateway's usage_budget_check() enforces), falling back to this turn's
                     // accumulated usage when a custom/mock provider does not track snapshots.
@@ -523,7 +537,7 @@ impl Agent {
                             );
                         let exhausted_progress = format_budget_wrapup_exhausted_progress(
                             used_tokens,
-                            usage_token_budget_cap_from_env(),
+                            self.config.turn_usage_token_budget(),
                         );
                         emit(
                             &mut events,
@@ -870,7 +884,7 @@ impl Agent {
                             && (self.config.turn_deadline.is_none()
                                 || budget.remaining(Phase::Model).is_ok());
                         let has_token_budget =
-                            usage_token_budget_cap_from_env().is_none_or(|cap| {
+                            self.config.turn_usage_token_budget().is_none_or(|cap| {
                                 let used = self
                                     .provider
                                     .usage_snapshot()

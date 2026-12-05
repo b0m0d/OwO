@@ -218,6 +218,21 @@ test("reply usage deduplicates identical provider receipts and does not guess co
   assert.equal(usage({ total_tokens: 0 }).text, "用量未知");
 });
 
+test("Work usage totals distinct hosted receipts without counting BYOK", () => {
+  const context = {};
+  runInNewContext(read("core/completion-record.js"), context);
+  const total = context.OwoCompletionRecord.hostedReceiptFromTurnStats;
+  const call = (id, credits, cached) => ({ request_id: id, model: "flash", succeeded: true,
+    hosted_credit_receipt: {centi_credits: credits, cached_prompt_tokens: cached} });
+  const first = call("one", 4, 12);
+  const second = { ...call("two", 6, 30), succeeded: false };
+  const usage = total({model_calls: [first, first, second, {succeeded: true, model: "BYOK"}]});
+  assert.equal(usage.centi_credits, 10);
+  assert.equal(usage.cached_prompt_tokens, 42);
+  assert.equal(total({model_calls: [first, call("one", 999, 12)]}).conflict, true);
+  assert.equal(total({model_calls: [{succeeded: true, model: "BYOK"}]}), null);
+});
+
 test("reply footer shows measured tokens without requiring elapsed time or attaching twice", () => {
   const children = [];
   const bubble = {
@@ -240,10 +255,35 @@ test("reply footer shows measured tokens without requiring elapsed time or attac
   assert.match(children[0].children[1].textContent, /积分无可归属/);
   children.length = 0;
   context.attachTurnDuration(bubble, { model_calls: [{
-    ...stats.model_calls[0], succeeded: true, hosted_credit_receipt: { centi_credits: 4, cached_prompt_tokens: 12 },
+    ...stats.model_calls[0], succeeded: true, hosted_credit_receipt: { centi_credits: 4, cached_prompt_tokens: 12, output_truncated: true },
   }] });
   assert.match(children[0].children[0].textContent, /317 Tokens.*OwO 积分扣除 0\.04/);
+  assert.match(children[0].children[0].textContent, /输出达到上限，已保留部分回答/);
   assert.match(children[0].children[1].textContent, /缓存 12/);
   assert.doesNotMatch(children[0].children[1].textContent, /积分无可归属/);
   assert.match(read("app-domain.js"), /if \(message.assistant_turn_usage\) attachTurnDuration\(bubble, message.assistant_turn_usage\)/);
+});
+
+test("turn credits sum every unique hosted call and never guess conflicting receipts", () => {
+  const context = {};
+  runInNewContext(read("core/completion-record.js"), context);
+  const receipt = context.OwoCompletionRecord.hostedReceiptFromTurnStats;
+  const call = (id, cents, cached, succeeded = true) => ({
+    model: "kimi-k3.1-pro", request_id: id, succeeded,
+    usage: { total_tokens: 10, prompt_tokens: 6, completion_tokens: 4 },
+    hosted_credit_receipt: { centi_credits: cents, cached_prompt_tokens: cached },
+  });
+  const total = receipt({ model_calls: [call("work-1", 4, 12), call("work-2", 6, 30), call("work-2", 6, 30)] });
+  assert.equal(total.centi_credits, 10);
+  assert.equal(total.cached_prompt_tokens, 42);
+  assert.equal(total.calls, 2);
+  assert.equal(total.conflict, undefined);
+  // A failed call that already settled is real spend and must be counted.
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), call("work-2", 6, 30, false)] }).centi_credits, 10);
+  // Conflicting receipts for one request, or a receipt without a request id, are never summed.
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), call("work-1", 9, 12)] }).conflict, true);
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), { ...call("", 6, 30) }] }).conflict, true);
+  // A custom model has no hosted receipt: tokens only, no credit ledger entry.
+  const custom = receipt({ model_calls: [{ model: "personal", request_id: "local-1", usage: { total_tokens: 10 } }] });
+  assert.equal(custom, null);
 });

@@ -80,6 +80,40 @@
       output: sum("completion_tokens"),
     };
   }
+  function hostedReceiptFromTurnStats(stats) {
+    const calls = Array.isArray(stats?.model_calls) ? stats.model_calls : [];
+    const byId = new Map();
+    const receipts = [];
+    for (const call of calls) {
+      const receipt = call?.hosted_credit_receipt;
+      // A rejected tool reply can still carry an authoritative provider settlement.
+      if (!receipt) continue;
+      if (!count(receipt.centi_credits)) return { conflict: true };
+      const id = typeof call.request_id === "string" ? call.request_id.trim() : "";
+      if (!id) { receipts.push(receipt); continue; }
+      const key = JSON.stringify([call.model || "", id]);
+      if (!byId.has(key)) { byId.set(key, receipt); continue; }
+      const previous = byId.get(key);
+      if (previous && (previous.centi_credits !== receipt.centi_credits ||
+          previous.cached_prompt_tokens !== receipt.cached_prompt_tokens ||
+          Boolean(previous.output_truncated) !== Boolean(receipt.output_truncated))) {
+        byId.set(key, null);
+      }
+    }
+    if ([...byId.values()].includes(null)) return { conflict: true };
+    receipts.push(...byId.values());
+    if (!receipts.length) return null;
+    if (receipts.length > 1 && receipts.length !== byId.size) return { conflict: true };
+    const credits = receipts.reduce((sum, r) => sum + r.centi_credits, 0);
+    if (!count(credits)) return { conflict: true };
+    return {
+      centi_credits: credits,
+      calls: receipts.length,
+      cached_prompt_tokens: receipts.every(r => count(r.cached_prompt_tokens))
+        ? receipts.reduce((sum, r) => sum + r.cached_prompt_tokens, 0) : null,
+      output_truncated: receipts.some(r => r.output_truncated === true),
+    };
+  }
   function formatTurnDuration(durationMs) {
     if (!Number.isFinite(durationMs) || durationMs < 0) return "";
     const seconds = Math.floor(durationMs / 1000);
@@ -93,5 +127,5 @@
       remainder && `${remainder} 秒`,
     ].filter(Boolean).join(" ");
   }
-  root.OwoCompletionRecord = Object.freeze({ summarize, fromTurnStats, usageFromTurnStats, formatTurnDuration });
+  root.OwoCompletionRecord = Object.freeze({ summarize, fromTurnStats, usageFromTurnStats, hostedReceiptFromTurnStats, formatTurnDuration });
 })(globalThis);
