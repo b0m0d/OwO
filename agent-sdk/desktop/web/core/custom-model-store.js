@@ -4,7 +4,7 @@
   function legacyModels() { try { const value = JSON.parse(root.localStorage.getItem("owo.custom-models") || "[]"); return Array.isArray(value) ? value : []; } catch { return []; } }
   function apply(snapshot) {
     cache = Array.isArray(snapshot?.models) ? snapshot.models : [];
-    if (typeof snapshot?.homeModel === "string") homeModel = snapshot.homeModel;
+    if (snapshot?.homeModel === null || typeof snapshot?.homeModel === "string") homeModel = snapshot.homeModel;
     problem = snapshot?.error || (snapshot?.encryptionAvailable === false ? "credentials/encryption_unavailable" : "");
     initialized = true;
     return cache;
@@ -17,6 +17,7 @@
   }
   async function init() {
     const old = legacyModels();
+    const handled = new Set();
     if (!bridge()) { cache = old.map(model => ({ ...model, migrationPending: true, hasKey: false })); initialized = true; problem = "credentials/desktop_required"; return cache; }
     try {
       apply(await bridge().list());
@@ -25,9 +26,9 @@
         const result = await bridge().migrate({ models: old.filter(model => !legacyBuiltIn(model)), keys });
         const migratedIds = [...(result.migratedIds || []), ...old.filter(legacyBuiltIn).map(model => model.id)];
         apply({ ...result, models: [...(result.models || []), ...old.filter(legacyBuiltIn).map(model => ({ ...model, disabled: true, hasKey: false, apiKeyEnv: null }))] });
-        const ids = new Set(migratedIds);
+        migratedIds.forEach(id => handled.add(id));
         const current = legacyModels(), currentKeys = JSON.parse(root.localStorage.getItem("owo.model-keys") || "{}");
-        const cleanup = new Set(current.filter(model => ids.has(model.id) &&
+        const cleanup = new Set(current.filter(model => handled.has(model.id) &&
           JSON.stringify(model) === JSON.stringify(old.find(item => item.id === model.id)) &&
           currentKeys[model.id] === keys[model.id]).map(model => model.id));
         for (const id of cleanup) delete currentKeys[id];
@@ -37,7 +38,7 @@
         if (result.conflictedIds?.length && !problem) problem = "credentials/migration_conflict";
       }
     } catch { problem = "credentials/migration_pending"; }
-    for (const model of old) if (!cache.some(item => item.id === model.id)) cache.push({ ...model, migrationPending: true, hasKey: false });
+    for (const model of old) if (!handled.has(model.id) && !cache.some(item => item.id === model.id)) cache.push({ ...model, migrationPending: true, hasKey: false });
     initialized = true; return cache;
   }
   async function upsert(model, apiKey, previousId) {

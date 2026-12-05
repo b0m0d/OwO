@@ -152,6 +152,65 @@ async fn settings_image_declaration_roundtrip_and_invalid_update_is_atomic() {
     );
 }
 
+#[tokio::test]
+async fn settings_explicitly_empty_model_clears_stale_runtime_selection() {
+    if std::env::var_os("OWO_EMPTY_MODEL_SETTINGS_TEST_CHILD").is_none() {
+        // Environment variables are process-global. Keep this API contract isolated
+        // from unrelated tests running in the same integration-test binary.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "settings_explicitly_empty_model_clears_stale_runtime_selection",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("OWO_EMPTY_MODEL_SETTINGS_TEST_CHILD", "1")
+            .env("OPENAI_MODEL", "deleted-custom-model")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let (_dir, state, app) = fixture_app(Arc::new(Idle));
+    let response = app
+        .clone()
+        .oneshot(http_request(&state, "/settings", json!({"theme":"dark"})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        std::env::var("OPENAI_MODEL").unwrap(),
+        "deleted-custom-model"
+    );
+    for model in ["replacement-model", ""] {
+        let response = app
+            .clone()
+            .oneshot(http_request(&state, "/settings", json!({"model":model})))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    assert_eq!(
+        std::env::var("OPENAI_MODEL"),
+        Err(std::env::VarError::NotPresent)
+    );
+    let response = app
+        .oneshot(http_request(&state, "/settings", json!({"model":""})))
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(value["runtime"]["model"], "");
+    assert!(!value["runtime"]["model"]
+        .as_str()
+        .unwrap()
+        .contains("deleted-custom"));
+}
+
 fn fixture_app(
     provider: Arc<dyn ModelProvider>,
 ) -> (

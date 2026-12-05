@@ -201,6 +201,72 @@ test("download streams installer, verifies SHA-256, cleans bad part, and install
   assert.equal(rechecked.downloadedPath, done.downloadedPath);
 });
 
+test("startup removes completed installers but preserves newer and unrelated files", t => {
+  const { downloadDir, userDataDir } = makeTempDirs(t);
+  fs.mkdirSync(downloadDir, { recursive: true });
+  const installed = [
+    "OwO-Agent-Setup-0.1.4-x64.exe",
+    "OwO-Agent-Setup-0.1.6-x64.exe",
+    "OwO-Agent-Setup-0.1.7-x64.exe",
+    "OwO-Agent-Setup-0.1.10-x64.exe",
+  ];
+  const retained = [
+    "OwO-Agent-Setup-0.1.11-x64.exe",
+    "OwO-Agent-Setup-0.1.11-x64.exe.part",
+    "OwO-Agent-Setup-0.1.4-x64.exe.backup",
+    "OwO-Agent-Setup-0.1.4-x86.exe",
+    "manual-download.exe",
+  ];
+  for (const name of [...installed, ...retained]) fs.writeFileSync(path.join(downloadDir, name), name);
+  const updater = new DesktopUpdater({ currentVersion: "0.1.10", userDataDir, downloadDir });
+  assert.equal(fs.readdirSync(downloadDir).length, installed.length + retained.length);
+  updater.cleanupCompletedInstallers();
+  assert.deepEqual(fs.readdirSync(downloadDir).sort(), retained.sort());
+  assert.equal(updater.status().phase, "idle");
+
+  // Cleanup is best effort, synchronous and never prevents update checks.
+  const missing = new DesktopUpdater({ currentVersion: "0.1.10", userDataDir, downloadDir: path.join(downloadDir, "missing") });
+  assert.doesNotThrow(() => missing.cleanupCompletedInstallers());
+  assert.equal(missing.status().phase, "idle");
+});
+
+test("startup never follows installer-named links or removes directories", t => {
+  const { root, downloadDir, userDataDir } = makeTempDirs(t);
+  const outside = path.join(root, "outside.exe");
+  fs.writeFileSync(outside, "preserve");
+  fs.mkdirSync(downloadDir, { recursive: true });
+  const name = "OwO-Agent-Setup-0.1.10-x64.exe";
+  fs.mkdirSync(path.join(downloadDir, name));
+  assert.doesNotThrow(() => new DesktopUpdater({ currentVersion: "0.1.10", userDataDir, downloadDir }).cleanupCompletedInstallers());
+  assert.equal(fs.readFileSync(outside, "utf8"), "preserve");
+  assert.equal(fs.statSync(path.join(downloadDir, name)).isDirectory(), true);
+  if (process.platform === "win32") {
+    // Symlink creation may require a developer-mode privilege; skip only that probe.
+    try { fs.symlinkSync(outside, path.join(root, "linked.exe"), "file"); }
+    catch { t.skip("Windows symlink privilege is unavailable"); return; }
+    fs.rmSync(path.join(downloadDir, name), { recursive: true });
+    fs.renameSync(path.join(root, "linked.exe"), path.join(downloadDir, name));
+  } else {
+    fs.rmSync(path.join(downloadDir, name), { recursive: true });
+    fs.symlinkSync(outside, path.join(downloadDir, name), "file");
+  }
+  new DesktopUpdater({ currentVersion: "0.1.10", userDataDir, downloadDir }).cleanupCompletedInstallers();
+  assert.equal(fs.lstatSync(path.join(downloadDir, name)).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(outside, "utf8"), "preserve");
+});
+
+test("cleanup refuses an installer cache rooted at a directory link", t => {
+  const { root, downloadDir, userDataDir } = makeTempDirs(t);
+  const outside = path.join(root, "outside-cache");
+  fs.mkdirSync(outside);
+  const target = path.join(outside, "OwO-Agent-Setup-0.1.10-x64.exe");
+  fs.writeFileSync(target, "keep");
+  fs.symlinkSync(outside, downloadDir, process.platform === "win32" ? "junction" : "dir");
+  const updater = new DesktopUpdater({ currentVersion: "0.1.11", userDataDir, downloadDir });
+  updater.cleanupCompletedInstallers();
+  assert.equal(fs.readFileSync(target, "utf8"), "keep");
+});
+
 test("setAutoCheck persists across DesktopUpdater instances", t => {
   const { userDataDir, downloadDir } = makeTempDirs(t);
   const first = new DesktopUpdater({ currentVersion: "0.1.1", userDataDir, downloadDir });

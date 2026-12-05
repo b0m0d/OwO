@@ -127,6 +127,28 @@ class DesktopUpdater {
     this._downloadInFlight = null;
   }
 
+  // Call after the installed client has successfully loaded its window.
+  // Remove only installers at or below the running version: a newer pending update
+  // must survive, as must unrelated files and failed/in-progress downloads.
+  cleanupCompletedInstallers() {
+    let names;
+    try {
+      if (!SEMVER_RE.test(this.currentVersion) || !this.downloadDir || !fs.lstatSync(this.downloadDir).isDirectory()) return;
+      names = fs.readdirSync(this.downloadDir);
+    } catch { return; }
+    for (const name of names) {
+      const match = /^OwO-Agent-Setup-(\d+\.\d+\.\d+)-x64\.exe$/.exec(name);
+      if (!match || compareSemver(match[1], this.currentVersion) > 0) continue;
+      const target = path.join(this.downloadDir, name);
+      try {
+        // Refuse directories, junctions and links; never recurse out of the cache.
+        if (!fs.lstatSync(target).isFile()) continue;
+        fs.rmSync(target, { force: true });
+        if (this.downloadedPath && path.resolve(this.downloadedPath) === path.resolve(target)) this.downloadedPath = null;
+      } catch { /* A locked installer may be retried on the next startup. */ }
+    }
+  }
+
   _readPref() {
     if (!this.prefPath) return true;
     try {

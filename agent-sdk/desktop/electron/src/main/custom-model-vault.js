@@ -164,8 +164,13 @@ class CustomModelVault {
   remove(id, sync) {
     return this.transact(data => {
       const old = data.models.find(r => r.id === id);
-      if (!old) return {};
-      data.models = data.models.map(r => r.id === id ? { ...normalize(r), disabled: true } : r);
+      if (!old || old.disabled) return {};
+      // An explicit user deletion removes both the connection and its encrypted key.
+      // Legacy records already marked disabled stay non-routable; migration still
+      // treats a same-id legacy entry as a conflict rather than reviving it.
+      data.models = data.models.filter(r => r.id !== id);
+      // Keep only the former ID as a migration block, never the endpoint or key.
+      data.removedModelIds = [...new Set([...(data.removedModelIds || []), id])];
       return {};
     }, sync);
   }
@@ -195,6 +200,11 @@ class CustomModelVault {
         if (old) {
           const equal = !old.disabled && sameBinding(old, model) && (!key || this.trySecret(old) === key);
           (equal ? migratedIds : conflictedIds).push(model.id); continue;
+        }
+        if (data.removedModelIds?.includes(model.id)) {
+          // Confirm the stale legacy source has been handled so its local key is removed.
+          migratedIds.push(model.id);
+          continue;
         }
         data.models.push(key ? this.seal(model, key) : model); migratedIds.push(model.id);
       }

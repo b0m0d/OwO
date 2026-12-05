@@ -36,7 +36,7 @@ const state = {
   attachments: [],
   selectionVersion: 0,
   selectedModel: "",
-  homeModelPreference: "",
+  homeModelPreference: null,
   hostedWorkAvailable: null,
   // 会话工作模式（"agent" / "chat"）：由 GET /session/{id} 同步，未建会话时用于建会话。
   // 默认对话：新对话不需要先选工作区，符合 ChatGPT 式「打开就能聊」。
@@ -95,27 +95,31 @@ const sessionModelUpdateQueue = ModelRouting.createSessionModelUpdateQueue((sess
 const HOME_MODEL_KEY = "owo.home-model";
 
 function getDefaultModel(catalog = composerModelCatalog()) {
-  const saved = String(state.settings?.model || "").trim();
-  const customDefault = catalog.customModels.some(item => item.id === saved) ? saved : "";
-  return ModelRouting.firstAvailableModel(catalog.entries, customDefault,
-    ModelRouting.effectiveDefaultModel(state.settings || {}));
+  const configured = state.settings?.model;
+  if (typeof configured === "string") {
+    const saved = configured.trim();
+    if (!saved) return "";
+    const selected = catalog.legacyChatAliases?.get(saved) || saved;
+    if (catalog.hostedWorkUnavailable && selected.startsWith("owo-hosted:")) return selected;
+    return catalog.entries.some(item => item.id === selected) ? selected : "";
+  }
+  return ModelRouting.firstAvailableModel(catalog.entries, ModelRouting.effectiveDefaultModel(state.settings || {}));
 }
 
 function getHomeModel(catalog = composerModelCatalog()) {
   const preference = state.homeModelPreference;
+  if (preference == null) return getDefaultModel(catalog);
   const selected = catalog.legacyChatAliases?.get(preference) || preference;
-  // Keep an explicitly selected hosted model on a disabled account so sending
-  // cannot silently switch to (and bill) a configured direct provider.
-  if (catalog.hostedWorkUnavailable && selected?.startsWith("owo-hosted:")) return selected;
-  return ModelRouting.firstAvailableModel(catalog.entries, selected, getDefaultModel(catalog));
+  if (catalog.hostedWorkUnavailable && selected.startsWith("owo-hosted:")) return selected;
+  return catalog.entries.some(item => item.id === selected) ? selected : "";
 }
 
 function loadHomeModel() {
   let saved = window.OwoCustomModels.homeModel?.();
-  if (saved === undefined) {
+  if (saved == null) {
     try { saved = localStorage.getItem(HOME_MODEL_KEY); } catch (_) {}
   }
-  state.homeModelPreference = saved || "";
+  state.homeModelPreference = typeof saved === "string" ? saved : null;
 }
 
 function rememberHomeModel(model) {
@@ -141,7 +145,7 @@ function refreshComposerModelChip() {
   const recoverable = catalog.entries.length > 0;
   if (text) {
     // 当前模型没连接但还有别的可用模型时仍显示它的名字，让用户知道该换掉哪一个。
-    text.textContent = ready || recoverable ? (window.OwoModelDisplay.label(model, catalog.entries.find(entry => entry.id === model)?.label) || "模型") : "未连接模型";
+    text.textContent = ready ? (window.OwoModelDisplay.label(model, catalog.entries.find(entry => entry.id === model)?.label) || "模型") : recoverable ? "请选择模型" : "未连接模型";
   }
   const glyph = $("composerModelGlyph");
   if (glyph && window.OwoModelPickerView?.modelGlyph) glyph.innerHTML = window.OwoModelPickerView.modelGlyph(model, text?.textContent);
@@ -4431,7 +4435,8 @@ function hydrateRemoteModels() {
 /// 判定顺序：runtime.provider（核心识别出的服务商 id）→ settings.provider.base_url.
 function syncProviderModels(presetOverride) {
   const registry = window.OwoProviderPresets;
-  const ready = Boolean(getDefaultModel());
+  const hasAvailableModels = !providerGateMissing() || (composerModelCatalog().customModels?.length || 0) > 0;
+  const selectedDefault = getDefaultModel();
   const select = $("settingsModel");
   if (!registry || !select || typeof registry.presets !== "function") return;
   const settings = state.settings || {};
@@ -4440,35 +4445,33 @@ function syncProviderModels(presetOverride) {
     .filter(Boolean);
   dependentRows.forEach((node) => {
     const row = node.closest?.(".settings-row") || node;
-    row.classList.toggle("model-unavailable", !ready);
+    row.classList.toggle("model-unavailable", !hasAvailableModels);
   });
-  select.disabled = !ready;
+  select.disabled = !hasAvailableModels;
   let placeholder = select.querySelector("option[data-model-placeholder]");
-  if (!ready) {
+  if (!hasAvailableModels || !selectedDefault) {
     if (!placeholder) {
       placeholder = document.createElement("option");
       placeholder.value = "";
       placeholder.dataset.modelPlaceholder = "1";
       select.prepend(placeholder);
     }
-    placeholder.textContent = "未连接模型";
+    placeholder.textContent = hasAvailableModels ? "请选择默认模型" : "未连接模型";
     for (const option of select.options) {
-      if (option !== placeholder) option.hidden = true;
+      if (option !== placeholder) option.hidden = !hasAvailableModels;
     }
     select.value = "";
     const hint = $("modelCompatibilityHint");
     if (hint) {
       hint.hidden = false;
-      hint.textContent = "连接模型服务后才能选择默认模型。";
+      hint.textContent = hasAvailableModels ? "请选择默认模型后继续。" : "连接模型服务后才能选择默认模型。";
     }
     refreshComposerModelChip();
-    return;
-  }
-  placeholder?.remove();
-  for (const option of select.options) option.hidden = false;
+    if (!hasAvailableModels) return;
+  } else placeholder?.remove();
   const imageInput = $("providerImageInput");
   if (imageInput) imageInput.disabled = false;
-  const currentModel = String(select.value || getDefaultModel());
+  const currentModel = String(select.value || selectedDefault);
   const baseUrl = String((settings.provider && settings.provider.base_url) || "").toLowerCase();
   const remoteCatalog = window.OwoRemoteModels;
   const remoteIds = remoteCatalog && remoteCatalog.baseUrl === baseUrl.replace(/\/+$/, "") &&
@@ -4570,7 +4573,7 @@ function renderCustomModels() {
     select.appendChild(option);
   }
   if (!models.length) {
-    list.innerHTML = '<div class="sub">暂无额外模型。</div>';
+    list.innerHTML = '<div class="sub">暂无自定义模型。点击上方「添加模型」创建连接。</div>';
     return;
   }
   list.innerHTML = "";
@@ -4587,7 +4590,7 @@ function renderCustomModels() {
       <div class="model-row-actions">
         <button type="button" class="ghost" data-act="default">设为默认</button>
         <button type="button" class="ghost" data-act="edit">编辑</button>
-        <button type="button" class="ghost danger-text" data-act="remove">移除</button>
+        <button type="button" class="ghost danger-text" data-act="remove">删除</button>
       </div>`;
     row.querySelector('[data-act="default"]').addEventListener("click", async () => {
       select.value = model.id;
@@ -4595,21 +4598,41 @@ function renderCustomModels() {
       if (result.ok) showToast(`默认模型已切换为 ${displayName}`, "ok");
     });
     row.querySelector('[data-act="edit"]').addEventListener("click", () => openCustomModelDialog(model));
-    row.querySelector('[data-act="remove"]').addEventListener("click", () =>
+    row.querySelector('[data-act="remove"]').addEventListener("click", () => {
+      const wasDefault = String(state.settings?.model || "").trim() === model.id;
+      const wasSelected = getComposerModel() === model.id;
       confirmModal({
-        title: "移除自定义模型",
-        message: `确定移除「${displayName}」？该操作只影响本机设置。`,
-        confirmText: "移除",
+        title: "删除自定义模型",
+        message: `确定删除「${displayName}」？将删除本机连接和已保存的密钥，历史对话不受影响。${wasDefault || wasSelected ? "删除后需要重新选择模型。" : ""}`,
+        confirmText: "删除模型",
         kind: "danger",
         onConfirm: async () => {
-          await window.OwoCustomModels.remove(model.id);
-          state.settings.custom_models = loadCustomModels();
-          renderCustomModels();
-          updateModelGate();
-          showToast("已移除自定义模型", "ok");
+          try {
+            await window.OwoCustomModels.remove(model.id);
+            let defaultCleared = false;
+            if (wasDefault) {
+              state.settings.model = "";
+              if ($("settingsModel")) $("settingsModel").value = "";
+              defaultCleared = (await saveSettings({ clearDefaultModel: true, silent: true })).ok;
+            }
+            // Explicit session overrides remain blocked until a new model is chosen.
+            // Clearing an override while the default survives would switch services.
+            if (wasDefault && state.selectedModel === model.id) state.selectedModel = "";
+            if (state.homeModelPreference === model.id) rememberHomeModel("");
+            state.settings.custom_models = loadCustomModels();
+            renderCustomModels();
+            refreshComposerModelChip();
+            updateModelGate();
+            showToast(defaultCleared || !wasDefault
+              ? "已删除自定义模型。" + (wasDefault || wasSelected ? "请重新选择模型。" : "")
+              : "模型已删除，但默认模型设置未能保存；请重新选择并保存模型。",
+              defaultCleared || !wasDefault ? "ok" : "error");
+          } catch (error) {
+            showToast("模型未删除：" + friendlyError(error), "error");
+          }
         },
-      })
-    );
+      });
+    });
     list.appendChild(row);
   }
 }
@@ -4650,7 +4673,7 @@ async function fillPresetOptions() {
 function openCustomModelDialog(existing) {
   const model = existing || { apiFormat: "openai" };
   openModal({
-    title: existing ? "编辑额外模型连接" : "添加额外模型连接",
+    title: existing ? "编辑自定义模型连接" : "添加自定义模型连接",
     body: `
       <div class="form-grid">
         <label class="field-label">服务商预设
@@ -4786,7 +4809,7 @@ function openCustomModelDialog(existing) {
           renderCustomModels();
           updateModelGate();
           close();
-          showToast(`已保存额外模型连接 ${next.label}`, "ok");
+          showToast(`已保存自定义模型连接 ${next.label}`, "ok");
         },
       },
     ],
@@ -5006,7 +5029,8 @@ async function saveSettings(options = {}) {
     const settings = { ...(state.settings || {}) };
     if (options.reasoningEffort !== undefined) settings.reasoning_effort = options.reasoningEffort;
     delete settings.custom_models; // 自定义模型只存本机，不发给服务端
-    settings.model = $("settingsModel").value.trim() || String(state.settings?.runtime?.model || "").trim();
+    const explicitClear = options.clearDefaultModel || state.settings?.model === "";
+    settings.model = $("settingsModel").value.trim() || (explicitClear ? "" : String(state.settings?.runtime?.model || "").trim());
     const resp = await api("/settings", {
       method: "POST",
       body: JSON.stringify(settings),
@@ -6733,6 +6757,7 @@ const ACCOUNT_MENU_ICONS = {
   settings: accountMenuIcon('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'),
   pet: accountMenuIcon('<circle cx="4.6" cy="10.4" r="1.8"/><circle cx="8.9" cy="5.2" r="1.8"/><circle cx="15.1" cy="5.2" r="1.8"/><circle cx="19.4" cy="10.4" r="1.8"/><path d="M12 11.6c-2.7 0-5.6 3.5-5.6 6 0 1.6 1.1 2.5 2.6 2.5 1.2 0 2-.6 3-.6s1.8.6 3 .6c1.5 0 2.6-.9 2.6-2.5 0-2.5-2.9-6-5.6-6z"/>'),
   usage: accountMenuIcon('<path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/>'),
+  update: accountMenuIcon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
   reconnect: accountMenuIcon('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'),
   logout: accountMenuIcon('<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>'),
 };

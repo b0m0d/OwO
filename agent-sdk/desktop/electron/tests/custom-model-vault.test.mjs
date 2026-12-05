@@ -41,12 +41,36 @@ test("no plaintext fallback when native encryption is unavailable",async t=>{
  const f=fixture(t);f.codec.isEncryptionAvailable=()=>false;
  await assert.rejects(f.vault.upsert({...f.model,apiKey:f.secret}),/encryption_unavailable/);assert.equal(fs.existsSync(f.file),false);
 });
-test("duplicate legacy ids preserve conflicts; removal leaves no reusable key",async t=>{
+test("duplicate legacy ids preserve conflicts; explicit deletion removes the encrypted connection",async t=>{
  const f=fixture(t);await f.vault.upsert({...f.model,apiKey:f.secret});
- const r=await f.vault.migrate([f.model,{...f.model,id:"new"}],{[f.model.id]:"different","new":f.secret});
+ const r=await f.vault.migrate([f.model,{...f.model,id:"new"}],{[f.model.id]:"different","new":crypto.randomBytes(24).toString("hex")});
  assert.deepEqual(r.conflictedIds,[f.model.id]);assert.deepEqual(r.migratedIds,["new"]);
- await f.vault.remove(f.model.id);assert.ok(!Object.values(f.vault.environment()).includes(f.secret)||f.vault.snapshot().models.find(m=>m.id==="new").hasKey);
- const removed=f.vault.read().models.find(m=>m.id===f.model.id);assert.equal(removed.sealed,undefined);assert.equal(removed.disabled,true);
+ const revoked=[];
+ await f.vault.remove(f.model.id,async(next,before)=>revoked.push({next:next.map(m=>m.id),before:before.map(m=>m.id)}));
+ assert.ok(!Object.values(f.vault.environment()).includes(f.secret));
+ assert.equal(f.vault.read().models.filter(m=>m.id==="new").length,1);
+ assert.equal(f.vault.read().models.some(m=>m.id===f.model.id),false);
+ assert.equal(f.vault.snapshot().models.some(m=>m.id===f.model.id),false);
+ assert.deepEqual(revoked,[{next:["new"],before:[f.model.id,"new"]}]);
+ assert.equal((await f.vault.remove("not-present")).models.length,1);
+});
+test("deleted credentials stay erased when a stale legacy store is imported again",async t=>{
+ const f=fixture(t);
+ await f.vault.upsert({...f.model,apiKey:f.secret});
+ let count=0;
+ await assert.rejects(f.vault.remove(f.model.id,async()=>{if(++count===1)throw Error("host_failed");}),/host_failed/);
+ assert.equal(f.vault.snapshot().models.length,1);
+ await f.vault.remove(f.model.id);
+ const reopened=new CustomModelVault(f.file,f.codec);
+ const erased=reopened.read();
+ assert.deepEqual(erased.models,[]);
+ assert.deepEqual(erased.removedModelIds,[f.model.id]);
+ const migrated=await reopened.migrate([f.model],{[f.model.id]:f.secret});
+ assert.deepEqual(migrated.migratedIds,[f.model.id]);
+ assert.deepEqual(migrated.models,[]);
+ assert.deepEqual(reopened.environment(),{});
+ await reopened.upsert({...f.model,apiKey:f.secret});
+ assert.equal(reopened.snapshot().models.length,1,"explicit re-add stays available");
 });
 test("only exact legacy OwO relay records are retired; personal connections survive",async t=>{
  const f=fixture(t);
