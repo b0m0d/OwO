@@ -29,7 +29,7 @@ jobs:
           $run=$env:SOURCE_RUN
           if($run -notmatch '^\d+$'){throw 'numeric run required'}
           $meta=gh run view $run -R b0m0d/OwO --json headSha,conclusion | ConvertFrom-Json
-          if($LASTEXITCODE -or $meta.conclusion -ne 'success' -or $meta.headSha -ne '7f5a3c2c4ad94693d83f0a7ca15e9fbca4b69a93'){throw 'not the reviewed candidate'}
+          if($LASTEXITCODE -or $meta.conclusion -ne 'success' -or $meta.headSha -ne 'be5fafa2cfa15c82426ad055673acade2ae0eb36'){throw 'not the reviewed candidate'}
           $scratch=Join-Path $env:RUNNER_TEMP 'owo-real-nsis-019'
           $null=New-Item -ItemType Directory $scratch
           $app=Join-Path $scratch 'OwOApp'
