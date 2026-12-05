@@ -440,10 +440,40 @@ async fn abort_marks_aborted() {
     assert_eq!(response.status(), StatusCode::OK);
     let value = body_json(response).await;
     assert_eq!(value["abort_requested"], json!(true));
+    let entry = workflow_api::get_run(&run_id).unwrap();
+    assert!(!entry
+        .task_pause_requested
+        .load(std::sync::atomic::Ordering::Acquire));
 
     let snapshot = poll_run(state.clone(), &run_id).await;
     assert_eq!(snapshot["state"], json!("aborted"));
     drop(temp);
+}
+
+#[tokio::test]
+async fn task_pause_marks_only_its_workflow_run() {
+    let (state, _temp) = test_state().await;
+    write_flow(&state.workspace.clone(), "demo", &sample_flow());
+    let start_run = |state| async move {
+        let response = send(state, "POST", "/workflow/demo/run", Some("{}")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        body_json(response).await["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let paused = start_run(state.clone()).await;
+    let other = start_run(state).await;
+
+    assert!(workflow_api::request_task_pause(&paused));
+    let is_pause = |run_id| {
+        workflow_api::get_run(run_id)
+            .unwrap()
+            .task_pause_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
+    assert!(is_pause(&paused));
+    assert!(!is_pause(&other));
 }
 
 /// 执行中的 abort 必须真的让引擎停下，而不是只在启动窗口内有效。
