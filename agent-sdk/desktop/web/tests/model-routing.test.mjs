@@ -24,6 +24,125 @@ test("runtime model wins over stale saved-model value", () => {
   assert.equal(routing.effectiveDefaultModel({model:"deepseek-chat"}),"deepseek-chat");
   assert.equal(routing.effectiveDefaultModel({}),"");
 });
+test("deleted and explicitly empty defaults never silently select another service", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const source = /function getDefaultModel\(catalog = composerModelCatalog\(\)\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(source);
+  const entries = [{ id: "other-service" }, { id: "custom-to-delete" }];
+  const context = {
+    state: { settings: { model: "custom-to-delete", runtime: { model: "custom-to-delete" } } },
+    ModelRouting: routing,
+  };
+  runInNewContext(source[0], context);
+  const catalog = { entries, customModels: [] };
+  assert.equal(context.getDefaultModel(catalog), "custom-to-delete");
+  context.state.settings = { model: "custom-to-delete", runtime: { model: "custom-to-delete" } };
+  assert.equal(context.getDefaultModel({ entries: [entries[0]], customModels: [] }), "");
+  context.state.settings = { model: "", runtime: { model: "custom-to-delete" } };
+  assert.equal(context.getDefaultModel(catalog), "");
+  context.state.settings = { model: null, runtime: { model: "other-service" } };
+  assert.equal(context.getDefaultModel(catalog), "other-service", "环境注入且未保存默认模型时保持原行为");
+  context.state.settings = { runtime: { model: "other-service" } };
+  assert.equal(context.getDefaultModel(catalog), "other-service");
+});
+
+test("an unselected default keeps the settings picker usable", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const source = /function syncProviderModels\(presetOverride\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(source);
+  const option = (value, dataset = {}) => ({ value, dataset, hidden: false, disabled: false, textContent: value, remove() {} });
+  const select = {
+    value: "", disabled: true,
+    options: [option("other-service"), option("__owo_add_model__", { addModel: "1" })],
+    querySelector(selector) {
+      const value = selector.match(/option\[value="(.*)"\]/)?.[1];
+      if (value) return this.options.find(item => item.value === value) || null;
+      if (selector === "option[data-model-placeholder]") return this.options.find(item => item.dataset.modelPlaceholder) || null;
+      return null;
+    },
+    prepend(item) { this.options.unshift(item); },
+    appendChild(item) { this.options.push(item); },
+  };
+  const context = {
+    state: { settings: { model: "", runtime: { provider: "bigmodel" }, provider: {} } },
+    window: { OwoProviderPresets: { presets: () => [{ id: "bigmodel", models: ["other-service"] }] } },
+    ModelRouting: routing,
+    CSS: { escape: value => value },
+    document: { createElement: () => option("") },
+    isReasoningModel: () => false,
+    loadCustomModels: () => [],
+    composerModelCatalog: () => ({ entries: [{ id: "other-service" }] }),
+    providerGateMissing: () => false,
+    getDefaultModel: () => "",
+    refreshComposerModelChip: () => {},
+    $: id => id === "settingsModel" ? select : null,
+  };
+  runInNewContext(source[0] + "\nsyncProviderModels();", context);
+  assert.equal(select.disabled, false);
+  assert.equal(select.value, "");
+  assert.equal(select.options[0].textContent, "请选择默认模型");
+  assert.equal(select.options.find(item => item.value === "other-service").hidden, false);
+});
+
+test("deleting a custom model clears its persisted selections without falling back", async () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const source = /function renderCustomModels\(\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(source);
+  const removed = { id: "custom-to-delete", label: "deleted", apiFormat: "openai" };
+  const buttons = {};
+  const row = {
+    innerHTML: "",
+    querySelector(selector) {
+      const action = selector.match(/data-act="(.*)"/)?.[1];
+      return { addEventListener(_, handler) { buttons[action] = handler; } };
+    },
+  };
+  const list = { innerHTML: "", appendChild() {} };
+  let dialog = null;
+  let remaining = [removed];
+  let homeCleared = 0;
+  let refreshed = 0;
+  const settingsSelect = { value: removed.id, options: [], appendChild() {} };
+  const context = {
+    state: {
+      settings: { model: removed.id },
+      selectedModel: removed.id,
+      homeModelPreference: removed.id,
+    },
+    window: {
+      OwoCustomModels: { async remove(id) { assert.equal(id, removed.id); remaining = []; }, status: () => ({}) },
+      OwoModelDisplay: { label: id => id },
+    },
+    document: { createElement: tag => tag === "option" ? { dataset: {} } : row },
+    loadCustomModels: () => remaining,
+    $: id => id === "customModelList" ? list : id === "settingsModel" ? settingsSelect : null,
+    esc: String,
+    ModelRouting: routing,
+    getComposerModel: () => removed.id,
+    confirmModal(value) { dialog = value; },
+    async saveSettings(options) {
+      assert.equal(options.clearDefaultModel, true);
+      return { ok: true };
+    },
+    rememberHomeModel(value) { assert.equal(value, ""); homeCleared += 1; },
+    renderCustomModels() {},
+    refreshComposerModelChip() { refreshed += 1; },
+    updateModelGate() {},
+    showToast() {},
+    friendlyError: String,
+    openCustomModelDialog() {},
+  };
+  runInNewContext(source[0] + "\nrenderCustomModels();", context);
+  assert.deepEqual(buttons.default ? Object.keys(buttons).sort() : [], ["default", "edit", "remove"]);
+  await buttons.remove();
+  assert.equal(dialog.title, "删除自定义模型");
+  assert.match(dialog.message, /本机连接和已保存的密钥/);
+  await dialog.onConfirm();
+  assert.equal(context.state.settings.model, "");
+  assert.equal(context.state.selectedModel, "");
+  assert.equal(homeCleared, 1);
+  assert.equal(refreshed, 1);
+});
 test("empty session model clears the override", () => {
   assert.deepEqual(routing.buildSessionModelRequest("  "),{model:null});
   assert.deepEqual(routing.buildSessionModelRequest("glm-5.3-flash"),{model:"glm-5.3-flash"});
@@ -91,6 +210,7 @@ test("settings model list adds supported options and marks only the incompatible
     document: { createElement: () => option("") },
     isReasoningModel: () => false,
     getDefaultModel: () => select.value,
+    providerGateMissing: () => false,
     loadCustomModels: () => [],
     refreshComposerModelChip: () => {},
     $: (id) => id === "settingsModel" ? select : id === "modelCompatibilityHint" ? hint : null,
@@ -137,6 +257,7 @@ test("Qwen runtime alias filters composer/settings choices even when endpoint ca
     document: { createElement: () => option("") },
     isReasoningModel: () => false,
     getDefaultModel: () => select.value,
+    providerGateMissing: () => false,
     loadCustomModels: () => [],
     refreshComposerModelChip: () => {},
     $: (id) => id === "settingsModel" ? select : null,
@@ -408,7 +529,7 @@ test("custom connections carry exact declarations and reject stale declarations"
 });
 
 
-test("home model falls back to the first configured connection when a saved model was removed", () => {
+test("deleted home model stays unselected instead of switching to the first connection", () => {
   const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
   const functions = ["getDefaultModel", "getHomeModel", "getComposerModel", "modelGateMissing", "composerModelCatalog"]
     .map(name => new RegExp("function " + name + "\\([^\\n]*\\) \\{[\\s\\S]*?\\n\\}").exec(app)[0]).join("\n");
@@ -422,7 +543,12 @@ test("home model falls back to the first configured connection when a saved mode
   ];
   const context = { state, window: {}, ModelRouting: routing, loadCustomModels: () => records, providerGateMissing: () => true };
   const get = runInNewContext(functions + "\n(() => [getComposerModel(), getHomeModel(), modelGateMissing()]);", context);
-  assert.deepEqual([...get()], ["local-first", "local-first", false]);
+  assert.deepEqual([...get()], ["", "", true]);
+  state.settings = { model: "local-second" };
+  state.homeModelPreference = "";
+  assert.equal(context.getHomeModel(), "", "explicit clear does not fall back to a different provider");
+  state.homeModelPreference = null;
+  assert.equal(context.getHomeModel(), "local-second", "a never-selected home can follow the default");
   state.homeModelPreference = "local-second";
   assert.deepEqual([...get()], ["local-second", "local-second", false]);
   state.sessionId = "existing";

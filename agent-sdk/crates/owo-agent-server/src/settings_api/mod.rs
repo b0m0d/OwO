@@ -693,10 +693,12 @@ pub(super) async fn settings_update(
         Some(spec) => state.agent.policy().set_spec(spec),
         None => state.agent.policy().clear_spec(),
     }
-    if let Some(model) = &settings.model {
-        if !model.trim().is_empty() {
-            std::env::set_var("OPENAI_MODEL", model);
-        }
+    match settings.model.as_deref().map(str::trim) {
+        Some(model) if !model.is_empty() => std::env::set_var("OPENAI_MODEL", model),
+        // Only an explicit empty value revokes the selection. An unrelated partial
+        // settings update must preserve the host-injected runtime configuration.
+        Some(_) => std::env::remove_var("OPENAI_MODEL"),
+        None => {}
     }
     // Provider 段（设置页「模型」面板）写回环境变量：provider_ready() 只认
     // OPENAI_BASE_URL / OPENAI_API_KEY，不看 settings.json。此前这里不写，导致

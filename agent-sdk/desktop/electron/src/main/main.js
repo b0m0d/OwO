@@ -1083,6 +1083,7 @@ function createWindow() {
   else showAccountPage();
   // 某些 Windows 会话会把上次收进托盘/最小化状态带到新窗口；确保首次启动真的可见。
   mainWindow.once("ready-to-show", () => {
+    if (app.isPackaged) desktopUpdater?.cleanupCompletedInstallers();
     if (mainWindow && !mainWindow.isDestroyed()) {
       // 默认按主显示器工作区最大化，避免大屏 / 高 DPI 下窗口只占左上角。
       // 使用 maximize 而非 fullscreen，保留任务栏与用户手动还原窗口的能力。
@@ -1826,7 +1827,7 @@ for (const operation of ["list", "upsert", "remove", "migrate", "probe"]) {
     if (operation === "list") {
       const snapshot = modelVault().snapshot();
       // 逐条试解得到的问题（如凭据解不开）优先于启动期问题上报，页面据此提示重新保存密钥。
-      return { ...snapshot, homeModel: readConfig().homeModel || "", error: snapshot.error || vaultStartupError || null };
+      return { ...snapshot, homeModel: readConfig().homeModel ?? null, error: snapshot.error || vaultStartupError || null };
     }
     if (operation === "probe") return modelBroker.probe(modelVault(), input);
     const result = operation === "upsert" ? await modelVault().upsert(input, syncModelCredentials)

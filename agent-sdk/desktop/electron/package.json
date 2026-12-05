@@ -1,7 +1,7 @@
 {
   "name": "owo-agent-electron",
   "private": true,
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "OwO Agent 桌面客户端（Electron）：渲染层为核心服务托管的 web 工作台（desktop/web，磁盘加载，改 UI 刷新即生效，见 ADR-003）",
   "main": "src/main/main.js",
   "scripts": {
