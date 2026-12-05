@@ -93,5 +93,26 @@
       remainder && `${remainder} 秒`,
     ].filter(Boolean).join(" ");
   }
-  root.OwoCompletionRecord = Object.freeze({ summarize, fromTurnStats, usageFromTurnStats, formatTurnDuration });
+  function receiptFromTurnStats(stats) {
+    const keyed = new Map();
+    let conflict = false, unkeyed = false;
+    const calls = Array.isArray(stats?.model_calls) ? stats.model_calls : [];
+    for (const call of calls) {
+      const receipt = call?.hosted_credit_receipt;
+      if (!receipt) continue;
+      if (!count(receipt.centi_credits) || !count(receipt.cached_prompt_tokens)) { conflict = true; continue; }
+      const id = typeof call?.request_id === "string" ? call.request_id.trim() : "";
+      if (!id) { unkeyed = true; continue; }
+      const key = JSON.stringify([call.model || "", id]);
+      const previous = keyed.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(receipt)) keyed.set(key, null);
+      else if (!keyed.has(key)) keyed.set(key, receipt);
+    }
+    const receipts = [...keyed.values()].filter(Boolean);
+    conflict = conflict || keyed.size !== receipts.length || unkeyed;
+    return { centiCredits: receipts.reduce((sum, r) => sum + r.centi_credits, 0),
+      cachedPromptTokens: receipts.reduce((sum, r) => sum + r.cached_prompt_tokens, 0),
+      calls: receipts.length, conflict };
+  }
+  root.OwoCompletionRecord = Object.freeze({ summarize, fromTurnStats, usageFromTurnStats, receiptFromTurnStats, formatTurnDuration });
 })(globalThis);

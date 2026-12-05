@@ -37,6 +37,7 @@ const state = {
   selectionVersion: 0,
   selectedModel: "",
   homeModelPreference: "",
+  hostedWorkAvailable: null,
   // 会话工作模式（"agent" / "chat"）：由 GET /session/{id} 同步，未建会话时用于建会话。
   // 默认对话：新对话不需要先选工作区，符合 ChatGPT 式「打开就能聊」。
   sessionMode: "chat",
@@ -102,7 +103,11 @@ function getDefaultModel(catalog = composerModelCatalog()) {
 
 function getHomeModel(catalog = composerModelCatalog()) {
   const preference = state.homeModelPreference;
-  return ModelRouting.firstAvailableModel(catalog.entries, catalog.legacyChatAliases?.get(preference) || preference, getDefaultModel(catalog));
+  const selected = catalog.legacyChatAliases?.get(preference) || preference;
+  // Keep an explicitly selected hosted model on a disabled account so sending
+  // cannot silently switch to (and bill) a configured direct provider.
+  if (catalog.hostedWorkUnavailable && selected?.startsWith("owo-hosted:")) return selected;
+  return ModelRouting.firstAvailableModel(catalog.entries, selected, getDefaultModel(catalog));
 }
 
 function loadHomeModel() {
@@ -683,8 +688,18 @@ async function apiRaw(path, options = {}) {
 function friendlyError(error, options = {}) {
   const msg = String((error && error.message) || error || "");
   const hostedErrors = [
+    ["hosted_work_not_enabled", "当前账号服务尚未开放 OwO 工作模式的托管模型。没有调用其他模型。"],
+    ["hosted_work_context_too_large", "本次工作上下文超出托管模型限制。请缩小任务范围后再试。"],
+    ["hosted_work_call_limit", "已达到这次工作的托管模型调用上限。请查看已完成的步骤，再发一条消息继续。"],
+    ["hosted_work_output_limit", "模型回复超出单次调用上限，未执行截断的工具指令。实际用量请以「用量与计费」为准。"],
+    ["hosted_work_reply_invalid", "模型返回了无效的工具指令，未执行。实际用量请以「用量与计费」为准。"],
+    ["unsupported_hosted_work_request", "托管模型不支持这次工作请求的上下文或工具。没有调用其他模型。"],
     ["active_trial_required", "OwO 内置模型需要开通 Pro 试用。请在「用量与计费」中开通后重试。"],
     ["quota_exceeded", "OwO 积分额度不足，请在「用量与计费」查看周额度和月额度。"],
+    ["upstream_balance_insufficient", "托管模型上游余额不足，未执行本次工具指令，也未切换到其他模型。请联系 OwO 服务方处理。"],
+    ["upstream_authentication_failed", "托管模型上游认证失败，未切换到其他模型。请联系 OwO 服务方处理。"],
+    ["upstream_rate_limited", "托管模型上游请求过于频繁，请稍后继续当前会话。"],
+    ["upstream_rejected", "托管模型上游拒绝了本次请求，未切换到其他模型。"],
     ["hosted_request_too_large", "这条消息超出 OwO 托管聊天的长度限制，请缩短后再发。"],
     ["hosted_desktop_restart_required", "请重启 OwO 桌面端以连接内置模型。"],
     ["hosted_outcome_unknown", "未收到扣费回执。请先查看「用量与计费」，不要直接重发。"],
@@ -1720,10 +1735,12 @@ function attachTurnDuration(node, stats) {
   const footer = document.createElement("details");
   footer.className = "turn-duration";
   const summary = document.createElement("summary");
-  const receipt = stats.model_calls?.find(call => call.succeeded
-    && Number.isSafeInteger(call.hosted_credit_receipt?.centi_credits)
-    && call.hosted_credit_receipt.centi_credits >= 0)?.hosted_credit_receipt;
-  const creditText = receipt ? "OwO 积分扣除 " + (receipt.centi_credits / 100).toFixed(2) : "";
+  const receipt = record.receiptFromTurnStats(stats);
+  const creditText = receipt.calls
+    ? "OwO 积分扣除 " + (receipt.centiCredits / 100).toFixed(2)
+      + (receipt.calls > 1 ? `（${receipt.calls} 次调用合计）` : "")
+      + (receipt.conflict ? " · 部分回执冲突未计入" : "")
+    : receipt.conflict ? "OwO 积分回执冲突，无法确认合计" : "";
   summary.textContent = [usage.text, creditText, duration && "耗时 " + duration].filter(Boolean).join(" · ");
   const body = document.createElement("div");
   body.className = "turn-duration-facts";
@@ -1731,9 +1748,8 @@ function attachTurnDuration(node, stats) {
   const facts = [
     lastExecutionModel,
     usage.known ? "输入 " + tokenCount(usage.input) + " · 输出 " + tokenCount(usage.output) : "",
-    receipt && Number.isSafeInteger(receipt.cached_prompt_tokens)
-      ? "缓存 " + tokenCount(receipt.cached_prompt_tokens) : "缓存 Token 未单独上报",
-    receipt ? "" : "OwO 积分无可归属的扣费回执",
+    receipt.calls ? "缓存 " + tokenCount(receipt.cachedPromptTokens) : "缓存 Token 未单独上报",
+    !receipt.calls && !receipt.conflict ? "OwO 积分无可归属的扣费回执" : "",
   ];
   body.textContent = facts.filter(Boolean).join(" · ");
   footer.append(summary, body);
@@ -5550,11 +5566,13 @@ function composerModelCatalog() {
   const entries = [];
   const customModels = [];
   const seen = new Set();
-  const hostedIds = window.owo?.account?.hostedChatGrant && currentSessionMode() === "chat"
+  const chatMode = typeof currentSessionMode === "function" && currentSessionMode() === "chat";
+  const hasHostedGrant = chatMode ? window.owo?.account?.hostedChatGrant : window.owo?.account?.hostedWorkGrant;
+  const hostedIds = hasHostedGrant
     ? ["deepseek-v4.1-flash-economy", "deepseek-v4.1-flash", "kimi-k3.1-pro"] : [];
   const legacyChatAliases = new Map();
   // The old bundled relay may already be saved as a custom connection.
-  // Match the OwO endpoint, not just a model name; leave BYOK and Work alone.
+  // Match the obsolete OwO endpoint, not just a model name; preserve genuine BYOK.
   for (const record of loadCustomModels()) {
     const id = record.id;
     if (!id || seen.has(id)) continue;
@@ -5571,8 +5589,10 @@ function composerModelCatalog() {
     customModels.push(record);
     entries.push({ id, label: record.label || id, custom: true, connection });
   }
-  for (const hosted of hostedIds) {
-    const id = seen.has(hosted) ? 'owo-hosted:' + hosted : hosted;
+  const hostedWorkUnavailable = !chatMode && state.hostedWorkAvailable === false;
+  for (const hosted of hostedWorkUnavailable ? [] : hostedIds) {
+    // Work keeps built-in and direct provider IDs distinct, even when they share an alias.
+    const id = !chatMode || seen.has(hosted) ? 'owo-hosted:' + hosted : hosted;
     if (seen.has(id)) continue;
     seen.add(id);
     if (id === hosted) legacyChatAliases.set("owo-hosted:" + hosted, hosted);
@@ -5589,7 +5609,7 @@ function composerModelCatalog() {
       entries.push({ id, label: id, custom: false, preset: activePreset });
     }
   }
-  return { entries, customModels, activePreset, providerReady, presets, legacyChatAliases };
+  return { entries, customModels, activePreset, providerReady, presets, legacyChatAliases, hostedWorkUnavailable };
 }
 
 function updateModelGate() {
@@ -6715,6 +6735,19 @@ const ACCOUNT_MENU_ICONS = {
 };
 let signedInAccountEmail = "";
 const desktopAccountBridge = window.owo?.account;
+async function refreshHostedWorkAvailability() {
+  if (!desktopAccountBridge?.hostedWorkAvailability) return;
+  const available = await desktopAccountBridge.hostedWorkAvailability().catch(() => null);
+  // Keep the last definitive answer through a transient offline period.
+  if (typeof available !== "boolean" || state.hostedWorkAvailable === available) return;
+  state.hostedWorkAvailable = available;
+  if (composerMenuEl?.dataset?.owner === "model") closeComposerMenu();
+  updateModelGate();
+}
+if (desktopAccountBridge?.hostedWorkAvailability) {
+  void refreshHostedWorkAvailability();
+  window.addEventListener("focus", refreshHostedWorkAvailability);
+}
 if (desktopAccountBridge) {
   $("accountIdentity").textContent = "正在读取 OwO 账号…";
   userCard.querySelector(".codex-user-meta strong").textContent = "OwO 账号";

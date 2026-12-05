@@ -162,6 +162,32 @@ pub(crate) async fn turn(
         }
         _ => return Err((StatusCode::BAD_REQUEST, "hosted_text_only".into())),
     };
+    let hosted_work = match (
+        headers.get("x-owo-hosted-work-model"),
+        headers.get("x-owo-hosted-work-grant"),
+    ) {
+        (None, None) => None,
+        (Some(model), Some(grant))
+            if hosted.is_none()
+                && worker.is_none()
+                && request.model_connection.is_none()
+                && !session.mode.is_chat() =>
+        {
+            let invalid = || (StatusCode::BAD_REQUEST, "hosted_grant_invalid".to_owned());
+            let model = model.to_str().map_err(|_| invalid())?;
+            let grant = grant.to_str().map_err(|_| invalid())?;
+            let turn_id = request
+                .turn_id
+                .as_deref()
+                .and_then(owo_agent_protocol::canonical_turn_id)
+                .ok_or_else(invalid)?;
+            Some(Arc::new(
+                super::hosted_work::HostedWork::new(model, grant, &turn_id)
+                    .map_err(|error| (StatusCode::BAD_REQUEST, error))?,
+            ))
+        }
+        _ => return Err((StatusCode::BAD_REQUEST, "hosted_work_mode_required".into())),
+    };
     let turn_model = request
         .model_connection
         .as_ref()
@@ -175,6 +201,9 @@ pub(crate) async fn turn(
         .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     if let Some(hosted) = &hosted {
         turn_provider = Some(hosted.clone());
+    }
+    if let Some(hosted_work) = &hosted_work {
+        turn_provider = Some(hosted_work.clone());
     }
     let owobot_chat = worker.as_ref().is_some_and(|worker| worker.is_chat());
     let group_chat_lead = worker.as_ref().is_some_and(|worker| worker.chat_dispatch());
@@ -369,6 +398,20 @@ pub(crate) async fn turn(
     if hosted.is_some() && !session.mode.is_chat() {
         return Err((StatusCode::BAD_REQUEST, "hosted_text_only".into()));
     }
+    if hosted_work.is_some() && session.mode.is_chat() {
+        return Err((StatusCode::BAD_REQUEST, "hosted_work_mode_required".into()));
+    }
+    if !session.mode.is_chat()
+        && hosted_work.is_none()
+        && request.model_connection.is_none()
+        && session
+            .model_override
+            .as_deref()
+            .and_then(|model| model.strip_prefix("owo-hosted:"))
+            .is_some_and(super::hosted::allowed_model)
+    {
+        return Err((StatusCode::BAD_REQUEST, "hosted_grant_invalid".into()));
+    }
     // Reject before event registration, checkpoints, or session mutations. Native sends check again.
     let has_images = !attachment_images.is_empty()
         || session
@@ -487,12 +530,27 @@ pub(crate) async fn turn(
             )
         }
 
-        (_, Some(provider)) => Arc::new(
-            state
+        (_, Some(provider)) => {
+            let agent = state
                 .agent
                 .with_turn_provider(provider)
-                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?,
-        ),
+                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if let Some(hosted_work) = &hosted_work {
+                let policy = hosted_work.policy();
+                Arc::new(agent.configure_turn(|config| {
+                    config.max_output_tokens = Some(policy.output_tokens);
+                    config.token_budget = policy.context_tokens;
+                    config.usage_token_budget = Some(policy.task_token_budget);
+                    config.compaction_v2 = true;
+                    config.compaction_enabled = true;
+                    config.strict_context_handoff = true;
+                    config.context_trim = true;
+                    config.age_command_outputs = true;
+                }))
+            } else {
+                Arc::new(agent)
+            }
+        }
         (_, None) => Arc::clone(&state.agent),
     };
     let store = Arc::clone(&state.store);
@@ -671,7 +729,7 @@ pub(crate) async fn turn(
                         outcome.usage.completion_tokens,
                     );
                 }
-                let model_calls: Vec<_> = outcome
+                let mut model_calls: Vec<_> = outcome
                     .model_calls
                     .iter()
                     .map(|call| owo_agent_protocol::ModelRequestMetricV1 {
@@ -693,6 +751,9 @@ pub(crate) async fn turn(
                         succeeded: call.succeeded,
                     })
                     .collect();
+                if let Some(provider) = &hosted_work {
+                    provider.annotate_metrics(&mut model_calls);
+                }
                 // Attach only to this turn's persisted final message. A rewind removes
                 // the usage receipt together with the response; identical replies do not collide.
                 if let Some(text) = outcome
@@ -760,14 +821,33 @@ pub(crate) async fn turn(
                 let _ = owo_agent_core::save_trace(&traces_dir, &trace);
                 crate::event_stream::hub()
                     .publish_invalidate(crate::event_stream::InvalidateDomain::Traces);
-                if turn_stats_on_error_enabled() {
-                    let error_stats = build_error_turn_stats(
+                if turn_stats_on_error_enabled() || hosted_work.is_some() {
+                    let mut error_stats = build_error_turn_stats(
                         &trace.model_calls,
                         observed_tool_steps,
                         trace_started.elapsed().as_millis() as u64,
                         completion_status,
                         completion_record.clone(),
                     );
+                    if let (
+                        Some(provider),
+                        SseEvent::TurnStats {
+                            model_calls,
+                            prompt_tokens,
+                            completion_tokens,
+                            total_tokens,
+                            ..
+                        },
+                    ) = (&hosted_work, &mut error_stats)
+                    {
+                        provider.annotate_metrics(model_calls);
+                        let actual = owo_agent_core::gateway::ModelProvider::usage_snapshot(
+                            provider.as_ref(),
+                        );
+                        *prompt_tokens = actual.prompt_tokens;
+                        *completion_tokens = actual.completion_tokens;
+                        *total_tokens = actual.total_tokens;
+                    }
                     let _ = persist_and_queue_event(
                         producer_store.as_ref(),
                         &producer_session_id,

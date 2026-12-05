@@ -48,6 +48,35 @@ test("duplicate legacy ids preserve conflicts; removal leaves no reusable key",a
  await f.vault.remove(f.model.id);assert.ok(!Object.values(f.vault.environment()).includes(f.secret)||f.vault.snapshot().models.find(m=>m.id==="new").hasKey);
  const removed=f.vault.read().models.find(m=>m.id===f.model.id);assert.equal(removed.sealed,undefined);assert.equal(removed.disabled,true);
 });
+test("only exact legacy OwO relay records are retired; personal connections survive",async t=>{
+ const f=fixture(t);
+ // A personal endpoint keeps its own id so it coexists with an exact legacy record.
+ const builtIn={id:"deepseek-v4.1-flash",baseUrl:"https://owo.dafeiyu.homes/v1"};
+ const personal={id:"my-deepseek",baseUrl:"https://example.test/v1"};
+ const chatPath={id:"kimi-k3.1-pro",baseUrl:"https://owo.dafeiyu.homes/v1/chat/completions"};
+ await f.vault.upsert({...builtIn,apiKey:f.secret});
+ await f.vault.upsert({...personal,apiKey:f.secret});
+ await f.vault.upsert({...chatPath,apiKey:f.secret});
+ const result=await f.vault.migrateLegacyBuiltIns();
+ assert.deepEqual(result.migratedIds.sort(),["deepseek-v4.1-flash","kimi-k3.1-pro"].sort());
+ const models=f.vault.snapshot().models;
+ assert.equal(models.find(m=>m.id==="kimi-k3.1-pro").disabled,true);
+ assert.equal(models.find(m=>m.id==="kimi-k3.1-pro").hasKey,false);
+ assert.equal(models.find(m=>m.id==="deepseek-v4.1-flash").disabled,true);
+ assert.equal(models.find(m=>m.id==="deepseek-v4.1-flash").hasKey,false);
+ assert.equal(models.find(m=>m.id==="my-deepseek").disabled,false);
+ assert.equal(models.find(m=>m.id==="my-deepseek").hasKey,true);
+ assert.equal(await f.vault.migrateLegacyBuiltIns().then(r=>r.migratedIds.length),0);
+});
+test("a personal endpoint reusing a built-in model name is never retired",async t=>{
+ const f=fixture(t);
+ await f.vault.upsert({id:"deepseek-v4.1-flash",baseUrl:"https://example.test/v1",apiKey:f.secret});
+ const result=await f.vault.migrateLegacyBuiltIns();
+ assert.deepEqual(result.migratedIds,[]);
+ const record=f.vault.snapshot().models[0];
+ assert.equal(record.disabled,false);
+ assert.equal(record.hasKey,true);
+});
 test("two vault instances serialize writes without losing either model",async t=>{
  const f=fixture(t),other=new CustomModelVault(f.file,f.codec);
  await Promise.all([f.vault.upsert({...f.model,apiKey:f.secret}),other.upsert({...f.model,id:"second",apiKey:f.secret})]);

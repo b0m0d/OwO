@@ -17,12 +17,13 @@ export function createArkTransport(key, mode = "model-api") {
   if (!["model-api", "coding-plan"].includes(mode)) throw new Error("Invalid hosted Ark mode");
   const codingPlan = mode === "coding-plan";
   if (!KEY.test(key)) throw new Error("Invalid OWO_HOSTED_ARK_MODEL_API_KEY");
-  return body => fetch(codingPlan ? ARK_CODING_URL : ARK_URL, {
+  return (body, { work = false } = {}) => fetch(codingPlan ? ARK_CODING_URL : ARK_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
     body: JSON.stringify(codingPlan ? {
       model: CODING_MODELS.get(body.model), messages: body.messages,
       max_tokens: body.max_completion_tokens, stream: false,
+      ...(work ? { thinking: { type: "disabled" }, ...(body.tools ? { tools: body.tools } : {}) } : {}),
     } : body),
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
@@ -33,7 +34,9 @@ function fail(status, error, extra = {}) {
   return { status, body: { error, ...extra } };
 }
 
-async function readUsageResponse(response) {
+export const hostedModelId = alias => MODELS.get(alias);
+
+export async function readUsageResponse(response) {
   if (!response.body) throw new Error("empty_upstream");
   const chunks = [];
   let bytes = 0;

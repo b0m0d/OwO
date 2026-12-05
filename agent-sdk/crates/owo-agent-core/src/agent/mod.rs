@@ -646,6 +646,12 @@ impl Agent {
         self.config.clone()
     }
 
+    /// Apply task limits only to this turn-local clone, never to daemon-wide state.
+    pub fn configure_turn(mut self, update: impl FnOnce(&mut AgentConfig)) -> Self {
+        update(&mut self.config);
+        self
+    }
+
     /// A turn-local provider view sharing the existing host, policy and audit.
     /// Does not create a second registry or mutate the daemon's default provider.
     pub fn with_turn_provider(&self, provider: Arc<dyn ModelProvider>) -> Result<Self, String> {
@@ -1066,6 +1072,11 @@ impl Agent {
                 compaction_split_v2(messages, self.config.keep_recent, self.config.token_budget)
             else {
                 if let Some(trigger) = auto_trigger_budget.filter(|_| over_limit) {
+                    if self.config.strict_context_handoff {
+                        return Err(AgentError::Gateway(
+                            "hosted_work_context_handoff_incomplete".into(),
+                        ));
+                    }
                     return self.auto_compact_deterministic_fallback(
                         messages,
                         tools,
@@ -1110,6 +1121,11 @@ impl Agent {
                     text
                 }
                 Ok(_) | Err(_) => {
+                    if self.config.strict_context_handoff && auto_trigger_budget.is_some() {
+                        return Err(AgentError::Gateway(
+                            "hosted_work_context_handoff_incomplete".into(),
+                        ));
+                    }
                     if let Some(trigger) = auto_trigger_budget {
                         if let Some(note) = self.auto_compact_deterministic_fallback(
                             messages,
@@ -1949,6 +1965,16 @@ fn synthesize_fallback_reply(messages: &[ChatMessage], steps: usize, reason: &st
 /// 判断回合错误是否由网关用量/成本预算超限引起（不误判取消、超时或其他网关错误）。
 fn is_usage_budget_agent_error(error: &AgentError) -> bool {
     matches!(error, AgentError::Gateway(message) if crate::gateway::is_usage_budget_error(message))
+        || matches!(error, AgentError::Gateway(message) if message == "hosted_work_call_limit")
+}
+
+fn budget_fallback_reason(error: &str) -> String {
+    match error {
+        "hosted_work_call_limit" => {
+            "已达到本次托管模型调用上限；已完成的工具结果已保存，请回复「继续」。".into()
+        }
+        _ => format!("{BUDGET_EXHAUSTED_MARKER} 用量预算已耗尽：{error}"),
+    }
 }
 
 /// 用量预算耗尽时的可见兜底回复：包含稳定标记 [`BUDGET_EXHAUSTED_MARKER`] 与原预算错误。
@@ -1957,8 +1983,7 @@ fn format_budget_exhausted_fallback(
     steps: usize,
     budget_error: &str,
 ) -> String {
-    let reason = format!("{BUDGET_EXHAUSTED_MARKER} 用量预算已耗尽：{budget_error}");
-    synthesize_fallback_reply(messages, steps, &reason)
+    synthesize_fallback_reply(messages, steps, &budget_fallback_reason(budget_error))
 }
 
 /// 工具调用参数摘要：优先取路径/命令等最具信息量的字段，截断到预览长度上限。

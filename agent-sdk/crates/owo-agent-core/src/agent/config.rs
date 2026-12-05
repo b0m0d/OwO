@@ -300,6 +300,12 @@ pub struct AgentConfig {
     pub max_repeated_tool_calls: usize,
     /// §9.2：turn 级统一截止时间；None = 不限时（保持既有行为，仅记账）。
     pub turn_deadline: Option<std::time::Duration>,
+    /// Per-turn total token budget. `None` preserves the process-wide legacy environment setting.
+    /// Hosted Work sets this on a cloned Agent so other model connections remain isolated.
+    pub usage_token_budget: Option<u64>,
+    /// Work uses strict handoff: a failed compaction is a visible recoverable stop,
+    /// never a silent deletion of goals, edits or test evidence.
+    pub strict_context_handoff: bool,
     /// 单次回复的最大输出 token（配置文件 `model.max_output_tokens`）。
     pub max_output_tokens: Option<usize>,
     /// 采样温度（配置文件 `model.temperature`）。
@@ -445,6 +451,12 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
+    /// A per-turn cap takes precedence over the legacy process-wide environment setting.
+    pub fn turn_usage_token_budget(&self) -> Option<u64> {
+        self.usage_token_budget
+            .or_else(usage_token_budget_cap_from_env)
+    }
+
     /// 从环境变量覆盖上下文相关预算（**配置文件 → 环境变量 → 代码默认**）。
     ///
     /// 为什么做成环境变量而不是塞进代码：用户明确要求"模型服务地址、模型名称、
@@ -679,6 +691,8 @@ impl Default for AgentConfig {
             max_command_timeout_ms: None,
             max_repeated_tool_calls: 3,
             turn_deadline: None,
+            usage_token_budget: None,
+            strict_context_handoff: false,
             max_output_tokens: None,
             temperature: None,
             request_timeout_secs: None,
@@ -1045,6 +1059,33 @@ mod env_limit_tests {
         assert_eq!(parse_usage_token_budget_cap("0"), None);
         assert_eq!(parse_usage_token_budget_cap("-10"), None);
         assert_eq!(parse_usage_token_budget_cap(""), None);
+    }
+
+    #[test]
+    fn per_turn_task_budget_overrides_process_env_without_mutating_it() {
+        let _guard = AGENT_ENV_LOCK.blocking_lock();
+
+        // An ordinary or custom model turn keeps the legacy process-wide setting.
+        let _env = EnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", Some("600000"));
+        let default_turn = AgentConfig::default();
+        assert_eq!(default_turn.usage_token_budget, None);
+        assert_eq!(default_turn.turn_usage_token_budget(), Some(600_000));
+
+        // A hosted Work turn uses its own isolated cap and never changes the env var.
+        let hosted_turn = AgentConfig {
+            usage_token_budget: Some(200_000),
+            ..Default::default()
+        };
+        assert_eq!(hosted_turn.turn_usage_token_budget(), Some(200_000));
+        assert_eq!(
+            std::env::var("OWO_USAGE_TOKEN_BUDGET").as_deref(),
+            Ok("600000")
+        );
+
+        // With no env var and no per-turn cap there is no task budget at all.
+        drop(_env);
+        let _unset = EnvVarGuard::set("OWO_USAGE_TOKEN_BUDGET", None);
+        assert_eq!(AgentConfig::default().turn_usage_token_budget(), None);
     }
 
     #[test]
