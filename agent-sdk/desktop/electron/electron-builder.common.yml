@@ -20,6 +20,8 @@ files:
 asar: true
 
 extraResources:
+  - from: ../../config/hosted-work-policy.json
+    to: config/hosted-work-policy.json
   - from: binaries/owobot
     to: owobot
   # 核心服务：不直接取 target/release，而是取经 stage-desktop-sidecar.ps1 校验过的

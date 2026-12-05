@@ -263,3 +263,27 @@ test("reply footer shows measured tokens without requiring elapsed time or attac
   assert.doesNotMatch(children[0].children[1].textContent, /积分无可归属/);
   assert.match(read("app-domain.js"), /if \(message.assistant_turn_usage\) attachTurnDuration\(bubble, message.assistant_turn_usage\)/);
 });
+
+test("turn credits sum every unique hosted call and never guess conflicting receipts", () => {
+  const context = {};
+  runInNewContext(read("core/completion-record.js"), context);
+  const receipt = context.OwoCompletionRecord.hostedReceiptFromTurnStats;
+  const call = (id, cents, cached, succeeded = true) => ({
+    model: "kimi-k3.1-pro", request_id: id, succeeded,
+    usage: { total_tokens: 10, prompt_tokens: 6, completion_tokens: 4 },
+    hosted_credit_receipt: { centi_credits: cents, cached_prompt_tokens: cached },
+  });
+  const total = receipt({ model_calls: [call("work-1", 4, 12), call("work-2", 6, 30), call("work-2", 6, 30)] });
+  assert.equal(total.centi_credits, 10);
+  assert.equal(total.cached_prompt_tokens, 42);
+  assert.equal(total.calls, 2);
+  assert.equal(total.conflict, undefined);
+  // A failed call that already settled is real spend and must be counted.
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), call("work-2", 6, 30, false)] }).centi_credits, 10);
+  // Conflicting receipts for one request, or a receipt without a request id, are never summed.
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), call("work-1", 9, 12)] }).conflict, true);
+  assert.equal(receipt({ model_calls: [call("work-1", 4, 12), { ...call("", 6, 30) }] }).conflict, true);
+  // A custom model has no hosted receipt: tokens only, no credit ledger entry.
+  const custom = receipt({ model_calls: [{ model: "personal", request_id: "local-1", usage: { total_tokens: 10 } }] });
+  assert.equal(custom, null);
+});

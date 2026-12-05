@@ -1,0 +1,24 @@
+{
+  "max_calls_per_turn": 48,
+  "request_timeout_seconds": 120,
+  "models": {
+    "deepseek-v4.1-flash-economy": {
+      "output_tokens": 8192,
+      "max_output_tokens": 16384,
+      "context_tokens": 96000,
+      "task_token_budget": 200000
+    },
+    "deepseek-v4.1-flash": {
+      "output_tokens": 16384,
+      "max_output_tokens": 32768,
+      "context_tokens": 96000,
+      "task_token_budget": 300000
+    },
+    "kimi-k3.1-pro": {
+      "output_tokens": 16384,
+      "max_output_tokens": 32768,
+      "context_tokens": 96000,
+      "task_token_budget": 300000
+    }
+  }
+}

@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { isLegacyBuiltIn } = require("./hosted-model-migration.js");
 const PREFIX = "OWO_CUSTOM_MODEL_SECRET_";
 const META = "OWO_CUSTOM_MODEL_BINDING_";
 const UNAVAILABLE = new Set(["credentials/unlock_failed", "credentials/binding_mismatch", "credentials/encryption_unavailable"]);
@@ -168,10 +169,27 @@ class CustomModelVault {
       return {};
     }, sync);
   }
+  migrateLegacyBuiltIns(sync) {
+    if (!this.read().models.some(record => !record.disabled && isLegacyBuiltIn(record))) {
+      return Promise.resolve({ migratedIds: [] });
+    }
+    return this.transact(data => {
+      const migratedIds = [];
+      for (const record of data.models) {
+        if (record.disabled || !isLegacyBuiltIn(record)) continue;
+        const normalized = normalize(record);
+        data.models = data.models.map(item => item === record
+          ? { ...normalized, disabled: true } : item);
+        migratedIds.push(record.id);
+      }
+      return { migratedIds };
+    }, sync);
+  }
   migrate(models, keys, sync) {
     return this.transact(data => {
       const migratedIds = [], conflictedIds = [];
       for (const input of models || []) {
+        if (isLegacyBuiltIn(input)) continue;
         const model = normalize(input), old = data.models.find(r => r.id === model.id);
         const key = String(keys && Object.prototype.hasOwnProperty.call(keys, model.id) ? keys[model.id] : "").trim();
         if (old) {

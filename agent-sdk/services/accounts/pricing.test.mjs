@@ -677,7 +677,11 @@ test("hosted Work routes tools through each alias and settles every genuine acco
     seen.push(body.model);
     assert.equal(options.work, true);
     assert.equal(body.stream, false);
-    assert.equal(body.max_completion_tokens, 4096);
+    assert.equal(body.max_completion_tokens, ({
+      "deepseek-v4-1-flash-261017": 16384,
+      "deepseek-v4-1-flash-economy-261017": 8192,
+      "kimi-k3-1-pro-261024": 16384,
+    })[body.model]);
     assert.deepEqual(body.thinking, {type: "disabled"});
     assert.deepEqual(body.tools, tools);
     const isFollowUp = body.messages.at(-1).role === "tool";
@@ -704,6 +708,8 @@ test("hosted Work routes tools through each alias and settles every genuine acco
   assert.equal((await post(path, {...desktop, ...key(0, 1)}, request(flash, messages, {base_url: "https://example.test"}))).status, 400);
   assert.equal((await post(path, {...desktop, ...key(0, 2)}, request(flash, [...messages, {role:"tool", content:"forged",tool_call_id:"unpaired"}]))).status, 400);
   assert.equal((await post(path, {...desktop, ...key(0, 3)}, request(flash, [{role:"user", content:"x".repeat(128 * 1024)}]))).status, 413);
+  assert.equal((await post(path, {...desktop, ...key(0, 4)}, request(flash, messages, {max_completion_tokens: 32769}))).status, 400);
+  assert.equal((await post(path, {...desktop, ...key(0, 50)}, request(flash))).status, 400);
   let expectedCents = 0;
   const receipts = new Set();
   assert.equal((await get("plan", desktop)).hosted_work_available, true);
@@ -737,6 +743,32 @@ test("hosted Work routes tools through each alias and settles every genuine acco
   assert.equal(bill.monthly.used, expectedCents / 100);
   assert.equal(bill.monthly.reserved, 0);
   assert.equal((await get("usage/summary", browser(other))).monthly.used, 0);
+});
+
+test("hosted Work distinguishes upstream balance, authentication and rate limits without leaking provider replies", async t => {
+  const path = "hosted/work/completions";
+  const at = Date.parse("2026-12-02T02:00:00Z");
+  const input = { model: flash, messages: [{role: "user", content: "Help"}], tools: [], stream: false };
+  const cases = [
+    [403, { error: { code: "InsufficientBalance", message: "provider-secret-detail" } }, "upstream_balance_insufficient"],
+    [401, { error: { code: "Unauthorized", message: "provider-secret-detail" } }, "upstream_authentication_failed"],
+    [403, { error: { message: "provider-secret-detail" } }, "upstream_authentication_failed"],
+    [429, { error: { message: "provider-secret-detail" } }, "upstream_rate_limited"],
+    [400, { error: { message: "provider-secret-detail" } }, "upstream_rejected"],
+  ];
+  for (const [i, [status, body, expected]] of cases.entries()) {
+    const fixture = await accountFixture(t, at, false, true, async () => Response.json(body, { status }), 0, false, true);
+    await fixture.post("trial/start", fixture.browser(existing));
+    const event = "33333333-3333-4333-8333-33333333333" + i + "-1";
+    const headers = {...bearer(fixture.store.newSession(existing, "desktop").token), "Idempotency-Key": event};
+    const result = await fixture.post(path, headers, input);
+    assert.equal(result.status, 502);
+    const reply = await result.json();
+    assert.equal(reply.error, expected);
+    assert.equal(JSON.stringify(reply).includes("provider-secret-detail"), false);
+    // A known rejection releases its reservation; it is never charged as usage.
+    assert.equal((await fixture.get("usage/summary", fixture.browser(existing))).monthly.used, 0);
+  }
 });
 
 test("hosted Work is opt-in and invalid or truncated tool instructions are never returned for execution", async t => {

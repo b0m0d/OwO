@@ -1,9 +1,9 @@
 // Account-authenticated tool inference only. No tool executes on this service.
 import { hostedModelId, readUsageResponse } from "./hosted-completion.mjs";
+import policy from "../../config/hosted-work-policy.json" with { type: "json" };
 
 export const MAX_WORK_BODY = 128 * 1024;
-const MAX_OUTPUT = 4096;
-const EVENT = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-(?:[1-9]|1[0-2])$/i;
+const EVENT = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-([1-9][0-9]{0,2})$/i;
 const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 const CALL_ID = /^[a-zA-Z0-9_.:-]{1,200}$/;
 const only = (x, keys) => x && typeof x === "object" && !Array.isArray(x) && Object.keys(x).every(key => keys.includes(key));
@@ -67,11 +67,15 @@ export function validWorkTranscript(messages) {
 
 export async function hostedWorkCompletion({ store, account, eventId, input, upstream }) {
   if (account.trial.status !== "active") return fail(403, "active_trial_required");
-  if (typeof eventId !== "string" || !EVENT.test(eventId)) return fail(400, "idempotency_key_required");
-  const { model, messages, tools, stream } = input;
+  const event = typeof eventId === "string" ? EVENT.exec(eventId) : null;
+  // The ordered call index is bounded by the shared policy, not a second literal here.
+  if (!event || Number(event[2]) > policy.max_calls_per_turn) return fail(400, "idempotency_key_required");
+  const { model, messages, tools, stream, max_completion_tokens: outputLimit = policy.models[model]?.output_tokens } = input;
+  const modelPolicy = policy.models[model];
   const upstreamModel = hostedModelId(model);
   if (!upstreamModel) return fail(400, "unsupported_hosted_model");
-  if (!only(input, ["model", "messages", "tools", "stream"]) || stream !== false ||
+  if (!only(input, ["model", "messages", "tools", "stream", "max_completion_tokens"]) || stream !== false ||
+      !modelPolicy || !Number.isSafeInteger(outputLimit) || outputLimit < 1 || outputLimit > modelPolicy.max_output_tokens ||
       !Array.isArray(tools) || tools.length > 96 || !tools.every(validTool) ||
       !validWorkTranscript(messages)) return fail(400, "unsupported_hosted_work_request");
   const allowedNames = new Set(tools.map(tool => tool.function.name));
@@ -82,7 +86,7 @@ export async function hostedWorkCompletion({ store, account, eventId, input, ups
   // reservation until expiry; duplicate IDs never contact the provider twice.
   const identity = { account_id: account.account_id, event_id: "hosted-work:" + eventId };
   const authorization = store.authorizeCreditUsage({
-    ...identity, model, max_prompt_tokens: inputBytes + 8192, max_completion_tokens: MAX_OUTPUT,
+    ...identity, model, max_prompt_tokens: inputBytes + 8192, max_completion_tokens: outputLimit,
   });
   if (authorization.error === "quota_exceeded") return { status: 402, body: authorization };
   if (authorization.error || authorization.duplicate) return fail(409, "request_already_started");
@@ -90,15 +94,34 @@ export async function hostedWorkCompletion({ store, account, eventId, input, ups
   let result;
   try {
     const response = await upstream({
-      model: upstreamModel, messages, max_completion_tokens: MAX_OUTPUT, stream: false,
+      model: upstreamModel, messages, max_completion_tokens: outputLimit, stream: false,
       thinking: { type: "disabled" }, store: false, ...(tools.length ? { tools } : {}),
     }, { work: true });
     if (!response.ok) {
+      // Read a bounded copy for classification before cancelling the provider stream.
+      let detail = null;
+      if ([401, 403].includes(response.status)) {
+        try { detail = (await response.clone().text()).slice(0, 8192); } catch { /* sanitize only */ }
+      }
       await response.body?.cancel();
       if ([400, 401, 403, 404, 422, 429].includes(response.status)) {
         store.recordCreditUsage({ ...ref, outcome: "released" });
       }
-      return fail(502, "upstream_rejected");
+      let error = "upstream_rejected";
+      if (response.status === 429) error = "upstream_rate_limited";
+      else if ([401, 403].includes(response.status)) {
+        error = "upstream_authentication_failed";
+        // Only the provider's explicit structured code identifies a balance problem.
+        // A generic 401/403 is never guessed to be insufficient funds.
+        try {
+          const parsed = JSON.parse(detail || "null");
+          const code = String(parsed?.error?.code || parsed?.code || "");
+          if (["InsufficientBalance", "insufficient_balance", "AccountOverdueError"].includes(code)) {
+            error = "upstream_balance_insufficient";
+          }
+        } catch { /* Keep sanitized classification; never expose upstream content. */ }
+      }
+      return fail(502, error);
     }
     result = await readUsageResponse(response);
   } catch {
